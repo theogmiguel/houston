@@ -160,6 +160,11 @@ function labels(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): stri
   return items.map((item) => item.label);
 }
 
+/** Every label at any depth: related actions sit behind Hand off, Organise and Copy. */
+function allLabels(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>): string[] {
+  return items.flatMap((item) => [item.label, ...allLabels(item.children ?? [])]);
+}
+
 function resetMenu() {
   menu.show.mockReset().mockImplementation(() => new Promise(() => {}));
   menu.close.mockReset();
@@ -184,15 +189,14 @@ describe("ThreadCard thread menu", () => {
     expect(menu.show.mock.calls[0]?.[1]).toEqual({ x: 120, y: 240 });
     expect(labels(menuItems())).toEqual(
       expect.arrayContaining([
-        "New thread on houston/split-drawer-state",
-        "Move to workspace",
+        "Hand off",
+        "Organise",
         "Close thread",
         "Hold",
         "Rename thread",
+        "Auto-close behavior",
         "Mark unread",
-        "More",
         "Copy",
-        "Project settings",
         "Archive thread",
         "Delete",
       ]),
@@ -227,7 +231,7 @@ describe("ThreadCard thread menu", () => {
     const rect = row.getBoundingClientRect();
     expect(menu.show.mock.calls[0]?.[1]).toEqual({ x: rect.left, y: rect.bottom + 4 });
     expect(labels(menuItems())).toEqual(
-      expect.arrayContaining(["Move to workspace", "Close thread", "Rename thread"]),
+      expect.arrayContaining(["Organise", "Close thread", "Rename thread"]),
     );
   });
 
@@ -253,7 +257,7 @@ describe("ThreadCard thread menu", () => {
       .querySelector<HTMLElement>("[data-thread-key]")!
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(menu.show).toHaveBeenCalledOnce());
-    expect(labels(menuItems())).not.toContain("Filter by Houston");
+    expect(allLabels(menuItems())).not.toContain("Filter by Houston");
 
     resetMenu();
     await using withFilter = await render(
@@ -263,7 +267,7 @@ describe("ThreadCard thread menu", () => {
       .querySelector<HTMLElement>("[data-thread-key]")!
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     await vi.waitFor(() => expect(menu.show).toHaveBeenCalledOnce());
-    expect(labels(menuItems())).toContain("Filter by Houston");
+    expect(allLabels(menuItems())).toContain("Filter by Houston");
   });
 
   it("toggles the project filter when Filter by project is chosen, and offers Show all projects while it is on", async () => {
@@ -278,6 +282,6 @@ describe("ThreadCard thread menu", () => {
       .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
 
     await vi.waitFor(() => expect(onToggle).toHaveBeenCalledOnce());
-    expect(labels(menuItems())).toContain("Show all projects");
+    expect(allLabels(menuItems())).toContain("Show all projects");
   });
 });

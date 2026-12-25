@@ -121,6 +121,23 @@ describe("dragging a workspace heading", () => {
     expect(document.querySelector("[data-thread-drag-lift]")).not.toBeNull();
     await vi.waitFor(() => expect(document.querySelector("[data-thread-drag-lift]")).toBeNull());
   });
+
+  it("snaps to the last workspace when dropped below the list inside the rail", async () => {
+    configureMotion({ off: true });
+    using _restore = { [Symbol.dispose]: () => configureMotion({ off: false }) };
+    const onDrop = vi.fn();
+    await using screen = await render(<Rail onDrop={onDrop} />, { router: false });
+    const heading = headingOf(screen.container, "a");
+    const from = heading.getBoundingClientRect();
+    await act(() => fire("pointerdown", heading, from.left + 20, from.top + 10));
+
+    const lastSection = screen.container
+      .querySelector<HTMLElement>('[data-workspace-key="c"]')!
+      .getBoundingClientRect();
+    await act(() => fire("pointermove", window, from.left + 20, lastSection.bottom + 60));
+    await act(() => fire("pointerup", window, from.left + 20, lastSection.bottom + 60));
+    expect(onDrop).toHaveBeenCalledWith("a", "c", "after");
+  });
 });
 
 describe("the workspace gap", () => {

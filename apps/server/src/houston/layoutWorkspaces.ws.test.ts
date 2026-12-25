@@ -1,5 +1,7 @@
 // The layout workspace RPCs through the real `/ws` handlers over an in-memory database: put with a
 // revision, list, reorder, delete, the change stream and the scope each method needs.
+import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
+import * as Workflows from "../workflows/Workflows.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -123,6 +125,7 @@ import * as HoustonReviewState from "./reviewState.ts";
 import * as HoustonTaskService from "./tasks/TaskService.ts";
 import * as HoustonTaskRuns from "./tasks/TaskRuns.ts";
 import * as HoustonTaskV1Import from "./tasks/V1Import.ts";
+import * as HoustonAttention from "./attention.ts";
 import * as HoustonLayoutWorkspaces from "./layoutWorkspaces.ts";
 import * as HoustonSlackService from "./slack/Service.ts";
 import * as HoustonSlackV1Import from "./slack/V1Import.ts";
@@ -133,6 +136,7 @@ import * as HoustonProjectRepositories from "./projects/ProjectRepositoriesServi
 // Build the production RPC layer; unrelated capabilities fail if these tests call them.
 const layerUnusedRpcServices = Layer.mergeAll(
   Layer.mock(DocumentText.DocumentText)({}),
+  Layer.mock(HoustonAttention.HoustonAttention)({}),
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
@@ -148,7 +152,10 @@ const layerUnusedRpcServices = Layer.mergeAll(
   Layer.mock(AcpRegistrySupport.AcpRegistryCatalog)({}),
   Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
   Layer.mock(AgentSessionScanner.AgentSessionScanner)({}),
-  Layer.mock(AntigravityInstallation.AntigravityInstallation)({ managedDirectory: "/unused" }),
+  Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+    managedDirectory: "/unused",
+    supported: true,
+  }),
   Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
   Layer.mock(InferenceDiscovery.InferenceDiscovery)({}),
   Layer.mock(InferenceImageChecks.InferenceImageChecks)({}),
@@ -197,6 +204,8 @@ const layerUnusedRpcServices = Layer.mergeAll(
   Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
   Layer.mock(ReviewService.ReviewService)({}),
   Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+  Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
+  Layer.mock(Workflows.Workflows)({}),
   Layer.mock(SecretRequests.SecretRequests)({}),
   Layer.mock(SecretResolver.SecretResolver)({}),
   Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),

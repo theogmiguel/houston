@@ -78,6 +78,9 @@ contextBridge.exposeInMainWorld("hostBridge", {
     }
     return result as ReturnType<HostBridge["getAppBranding"]>;
   },
+  isCustomFrontend: () => ipcRenderer.sendSync(IpcChannels.IS_CUSTOM_FRONTEND_CHANNEL) === true,
+  restoreBundledFrontend: () => ipcRenderer.invoke(IpcChannels.RESTORE_BUNDLED_FRONTEND_CHANNEL),
+  chooseCustomFrontend: () => ipcRenderer.invoke(IpcChannels.CHOOSE_CUSTOM_FRONTEND_CHANNEL),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   startFileDrag: (input) => ipcRenderer.invoke(IpcChannels.START_FILE_DRAG_CHANNEL, input),
   getClientPlatform: () => clientPlatform,

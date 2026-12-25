@@ -8,7 +8,12 @@ import { render } from "../../test/render";
 import type { SidebarProviderEntry } from "../components/sidebar/SidebarProviderStack";
 import { DraftId as DraftIdValue, useComposerDraftStore } from "../composerDraftStore";
 import type { LayoutTab } from "./layoutModel";
-import { ChatTabIcon, useLayoutTabLabel } from "./useLayoutTabLabel";
+import { chatBarIcon, ChatTabIcon, useLayoutTabLabel } from "./useLayoutTabLabel";
+import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
+import { EnvironmentId, ThreadId } from "@houston-app/contracts";
+import { applyPreviewServerSnapshot, resetPreviewStateForTests } from "../previewStateStore";
+import { useRightPanelStore } from "../rightPanelStore";
+import { AppAtomRegistryProvider } from "../rpc/atomRegistry";
 
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
@@ -102,6 +107,33 @@ describe("chat tab icon", () => {
   });
 });
 
+describe("chat tab mark in the bar", () => {
+  const bar = (fields: Record<string, unknown>) => {
+    const thread = {
+      id: "t-bar",
+      environmentId: "env-1",
+      title: "Thread",
+      runtime: null,
+      latestRun: null,
+      pendingSubagentRequest: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      ...fields,
+    } as unknown as EnvironmentThreadShell;
+    return chatBarIcon(thread, "2026-12-22T12:00:00.000Z");
+  };
+
+  it("carries the state by name while the thread needs something", async () => {
+    await using screen = await render(<>{bar({ hasPendingApprovals: true })}</>);
+    expect(screen.container.querySelector('[role="img"][aria-label="Approval"]')).not.toBeNull();
+  });
+
+  it("carries nothing for an idle thread or a chat without one", () => {
+    expect(bar({})).toBeNull();
+    expect(chatBarIcon(null, "2026-12-22T12:00:00.000Z")).toBeNull();
+  });
+});
+
 describe("chat tab title", () => {
   const draftSession = (projectId: string, threadId: string) =>
     ({
@@ -161,5 +193,83 @@ describe("chat tab title", () => {
     const title = screen.container.querySelector<HTMLElement>('[data-title="chat:draft-scratch"]')!;
     expect(title.textContent).toBe("New thread");
     expect(title.dataset.tooltip).toBe("");
+  });
+});
+
+describe("browser tab title", () => {
+  it("names the page the browser shows, not just Browser", async () => {
+    const threadRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-checkout"));
+    using _restore = {
+      [Symbol.dispose]: () => {
+        useRightPanelStore.getState().removeThread(threadRef);
+        resetPreviewStateForTests();
+      },
+    };
+    useRightPanelStore.getState().openBrowser(threadRef, "tab-1");
+    const tab: LayoutTab = {
+      id: "browser-tab",
+      content: { kind: "surface", threadRef, surfaceId: "browser:tab-1" },
+    };
+    function Title() {
+      return <span data-title="">{useLayoutTabLabel()(tab).title}</span>;
+    }
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <Title />
+      </AppAtomRegistryProvider>,
+    );
+    const title = screen.container.querySelector<HTMLElement>("[data-title]")!;
+    expect(title.textContent).toBe("Browser");
+
+    applyPreviewServerSnapshot(threadRef, {
+      tabId: "tab-1",
+      updatedAt: "2026-12-13T00:00:00.000Z",
+      navStatus: {
+        _tag: "Success",
+        url: "http://localhost:5790/checkout",
+        title: "Checkout · Acme",
+      },
+    } as never);
+
+    await vi.waitFor(() => expect(title.textContent).toBe("Checkout · Acme"));
+  });
+});
+
+describe("tool tab icons", () => {
+  const threadRef = scopeThreadRef(EnvironmentId.make("env-1"), ThreadId.make("thread-tools"));
+  const surfaceTab = (surfaceId: string): LayoutTab => ({
+    id: surfaceId,
+    content: { kind: "surface", threadRef, surfaceId },
+  });
+
+  it("draws pull request, linked pull requests and side chat tabs with their own icons", async () => {
+    using _restore = {
+      [Symbol.dispose]: () => useRightPanelStore.getState().removeThread(threadRef),
+    };
+    const panel = useRightPanelStore.getState();
+    panel.openPullRequest(threadRef, {
+      projectId: "p-notes",
+      repository: "acme/notes",
+      number: 7,
+    });
+    panel.open(threadRef, "pull-requests");
+    panel.openSideChat(threadRef, ThreadId.make("thread-side"));
+    const tabs = useRightPanelStore
+      .getState()
+      .byThreadKey[scopedThreadKey(threadRef)]!.surfaces.map((surface) => surfaceTab(surface.id));
+    expect(tabs).toHaveLength(3);
+    await using screen = await render(
+      <AppAtomRegistryProvider>
+        <Icons tabs={tabs} />
+      </AppAtomRegistryProvider>,
+    );
+    const classes = tabs.map(
+      (tab) =>
+        screen.container.querySelector(`[data-tab="${tab.id}"] svg`)?.getAttribute("class") ?? "",
+    );
+    expect(classes[0]).toContain("pull-request");
+    expect(classes[1]).toContain("pull-request");
+    expect(classes[2]).toContain("messages-square");
+    for (const name of classes) expect(name).not.toContain("square-dashed");
   });
 });

@@ -1,3 +1,4 @@
+import { wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
 import { describe, expect, it } from "vite-plus/test";
 
 import { resolvePlanFollowUpSubmission } from "./proposedPlan";
@@ -13,6 +14,16 @@ describe("resolvePlanFollowUpSubmission", () => {
       });
     },
   );
+  it("sends an expanded skill as its text, not as the fenced block", () => {
+    const draftText = `Follow \n${wrapSkillBlock("tdd", "# TDD\n\nTest first.")}\n`;
+    const { text, interactionMode } = resolvePlanFollowUpSubmission({
+      draftText,
+      planMarkdown: "# Plan",
+    });
+    expect(text).toBe("Follow \n# TDD\n\nTest first.");
+    expect(text).not.toContain("```skill:");
+    expect(interactionMode).toBe("plan");
+  });
   it("switches to default mode when implementing the ready plan without extra text", () => {
     expect(
       resolvePlanFollowUpSubmission({

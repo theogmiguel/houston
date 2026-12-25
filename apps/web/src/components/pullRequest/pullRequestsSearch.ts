@@ -30,9 +30,11 @@ export function validatePullRequestsSearch(raw: Record<string, unknown>): PullRe
   return {
     ...(raw.view === "queue" ? { view: "queue" as const } : {}),
     involvement:
-      raw.involvement === "reviewing" || raw.involvement === "linked"
+      raw.involvement === "authored" ||
+      raw.involvement === "reviewing" ||
+      raw.involvement === "linked"
         ? raw.involvement
-        : "authored",
+        : "all",
     state:
       raw.state === "closed" || raw.state === "merged" || raw.state === "all" ? raw.state : "open",
     ...(SORT_OPTIONS.some((option) => option.value === raw.sort)

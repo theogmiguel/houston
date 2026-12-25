@@ -96,6 +96,37 @@ describe("DesktopUpdates.configure", () => {
       assert.strictEqual(harness.listenerCount(), 0);
     }).pipe(Effect.provide(harness.layer), Effect.scoped);
   });
+
+  it.effect.each([null, "none\n"])(
+    "turns updates off on macOS when the build is not Developer ID signed (marker %s)",
+    (macSigning) => {
+      const harness = makeHarness({ platform: "darwin", macSigning });
+      return Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure(Effect.void);
+
+        const result = yield* updates.check("menu");
+        assert.isFalse(result.checked);
+        assert.isFalse(result.state.enabled);
+        assert.strictEqual(
+          result.state.message,
+          "Automatic updates on macOS need a signed build. Download new versions from GitHub Releases.",
+        );
+        assert.strictEqual(harness.checkCount(), 0);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    },
+  );
+
+  it.effect("ignores the macOS signing marker on other platforms", () => {
+    const harness = makeHarness({ platform: "win32", macSigning: null });
+    return Effect.gen(function* () {
+      const updates = yield* DesktopUpdates.DesktopUpdates;
+      yield* updates.configure(Effect.void);
+
+      const result = yield* updates.check("menu");
+      assert.isTrue(result.checked);
+    }).pipe(Effect.provide(harness.layer), Effect.scoped);
+  });
 });
 
 describe("DesktopUpdates pollers", () => {

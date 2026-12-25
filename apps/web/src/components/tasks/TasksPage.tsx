@@ -5,7 +5,7 @@ import type { HoustonTaskSummary } from "@houston-app/contracts/houston/tasks";
 import { squashAtomCommandFailure } from "@houston-app/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useSearch } from "@tanstack/react-router";
-import { PlusIcon, SearchIcon } from "lucide-react";
+import { ChevronLeftIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { lazy, Suspense, use, useEffect, useState } from "react";
 
 import { environmentProjects } from "~/state/projects";
@@ -42,19 +42,13 @@ import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Skeleton } from "../ui/skeleton";
 import { Card } from "../ui/card";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Text } from "../ui/text";
 import { Textarea } from "../ui/textarea";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { SidebarInset } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
-import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { ScrollRow } from "../ui/scroll-row";
-import {
-  WorkspaceBreadcrumb,
-  WorkspaceBreadcrumbItem,
-  WorkspaceBreadcrumbSeparator,
-} from "../WorkspaceBreadcrumb";
+import { ListPage, ListSearch } from "../ui/list-page";
+import { PullRequestCompactFilterMenu } from "../pullRequest/PullRequestCompactFilterMenu";
+import { useIsPhone } from "~/mobile/usePhone";
 import { TaskDetailPanel } from "./TaskDetailPanel";
 import { TaskEditorDialog } from "./TaskEditorDialog";
 import { TaskProjectPanel, TaskProjectView } from "./TaskProjectView";
@@ -97,11 +91,16 @@ function getShortcutContext() {
 
 function workspaceOptions(projects: ReadonlyArray<{ id: string; title: string }>) {
   return [
-    { value: "all", label: "All workspaces" },
-    { value: "none", label: "No workspace" },
+    { value: "all", label: "All projects" },
+    { value: "none", label: "No project" },
     ...projects.map((project) => ({ value: project.id, label: project.title })),
   ];
 }
+
+const VIEW_OPTIONS = [
+  { value: "queue", label: "By next step" },
+  { value: "projects", label: "By project" },
+] as const;
 
 function NewProjectDialog({
   open,
@@ -213,6 +212,7 @@ export function TasksPage() {
     id: project.id as string,
     title: project.title,
   }));
+  const isPhone = useIsPhone();
   const view: TasksView =
     search.view === "projects" ? "projects" : search.view === "sources" ? "sources" : "queue";
   const workspace = search.workspace ?? "all";
@@ -440,153 +440,143 @@ export function TasksPage() {
 
   const newTaskDisabled = environmentId === null;
 
+  const controlSize = isPhone ? "default" : "sm";
+  const filters =
+    view === "sources" ? (
+      <Button size={controlSize} variant="ghost" onClick={() => updateSearch({ view: "queue" })}>
+        <ChevronLeftIcon aria-hidden />
+        Tasks
+      </Button>
+    ) : (
+      <>
+        <ListSearch>
+          <InputGroup>
+            <InputGroupAddon>
+              <SearchIcon />
+            </InputGroupAddon>
+            <InputGroupInput
+              value={search.q ?? ""}
+              placeholder="Search tasks"
+              aria-label="Search tasks"
+              onChange={(event) => updateSearch({ q: event.currentTarget.value || undefined })}
+            />
+          </InputGroup>
+        </ListSearch>
+        <PullRequestCompactFilterMenu
+          label="Workspace"
+          value={workspace}
+          options={workspaceOptions(projectOptions)}
+          onChange={(value) => updateSearch({ workspace: value })}
+        />
+        <PullRequestCompactFilterMenu
+          label="View"
+          value={view}
+          options={VIEW_OPTIONS}
+          onChange={(next) => updateSearch({ view: next })}
+        />
+      </>
+    );
+  const phoneHeight = "max-phone:h-11";
+  const actions =
+    view === "sources" ? null : (
+      <>
+        <Button
+          size={controlSize}
+          variant="ghost"
+          className={phoneHeight}
+          onClick={() => updateSearch({ view: "sources" })}
+        >
+          Sources
+        </Button>
+        {view === "projects" ? (
+          <Button
+            size={controlSize}
+            variant="ghost"
+            className={phoneHeight}
+            disabled={selectedProject === null}
+            onClick={() => setNewProjectOpen(true)}
+          >
+            <PlusIcon aria-hidden />
+            New project
+          </Button>
+        ) : null}
+        <Button
+          {...(isPhone
+            ? { size: "icon-sm", variant: "ghost", className: "-me-3.5 size-11" }
+            : { size: controlSize })}
+          aria-label="New task"
+          disabled={newTaskDisabled}
+          onClick={() => setEditorOpen(true)}
+        >
+          <PlusIcon aria-hidden />
+          {isPhone ? null : "New task"}
+        </Button>
+      </>
+    );
+  const compact = taskRightPanelOpen || projectPanel !== null;
+
   return (
     <SidebarInset className="min-h-0 overflow-hidden">
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          <WorkspacePageHeader desktop={isDesktopHost}>
-            <WorkspaceBreadcrumb ariaLabel="Tasks breadcrumb" className="shrink-0">
-              <WorkspaceBreadcrumbItem current={view !== "sources"}>
-                <Text as="h1" variant="headline" weight="semibold">
-                  Tasks
-                </Text>
-              </WorkspaceBreadcrumbItem>
-              {view === "sources" ? (
-                <>
-                  <WorkspaceBreadcrumbSeparator />
-                  <WorkspaceBreadcrumbItem current>
-                    <Text as="h1" variant="headline" weight="semibold">
-                      Sources
-                    </Text>
-                  </WorkspaceBreadcrumbItem>
-                </>
-              ) : null}
-            </WorkspaceBreadcrumb>
-            {/* In a narrow pane the controls scroll sideways instead of overlapping the title. */}
-            <ScrollRow className="flex-1" spacing="loose">
-              <ToggleGroup
-                className="shrink-0"
-                value={[view]}
-                onValueChange={(next) => {
-                  const target =
-                    next[0] === "projects"
-                      ? "projects"
-                      : next[0] === "sources"
-                        ? "sources"
-                        : "queue";
-                  updateSearch({ view: target });
+          <ListPage
+            phoneSidebarToggle
+            title={view === "sources" ? "Task sources" : "Tasks"}
+            phone={isPhone}
+            desktop={isDesktopHost}
+            reserveNativeControls={!compact}
+            filters={filters}
+            phoneActions={actions}
+            trailing={isPhone ? null : actions}
+          >
+            {tasksError !== null && !snapshot.loaded ? (
+              <Alert variant="error">
+                <AlertDescription>{tasksError}</AlertDescription>
+              </Alert>
+            ) : !snapshot.loaded ? (
+              <div className="flex flex-col gap-2 px-3 pt-4">
+                {Array.from({ length: 6 }, (_, index) => (
+                  <Skeleton key={index} className="h-9 w-full" />
+                ))}
+              </div>
+            ) : view === "sources" ? (
+              <TaskSourcesView
+                environmentId={environmentId as EnvironmentId}
+                projects={projectOptions}
+                tasks={snapshot.tasks}
+                projectId={
+                  sourceProjectId ??
+                  (workspace === "all" || workspace === "none"
+                    ? (projectOptions[0]?.id ?? null)
+                    : workspace)
+                }
+                onProjectChange={setSourceProjectId}
+              />
+            ) : view === "queue" ? (
+              <TaskQueueView
+                groups={taskGroups}
+                projectTitles={projectTitles}
+                query={search.q ?? ""}
+                selectedKey={taskRightPanelOpen ? search.task : undefined}
+                compact={compact}
+                onOpen={(summary) => openTask(summary.key)}
+                onAction={handleAction}
+              />
+            ) : (
+              <TaskProjectView
+                groups={projectGroups}
+                selectedKey={taskRightPanelOpen ? search.task : undefined}
+                compact={compact}
+                onOpen={(summary) => openTask(summary.key)}
+                onAction={handleAction}
+                onOpenProject={(group) => {
+                  setProjectPanel(group);
+                  useRightPanelStore.getState().closeAllSurfaces(TASKS_PANEL_REF);
+                  updateSearch({ task: undefined });
                 }}
-              >
-                <Toggle value="queue">Queue</Toggle>
-                <Toggle value="projects">By project</Toggle>
-                <Toggle value="sources">Sources</Toggle>
-              </ToggleGroup>
-              <div className="min-w-0 flex-1" />
-              {view === "sources" ? null : (
-                <>
-                  <InputGroup className="w-56 min-w-24 shrink">
-                    <InputGroupAddon>
-                      <SearchIcon />
-                    </InputGroupAddon>
-                    <InputGroupInput
-                      value={search.q ?? ""}
-                      placeholder="Search"
-                      aria-label="Search tasks"
-                      onChange={(event) =>
-                        updateSearch({ q: event.currentTarget.value || undefined })
-                      }
-                    />
-                  </InputGroup>
-                  <div className="w-44 shrink-0">
-                    <Select
-                      value={workspace}
-                      onValueChange={(value) => {
-                        if (typeof value === "string") updateSearch({ workspace: value });
-                      }}
-                    >
-                      <SelectTrigger aria-label="Workspace">
-                        <SelectValue>
-                          {workspaceOptions(projectOptions).find(
-                            (option) => option.value === workspace,
-                          )?.label ?? "All workspaces"}
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {workspaceOptions(projectOptions).map((option) => (
-                          <SelectItem key={option.value} value={option.value}>
-                            {option.label}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
-                  {view === "projects" ? (
-                    <Button
-                      variant="outline"
-                      disabled={selectedProject === null}
-                      onClick={() => setNewProjectOpen(true)}
-                    >
-                      <PlusIcon aria-hidden />
-                      New project
-                    </Button>
-                  ) : null}
-                  <Button
-                    className="shrink-0"
-                    disabled={newTaskDisabled}
-                    onClick={() => setEditorOpen(true)}
-                  >
-                    <PlusIcon aria-hidden />
-                    New task
-                  </Button>
-                </>
-              )}
-            </ScrollRow>
-          </WorkspacePageHeader>
-          <div className="flex min-h-0 flex-1 flex-col gap-3 px-4 pb-4 pt-1">
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              {tasksError !== null && !snapshot.loaded ? (
-                <Alert variant="error">
-                  <AlertDescription>{tasksError}</AlertDescription>
-                </Alert>
-              ) : !snapshot.loaded ? (
-                <div className="flex flex-col gap-2">
-                  {Array.from({ length: 6 }, (_, index) => (
-                    <Skeleton key={index} className="h-9 w-full" />
-                  ))}
-                </div>
-              ) : view === "sources" ? (
-                <TaskSourcesView
-                  environmentId={environmentId as EnvironmentId}
-                  projects={projectOptions}
-                  tasks={snapshot.tasks}
-                  projectId={
-                    sourceProjectId ??
-                    (workspace === "all" || workspace === "none"
-                      ? (projectOptions[0]?.id ?? null)
-                      : workspace)
-                  }
-                  onProjectChange={setSourceProjectId}
-                />
-              ) : view === "queue" ? (
-                <TaskQueueView
-                  groups={taskGroups}
-                  onOpen={(summary) => openTask(summary.key)}
-                  onAction={handleAction}
-                />
-              ) : (
-                <TaskProjectView
-                  groups={projectGroups}
-                  onOpen={(summary) => openTask(summary.key)}
-                  onAction={handleAction}
-                  onOpenProject={(group) => {
-                    setProjectPanel(group);
-                    useRightPanelStore.getState().closeAllSurfaces(TASKS_PANEL_REF);
-                    updateSearch({ task: undefined });
-                  }}
-                />
-              )}
-            </div>
-          </div>
+              />
+            )}
+          </ListPage>
         </div>
         {/* An open project panel wins over the task's right panel. */}
         {projectPanel !== null ? (

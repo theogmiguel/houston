@@ -21,7 +21,6 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
@@ -34,6 +33,7 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
   type AuthEnvironmentScope,
   type ScheduledTaskListResult,
   AuthSessionId,
@@ -106,6 +106,7 @@ import {
   type McpServerName,
   WS_METHODS,
   WsRpcGroup,
+  WorkflowRequestError,
 } from "@houston-app/contracts";
 import {
   HttpRouter,
@@ -132,6 +133,10 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as Workflows from "./workflows/Workflows.ts";
+import { approveAndStart } from "./houston/workflows/approveAndStart.ts";
+import { tellThread } from "./houston/workflows/requestNotices.ts";
+import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as ProjectRequests from "./houston/projects/ProjectRequests.ts";
 import {
@@ -236,6 +241,7 @@ import * as HoustonRpcSerialization from "./houston/rpcSerialization.ts";
 import * as HoustonTaskService from "./houston/tasks/TaskService.ts";
 import * as HoustonTaskRuns from "./houston/tasks/TaskRuns.ts";
 import * as HoustonTaskV1Import from "./houston/tasks/V1Import.ts";
+import * as HoustonAttention from "./houston/attention.ts";
 import * as HoustonLayoutWorkspaces from "./houston/layoutWorkspaces.ts";
 import * as HoustonSlackService from "./houston/slack/Service.ts";
 import * as HoustonSlackV1Import from "./houston/slack/V1Import.ts";
@@ -248,6 +254,7 @@ import * as InferenceServerRegistry from "./houston/inference/InferenceServerReg
 import * as InferenceRequests from "./houston/inference/InferenceRequests.ts";
 import * as InferenceStops from "./houston/inference/InferenceStops.ts";
 import * as HoustonTerminalShells from "./houston/terminalShells.ts";
+import * as HoustonSkillBody from "./houston/skillBody.ts";
 import * as AgentToolsDiscoverNative from "./houston/agentTools/discoverNative.ts";
 import * as AgentToolsPlugins from "./houston/agentTools/plugins.ts";
 import * as AgentToolsProbe from "./houston/agentTools/probe.ts";
@@ -761,6 +768,8 @@ const SPLIT_WS_RPC_PREFIXES = [
   "provider",
   "orchestration",
   "vcs",
+  "workflows",
+  "houston.workflow",
 ] as const;
 type SplitWsRpc = Extract<
   ServerWsRpc,
@@ -1606,6 +1615,24 @@ export const layerWsRpc = (
       const commandOutputHub = yield* CommandOutputHub.CommandOutputHub;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+      const workflows = yield* Workflows.Workflows;
+      const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const workflowRandom = yield* SecureRandom.SecureRandom;
+      // A thread that cannot be told does not undo what a person decided.
+      const tellRequester = (threadId: string, text: string) =>
+        tellThread(threadId, text).pipe(
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
+          Effect.provideService(SecureRandom.SecureRandom, workflowRandom),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Could not tell thread ${threadId} how its approval request ended`,
+              cause,
+            ),
+          ),
+        );
+      // The service's messages are built from its own attributes, so they are safe to send.
+      const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
+        new WorkflowRequestError({ message: error.message });
       const secretRequests = yield* SecretRequests.SecretRequests;
       const projectRequests = yield* Effect.serviceOption(ProjectRequests.ProjectRequests);
       const pullRequests = yield* PullRequestService.PullRequestService;
@@ -1660,6 +1687,7 @@ export const layerWsRpc = (
       const houstonTaskImport = yield* HoustonTaskV1Import.HoustonTaskV1Import;
       const houstonTaskRuns = yield* HoustonTaskRuns.HoustonTaskRuns;
       const houstonLayoutWorkspaces = yield* HoustonLayoutWorkspaces.HoustonLayoutWorkspaceService;
+      const houstonAttention = yield* HoustonAttention.HoustonAttention;
       const houstonSlack = yield* HoustonSlackService.HoustonSlackService;
       const houstonSlackImport = yield* HoustonSlackV1Import.HoustonSlackV1Import;
       const houstonMergeQueue = yield* HoustonMergeQueueService.HoustonMergeQueueService;
@@ -3015,11 +3043,75 @@ export const layerWsRpc = (
         [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
         [WS_METHODS.houstonDatabaseReclaim]: () => databaseStorage.reclaimNow,
+        [WS_METHODS.workflowsSubscribe]: (input) =>
+          input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
+        [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
+        [WS_METHODS.workflowsGet]: (input) =>
+          workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
+        [WS_METHODS.workflowsAbout]: (input) =>
+          workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
+        [WS_METHODS.workflowsAnswer]: (input) =>
+          serverAuth.listClientSessions(currentSessionId).pipe(
+            Effect.map((sessions) =>
+              EnvironmentAuth.clientSessionLabel(
+                sessions.find((session) => session.current)?.client,
+              ),
+            ),
+            Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
+            // The label names it to others; the session tells its own client the answer is its own.
+            // A session that holds the terminal scope is a person's own client: an agent's MCP or
+            // CLI session never does.
+            Effect.map((label) => ({
+              label,
+              sessionId: currentSessionId,
+              interactive: currentSession.scopes.includes(AuthTerminalOperateScope),
+            })),
+            Effect.flatMap((answeredBy) =>
+              workflows.answer(
+                input.runId,
+                input.name,
+                {
+                  choice: input.choice,
+                  ...(input.reason === undefined ? {} : { reason: input.reason }),
+                },
+                answeredBy,
+              ),
+            ),
+            Effect.mapError(toWorkflowRequestError),
+          ),
+        [WS_METHODS.workflowsResume]: (input) =>
+          workflows.resume(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
+        [WS_METHODS.workflowsCancel]: (input) =>
+          workflows.cancel(input.runId, input.reason).pipe(Effect.mapError(toWorkflowRequestError)),
+        [WS_METHODS.workflowsGetDefinition]: (_input) => workflowDefinitions.read,
+        [WS_METHODS.workflowsSaveDefinition]: (input) =>
+          workflowDefinitions.save(input.name, input.source),
+        [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.houstonWorkflowApprovals]: (_input) => workflowDefinitions.approvals,
+        [WS_METHODS.houstonWorkflowApprovalDetail]: (input) =>
+          workflowDefinitions.approvalDetail(input.name),
+        [WS_METHODS.houstonWorkflowRequestApproval]: (input) =>
+          workflowDefinitions.requestApproval(input.name, input.hash),
+        [WS_METHODS.houstonWorkflowApprove]: (input) =>
+          approveAndStart(workflowDefinitions, workflows, input, tellRequester),
+        [WS_METHODS.houstonWorkflowRevoke]: (input) => workflowDefinitions.revoke(input.name),
+        [WS_METHODS.houstonWorkflowDeny]: (input) =>
+          workflowDefinitions.deny(input.name, input.code),
+        [WS_METHODS.houstonWorkflowSetEnabled]: (input) =>
+          workflowDefinitions.setEnabled(input.name, input.enabled),
+        [WS_METHODS.houstonWorkflowApprovalsSubscribe]: (_input) =>
+          workflowDefinitions.approvalsWatch,
         [WS_METHODS.houstonTerminalShells]: Effect.fn("ws.houstonTerminalShells")(function* () {
           return yield* HoustonTerminalShells.detectTerminalShells({
             fs: yield* FileSystem.FileSystem,
             platform: yield* HostProcess.Platform,
             env: yield* HostProcess.Environment,
+          });
+        }),
+        [WS_METHODS.houstonSkillBody]: Effect.fn("ws.houstonSkillBody")(function* (input) {
+          return yield* HoustonSkillBody.readSkillBody({
+            providers: yield* providerRegistry.getProviders,
+            request: input,
           });
         }),
         [WS_METHODS.houstonAgentToolsDiscoverNative]: Effect.fn(
@@ -3067,18 +3159,13 @@ export const layerWsRpc = (
           Stream.unwrap(
             Effect.gen(function* () {
               const threadMemory = yield* Effect.serviceOption(ThreadMemory.ThreadMemory);
-              const read: ThreadMemory.ThreadMemory["Service"]["read"] = Option.isSome(threadMemory)
-                ? threadMemory.value.read
-                : () => Effect.die("Thread memory service is unavailable.");
-              return Stream.fromEffectSchedule(
-                Effect.gen(function* () {
-                  const threadIds = yield* threadMemoryThreadIds(
-                    orchestrationEngine,
-                    input.threadId,
-                  ).pipe(Effect.catchCause(() => Effect.succeed([input.threadId])));
-                  return yield* read(threadIds);
-                }),
-                Schedule.spaced("5 seconds"),
+              if (Option.isNone(threadMemory)) {
+                return yield* Effect.die("Thread memory service is unavailable.");
+              }
+              return threadMemory.value.watch(
+                threadMemoryThreadIds(orchestrationEngine, input.threadId).pipe(
+                  Effect.catchCause(() => Effect.succeed([input.threadId])),
+                ),
               );
             }),
           ),
@@ -3685,6 +3772,11 @@ export const layerWsRpc = (
         [WS_METHODS.houstonTasksIssueLink]: (input) => houstonTasks.linkIssue(input),
         [WS_METHODS.houstonTasksIssueUnlink]: (input) => houstonTasks.unlinkIssue(input),
         [WS_METHODS.houstonTasksIssueTask]: (input) => houstonTasks.taskForIssue(input),
+        [WS_METHODS.houstonAttentionSubscribe]: () => houstonAttention.subscribe,
+        [WS_METHODS.houstonAttentionSnooze]: (input) =>
+          houstonAttention.snooze(input).pipe(Effect.as({})),
+        [WS_METHODS.houstonAttentionDismiss]: (input) =>
+          houstonAttention.dismiss(input).pipe(Effect.as({})),
         [WS_METHODS.houstonLayoutWorkspacesList]: () => houstonLayoutWorkspaces.list,
         [WS_METHODS.houstonLayoutWorkspacesPut]: (input) => houstonLayoutWorkspaces.put(input),
         [WS_METHODS.houstonLayoutWorkspacesReorder]: (input) =>
@@ -4098,6 +4190,7 @@ export const layer = Layer.unwrap(
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const npmRelease = yield* NpmRelease.NpmRelease;
+    const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
@@ -4205,7 +4298,12 @@ export const layer = Layer.unwrap(
               Layer.provide(DefectReporter.layer),
               Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
               Layer.provide(AgentSessionScanner.layer),
-              Layer.provide(ProviderMaintenanceRunner.layer),
+              Layer.provide(
+                Layer.succeed(
+                  ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+                  providerMaintenanceRunner,
+                ),
+              ),
               Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
               Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.

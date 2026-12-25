@@ -1,16 +1,25 @@
 import type { ContextMenuItem } from "@houston-app/contracts";
 
-import { closeLayoutTabByUser, closeOtherLayoutTabsByUser, splitLayoutTab } from "./layoutActions";
+import {
+  closeLayoutTabByUser,
+  closeLayoutTabsByUser,
+  closeOtherLayoutTabsByUser,
+  splitLayoutTab,
+} from "./layoutActions";
 import {
   countLayoutTabs,
   findLayoutTab,
   isLayoutGhostTab,
+  layoutColumnAfterCompanions,
   type LayoutState,
   type LayoutTab,
 } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
+import { readSelectedLayoutTabIds } from "./paneTabSelection";
+import { startLayoutTabRename } from "./layoutTabRename";
 
 export type LayoutTabMenuId =
+  | "layout:rename"
   | "layout:keep"
   | "layout:split-right"
   | "layout:split-down"
@@ -24,9 +33,17 @@ export type LayoutTabMenuId =
   | "layout:project-settings"
   | "layout:copy-link"
   | "layout:close-tab"
+  | "layout:close-selected-tabs"
   | "layout:close-other-tabs";
 
 export interface LayoutTabMenuOptions {
+  /**
+   * The tabs of the pane that are selected together, when the menu opens on one of them. Two or
+   * more make the menu act on all of them: it offers only what a group can do.
+   */
+  selectedTabIds?: readonly string[];
+  /** The tab's thread can be renamed; the item edits the tab's title in place. */
+  canRename?: boolean;
   /** The tab whose pane fills the strip, if any: its fill item then undoes it. */
   maximizedTabId?: string | null;
   /** The caller can build a link for this tab (a thread's chat); the item runs `copyLink`. */
@@ -56,6 +73,16 @@ export function buildLayoutTabMenuItems(
   );
   const hasSiblings = location.pane.tabs.length > 1;
   const items: ContextMenuItem<LayoutTabMenuId>[] = [];
+  if ((options.selectedTabIds?.length ?? 0) >= 2 && options.selectedTabIds?.includes(tabId)) {
+    items.push(
+      { id: "layout:new-column", label: "Move to a new column", icon: "columns-2" },
+      { id: "layout:close-selected-tabs", label: "Close selected tabs", icon: "x" },
+    );
+    return items;
+  }
+  if (options.canRename) {
+    items.push({ id: "layout:rename", label: "Rename", icon: "pencil" });
+  }
   if (isLayoutGhostTab(location.tab)) {
     items.push({ id: "layout:keep", label: "Keep open", icon: "pin" });
   }
@@ -141,6 +168,10 @@ export function runLayoutTabMenuAction(
     return;
   }
   switch (action) {
+    case "layout:rename":
+      store.keepTab(tabId);
+      startLayoutTabRename(tabId);
+      return;
     case "layout:keep":
       store.keepTab(tabId);
       return;
@@ -150,13 +181,23 @@ export function runLayoutTabMenuAction(
     case "layout:split-down":
       splitLayoutTab(tabId, "down");
       return;
-    case "layout:new-column":
-      store.moveTab(tabId, {
+    case "layout:new-column": {
+      const selected = readSelectedLayoutTabIds(location.pane.id);
+      const move = selected.includes(tabId) ? selected : [tabId];
+      store.moveTabs(move, {
         kind: "column",
         workspaceId: location.workspace.id,
-        index: location.workspace.columns.indexOf(location.column) + 1,
+        // A chat lands after its neighbour's side panes, not between the two.
+        index:
+          location.tab.content.kind === "chat"
+            ? layoutColumnAfterCompanions(
+                location.workspace,
+                location.workspace.columns.indexOf(location.column),
+              )
+            : location.workspace.columns.indexOf(location.column) + 1,
       });
       return;
+    }
     case "layout:new-workspace":
       store.moveTabToNewWorkspace(tabId, store.layout.workspaces.indexOf(location.workspace) + 1);
       return;
@@ -179,8 +220,11 @@ export function runLayoutTabMenuAction(
     case "layout:close-tab":
       closeLayoutTabByUser(tabId);
       return;
+    case "layout:close-selected-tabs":
+      void closeLayoutTabsByUser(readSelectedLayoutTabIds(location.pane.id));
+      return;
     case "layout:close-other-tabs":
-      closeOtherLayoutTabsByUser(tabId);
+      void closeOtherLayoutTabsByUser(tabId);
       return;
   }
 }

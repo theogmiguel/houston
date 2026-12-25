@@ -6,7 +6,7 @@ const MINUTE_MS = 60_000;
 
 const CLOCK_TIME_OF_DAY = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 
-function parseTimeOfDay(value: string): { hour: number; minute: number } | null {
+export function parseTimeOfDay(value: string): { hour: number; minute: number } | null {
   const match = CLOCK_TIME_OF_DAY.exec(value.trim());
   if (!match) return null;
   return { hour: Number(match[1]), minute: Number(match[2]) };
@@ -72,7 +72,8 @@ export function isSameSchedule(a: ScheduledTaskSchedule, b: ScheduledTaskSchedul
   );
 }
 
-const MISSED_FIXED_TIME_GRACE_MS = 10 * MINUTE_MS;
+/** How late a server may be for a fixed time and still run it; later, the slot is skipped. */
+export const MISSED_FIXED_TIME_GRACE_MS = 10 * MINUTE_MS;
 
 export function isMissedFixedTimeRun(
   schedule: ScheduledTaskSchedule,
@@ -81,4 +82,21 @@ export function isMissedFixedTimeRun(
 ): boolean {
   if (schedule.type !== "fixed_time") return false;
   return DateTime.toEpochMillis(now) - DateTime.toEpochMillis(dueAt) > MISSED_FIXED_TIME_GRACE_MS;
+}
+
+/**
+ * The fixed-time slot that `now` is no more than the grace period past, if any. A server
+ * back after missing one slot can still be on time for a later one.
+ */
+export function currentFixedTimeSlot(
+  schedule: ScheduledTaskSchedule,
+  now: DateTime.DateTime,
+): DateTime.DateTime | null {
+  if (schedule.type !== "fixed_time") return null;
+  // The search starts after `from`, so start just before the earliest slot still on time.
+  const slot = nextScheduledRunAt(
+    schedule,
+    DateTime.subtract(now, { milliseconds: MISSED_FIXED_TIME_GRACE_MS + 1 }),
+  );
+  return slot !== null && DateTime.toEpochMillis(slot) <= DateTime.toEpochMillis(now) ? slot : null;
 }

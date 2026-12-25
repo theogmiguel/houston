@@ -667,6 +667,20 @@ export const probeCodexSkillsForCwd = Effect.fn("probeCodexSkillsForCwd")(functi
 const emptyCodexModelsFromSettings = (codexSettings: CodexSettings): ServerProvider["models"] =>
   appendCustomCodexModels([], codexSettings.customModels);
 
+const CODEX_SLASH_COMMANDS: ServerProvider["slashCommands"] = [
+  COMPACT_SLASH_COMMAND,
+  {
+    name: "goal",
+    description: "Set a goal Codex keeps working toward until it is done",
+    input: { hint: "Objective, or pause, resume, clear" },
+  },
+  {
+    name: "feedback",
+    description: "Send this thread and Codex logs to OpenAI",
+    input: { hint: "Describe the issue (optional)" },
+  },
+];
+
 const makePendingCodexProvider = Effect.fn("CodexProvider.makePendingCodexProvider")(function* (
   codexSettings: CodexSettings,
 ): Effect.fn.Return<ServerProviderDraft> {
@@ -696,6 +710,7 @@ const makePendingCodexProvider = Effect.fn("CodexProvider.makePendingCodexProvid
     checkedAt,
     models,
     skills: [],
+    slashCommands: CODEX_SLASH_COMMANDS,
     probe: {
       installed: false,
       version: null,
@@ -784,7 +799,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   }
 
   const missingMessage =
-    `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Providers → Codex → Binary path on the server.` +
+    `Could not start Codex CLI (\`${codexSettings.binaryPath}\`). Check Settings → Connections → Agents → Codex → Binary path on the server.` +
     (codexSettings.binaryPath === "codex"
       ? " Installing ChatGPT or Codex desktop may not add codex to PATH."
       : " Make sure the configured executable exists and can be run.");
@@ -795,6 +810,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       checkedAt,
       models: emptyModels,
       skills: [],
+      slashCommands: CODEX_SLASH_COMMANDS,
       probe: {
         installed: false,
         version: null,
@@ -846,6 +862,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       checkedAt,
       models: emptyModels,
       skills: [],
+      slashCommands: CODEX_SLASH_COMMANDS,
       probe: {
         installed,
         version,
@@ -865,6 +882,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       checkedAt,
       models: emptyModels,
       skills: [],
+      slashCommands: CODEX_SLASH_COMMANDS,
       probe: {
         installed: true,
         version: null,
@@ -907,19 +925,7 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
       (models) => applyConfiguredCodexServiceTier(models, snapshot.serviceTier),
     ),
     skills: snapshot.skills,
-    slashCommands: [
-      COMPACT_SLASH_COMMAND,
-      {
-        name: "goal",
-        description: "Set a goal Codex keeps working toward until it is done",
-        input: { hint: "Objective, or pause, resume, clear" },
-      },
-      {
-        name: "feedback",
-        description: "Send this thread and Codex logs to OpenAI",
-        input: { hint: "Describe the issue (optional)" },
-      },
-    ],
+    slashCommands: CODEX_SLASH_COMMANDS,
     probe: {
       installed: true,
       version: snapshot.version ?? null,

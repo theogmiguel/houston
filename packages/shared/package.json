@@ -275,6 +275,10 @@
       "types": "./src/composerTrigger.ts",
       "import": "./src/composerTrigger.ts"
     },
+    "./composerSkillBlock": {
+      "types": "./src/composerSkillBlock.ts",
+      "import": "./src/composerSkillBlock.ts"
+    },
     "./pullRequestComposerTrigger": {
       "types": "./src/pullRequestComposerTrigger.ts",
       "import": "./src/pullRequestComposerTrigger.ts"

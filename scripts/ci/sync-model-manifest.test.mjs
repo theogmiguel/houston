@@ -307,3 +307,27 @@ NodeTest.test("the pull request body names each Houston-only driver and why", ()
     /drivers upstream does not list:\n\n- `grok`: upstream no longer lists Grok/,
   );
 });
+
+/** Compatibility entries every held and Houston-only driver needs, Houston's and upstream's. */
+const HOUSTON_COMPATIBILITY = [
+  { driver: "grok", houstonCodeRange: "*", ranges: [] },
+  { driver: "antigravity", houstonCodeRange: "*", ranges: [] },
+];
+const UPSTREAM_COMPATIBILITY = [{ driver: "antigravity", t3CodeRange: "*", ranges: [] }];
+
+NodeTest.test("a Codex model new to Houston without a minimum Codex version is refused", () => {
+  const houston = JSON.stringify(manifest({ codex: ["gpt-6"] }, HOUSTON_COMPATIBILITY));
+  const upstream = manifest({ codex: ["gpt-7", "gpt-6"] }, UPSTREAM_COMPATIBILITY);
+  NodeAssert.throws(
+    () => translateUpstreamText(JSON.stringify(upstream), houston),
+    /Upstream Codex model "gpt-7" has no adapter\.codex\.minVersion; expected a version string/,
+  );
+});
+
+NodeTest.test("a Codex model new to Houston with a minimum Codex version is taken", () => {
+  const houston = JSON.stringify(manifest({ codex: ["gpt-6"] }, HOUSTON_COMPATIBILITY));
+  const upstream = manifest({ codex: ["gpt-7", "gpt-6"] }, UPSTREAM_COMPATIBILITY);
+  upstream.providers.codex.models[0].adapter = { codex: { minVersion: "0.177.3" } };
+  const { manifest: translated } = translateUpstreamText(JSON.stringify(upstream), houston);
+  NodeAssert.equal(translated.providers.codex.models[0].adapter.codex.minVersion, "0.177.3");
+});

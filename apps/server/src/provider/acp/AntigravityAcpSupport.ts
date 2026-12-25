@@ -30,6 +30,7 @@ import {
   type AcpRuntimePolicy,
 } from "@houston-app/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@houston-app/provider-acp/server/runtimeModel";
+import type { AdditionalDirectoriesRelease } from "@houston-app/provider-core/server/ProviderAdapter";
 import { imageMimeTypeFromBytes } from "@houston-app/shared/image";
 import { HOUSTON_MCP_TOOL_NAMES } from "@houston-app/shared/houstonMcpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
@@ -92,6 +93,16 @@ export const antigravitySteersWithPrompt = (
 ) => {
   const parsed = parseAntigravityVersion(initializeResult.agentInfo?.version);
   return parsed !== undefined && compareVersions(parsed, PROMPT_STEERING_RELEASE) >= 0;
+};
+
+// `agy acp` 1.6.0 works in the folders a session is given besides its `cwd`; no older release was
+// checked.
+export const ANTIGRAVITY_ADDITIONAL_DIRECTORIES: AdditionalDirectoriesRelease = {
+  minimumVersion: "1.6.0",
+  includes: (version) => {
+    const parsed = parseAntigravityVersion(version);
+    return parsed !== undefined && compareVersions(parsed, [1, 6, 0]) >= 0;
+  },
 };
 
 /** Whether a runtime that reported its version serves Houston, not only allowlisted editors. */
@@ -264,15 +275,12 @@ export function antigravityThinkingConfig(
 }
 
 /**
- * Runtime 1.4 lists `gemini-3.8-flash` where 1.3 listed `gemini-3.8-flash-high`. The agent
- * still accepts the old IDs, so pass them through; the current model may have no thinking option.
+ * The listed model a runtime 1.3 ID belongs to: 1.4 lists `gemini-3.8-flash` where 1.3 listed
+ * `gemini-3.8-flash-high`. The agent still accepts a saved old ID, so pass it through; the
+ * current model may have no thinking option.
  */
-function legacyAntigravityFamily(
-  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
-  model: string,
-) {
-  return antigravityModelOptions(configOptions)
-    .map((option) => option.value)
+export function legacyAntigravityFamily(listed: ReadonlyArray<string>, model: string) {
+  return listed
     .filter((family) => model.startsWith(`${family}-`))
     .toSorted((left, right) => right.length - left.length)[0];
 }
@@ -285,12 +293,14 @@ function resolveAntigravityModel(input: {
   const modelConfig = input.configOptions.find((option) => option.id === "model");
   const current = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
   if (input.model && input.model !== ANTIGRAVITY_DEFAULT_MODEL) return input.model;
-  const options = antigravityModelOptions(input.configOptions);
-  return input.defaultModel &&
-    (options.some((option) => option.value === input.defaultModel) ||
-      legacyAntigravityFamily(input.configOptions, input.defaultModel) !== undefined)
-    ? input.defaultModel
-    : current;
+  if (!input.defaultModel) return current;
+  const listed = antigravityModelOptions(input.configOptions).map((option) => option.value);
+  // A 1.3 ID also sets a thinking level, so the alias selects the family the picker shows.
+  return (
+    (listed.includes(input.defaultModel)
+      ? input.defaultModel
+      : legacyAntigravityFamily(listed, input.defaultModel)) ?? current
+  );
 }
 
 /** Never replace a saved selection with the default returned by a cold resume. */
@@ -314,17 +324,17 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
     });
     const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
     if (resolved === undefined || (!explicit && resolved === current)) return current;
-    const options = antigravityModelOptions(configOptions);
-    const legacyFamily = options.some((option) => option.value === resolved)
+    const listed = antigravityModelOptions(configOptions).map((option) => option.value);
+    const legacyFamily = listed.includes(resolved)
       ? undefined
-      : legacyAntigravityFamily(configOptions, resolved);
+      : legacyAntigravityFamily(listed, resolved);
     if (legacyFamily !== undefined) {
       yield* input.runtime
         .setConfigOption("model", resolved, { allowUnlistedValue: true })
         .pipe(Effect.mapError(input.mapError));
       return legacyFamily;
     }
-    if (!options.some((option) => option.value === resolved)) {
+    if (!listed.includes(resolved)) {
       return yield* Effect.fail(
         input.mapError(
           EffectAcpErrors.AcpRequestError.invalidParams(

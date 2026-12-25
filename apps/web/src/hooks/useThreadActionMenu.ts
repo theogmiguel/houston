@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { translateCurrent } from "~/i18n/locale";
-import { scopeProjectRef } from "@houston-app/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { requestCustomSnooze } from "../components/CustomSnoozeDialog";
 import { requestThreadTags } from "../components/ThreadTagsDialog";
 import {
@@ -30,8 +31,13 @@ import {
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
   readThreadShells,
+  waitForThreadShell,
 } from "../state/entities";
 import { readLocalApi } from "../localApi";
+import { newThreadId } from "~/lib/utils";
+import { buildThreadRouteParams } from "../threadRoutes";
+import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { threadRuntimeCanArchive } from "@houston-app/client-runtime/state/models";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
@@ -101,6 +107,10 @@ export function useThreadActionMenu(input: {
     holdThread,
     closeThread,
   } = useThreadActions();
+  const navigate = useNavigate();
+  const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
+    reportFailure: false,
+  });
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
@@ -138,6 +148,7 @@ export function useThreadActionMenu(input: {
       hasThread: thread !== null,
       canFind: thread !== null && onFind !== undefined,
       canStartBranchThread: handleNewThread !== undefined,
+      canFork: thread?.latestRun != null,
       branch: thread?.branch ?? null,
       projectFilter:
         projectFilter == null
@@ -252,6 +263,38 @@ export function useThreadActionMenu(input: {
         if (result._tag === "Failure") {
           failureToast("Could not create thread", squashAtomCommandFailure(result));
         }
+        return;
+      }
+      case "fork-thread": {
+        const runId = thread.latestRun?.runId;
+        if (runId === undefined) return;
+        const targetThreadRef = scopeThreadRef(environmentId, newThreadId());
+        const forked = await forkThreadFromRun({
+          environmentId,
+          input: {
+            sourceThreadId: threadRef.threadId,
+            targetThreadId: targetThreadRef.threadId,
+            runId,
+            title: `${thread.title} fork`,
+          },
+        });
+        if (forked._tag === "Failure") {
+          if (!isAtomCommandInterrupted(forked)) {
+            failureToast("Could not fork thread", squashAtomCommandFailure(forked));
+          }
+          return;
+        }
+        if (!(await waitForThreadShell(targetThreadRef))) {
+          failureToast(
+            "Could not open the fork",
+            new Error("The fork was created, but its thread data did not reach this client."),
+          );
+          return;
+        }
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(targetThreadRef),
+        });
         return;
       }
       case "settle":

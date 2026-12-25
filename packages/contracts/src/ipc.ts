@@ -1128,6 +1128,12 @@ export const DesktopFileDragInputSchema = Schema.Struct({
 
 export interface HostBridge {
   getAppBranding: () => DesktopAppBranding | null;
+  /** Absent on a host that predates custom frontends. */
+  isCustomFrontend?: () => boolean;
+  /** Absent on a host that predates custom frontends. Takes no source: only the native picker selects one. */
+  restoreBundledFrontend?: () => Promise<void>;
+  /** Absent on a host that predates custom frontends. Opens the native picker; it takes no source. */
+  chooseCustomFrontend?: () => Promise<void>;
   getPathForFile: (file: File) => string;
   /** Starts a native drag that carries an existing workspace file to the OS file manager. */
   startFileDrag: (input: DesktopFileDragInput) => Promise<void>;

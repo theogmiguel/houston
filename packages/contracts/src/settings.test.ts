@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
+import { AuthSettingsWriteScope, AuthTerminalOperateScope, mcpClientScopes } from "./auth.ts";
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
@@ -20,6 +21,7 @@ import {
   globalIdleCompaction,
   idleCompactionPatch,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveCompactStaleThreadsOnWake,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
@@ -321,6 +323,30 @@ describe("Claude in Chrome and Artifacts settings", () => {
     expect(
       decodeClaudeSettings({ compactStaleThreadsOnWake: true }).compactStaleThreadsOnWake,
     ).toBe(true);
+  });
+});
+
+describe("automatic provider updates", () => {
+  it("is off unless the user turns it on", () => {
+    expect(decodeServerSettings({}).autoUpdateProviders).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.autoUpdateProviders).toBe(false);
+    expect(decodeServerSettings({ autoUpdateProviders: true }).autoUpdateProviders).toBe(true);
+  });
+
+  it("round-trips an instance's own opt-in and leaves it absent otherwise", () => {
+    const settings = decodeServerSettings({
+      providerInstances: {
+        codex: { driver: "codex", autoUpdate: true },
+        claudeAgent: { driver: "claudeAgent" },
+      },
+    });
+    const codex = ProviderInstanceId.make("codex");
+    const claude = ProviderInstanceId.make("claudeAgent");
+    expect(settings.providerInstances[codex]?.autoUpdate).toBe(true);
+    expect(settings.providerInstances[claude]?.autoUpdate).toBeUndefined();
+    expect(encodeServerSettings(settings).providerInstances?.[codex]).toMatchObject({
+      autoUpdate: true,
+    });
   });
 });
 
@@ -790,11 +816,11 @@ describe("ServerSettings speech", () => {
 });
 
 describe("ClientSettings composer context strip", () => {
-  it("shows the strip in active threads unless the user turned it off", () => {
-    expect(decodeClientSettings({}).persistComposerContextStrip).toBe(true);
+  it("keeps the strip out of active threads unless the user turned it on", () => {
+    expect(decodeClientSettings({}).persistComposerContextStrip).toBe(false);
     expect(
-      decodeClientSettings({ persistComposerContextStrip: false }).persistComposerContextStrip,
-    ).toBe(false);
+      decodeClientSettings({ persistComposerContextStrip: true }).persistComposerContextStrip,
+    ).toBe(true);
   });
 });
 
@@ -913,5 +939,40 @@ describe("ServerSettings agent memory pressure stop", () => {
       expect(() => decodeServerSettings({ agentMemoryPressureStop: value })).toThrow();
       expect(() => decodeServerSettingsPatch({ agentMemoryPressureStop: value })).toThrow();
     }
+  });
+});
+
+describe("workflow settings", () => {
+  it("leave webhooks and tracker polling off until a person turns them on", () => {
+    const settings = decodeServerSettings({});
+    expect(settings.workflowsEnabled).toBe(false);
+    expect(settings.workflowWebhooksEnabled).toBe(false);
+    expect(settings.workflowForgePollingEnabled).toBe(false);
+    // No cap above the project's own default mode until a person sets one.
+    expect(settings.workflowMaxRuntimeMode).toBeNull();
+  });
+
+  it("need the terminal scope an agent's MCP or CLI session never holds", () => {
+    for (const patch of [
+      { workflowsEnabled: true },
+      { workflowWebhooksEnabled: true },
+      { workflowForgePollingEnabled: true },
+      { workflowSkippedRunsKept: 5 },
+      { workflowMaxRuntimeMode: "full-access" },
+    ] as const) {
+      expect(requiredScopesForServerSettingsPatch(patch)).toEqual([
+        AuthSettingsWriteScope,
+        AuthTerminalOperateScope,
+      ]);
+    }
+    for (const access of ["read-only", "approval-required", "auto", "full-access"] as const) {
+      expect(mcpClientScopes(access)).not.toContain(AuthTerminalOperateScope);
+    }
+  });
+
+  it("leave other settings on the settings scope alone", () => {
+    expect(requiredScopesForServerSettingsPatch({ newWorktreesStartFromOrigin: false })).toEqual([
+      AuthSettingsWriteScope,
+    ]);
   });
 });

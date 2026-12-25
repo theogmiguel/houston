@@ -60,6 +60,7 @@ jobs:
       version: ${{ steps.version.outputs.version || steps.resume_version.outputs.version }}
       tag: ${{ steps.version.outputs.tag || steps.resume_version.outputs.tag }}
       tauri_cli_version: ${{ steps.pin.outputs.tauri_cli_version }}
+      targets: ${{ steps.targets.outputs.targets }}
     steps:
       - name: Record start time
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
@@ -100,6 +101,7 @@ jobs:
           set -euo pipefail
           cp scripts/release-helper.py "$RUNNER_TEMP/release-helper.py"
           cp scripts/release-draft.py "$RUNNER_TEMP/release-draft.py"
+          cp .github/release-targets.json "$RUNNER_TEMP/release-targets.json"
           if [ -n "$RESUME_TAG" ]; then
             python3 "$RUNNER_TEMP/release-draft.py" check-resume --repository "$GITHUB_REPOSITORY" --tag "$RESUME_TAG"
             source_sha=$(git rev-parse --verify --end-of-options "refs/tags/$RESUME_TAG^{commit}")
@@ -110,6 +112,20 @@ jobs:
           fi
           git checkout --detach "$source_sha"
           echo "SOURCE_SHA=$source_sha" >> "$GITHUB_ENV"
+
+      # Read from the workflow branch, like the helpers above, so a resumed older
+      # tag builds today's target list.
+      - name: Select the desktop targets
+        id: targets
+        env:
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
+        run: |
+          set -euo pipefail
+          targets=$(jq -c --arg windows "$INCLUDE_WINDOWS" \
+            'map(select($windows == "true" or .platform != "win") | del(.why))' \
+            "$RUNNER_TEMP/release-targets.json")
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "PLATFORMS=$(jq -r 'map(.platform + " " + .arch) | join(", ")' <<< "$targets")" >> "$GITHUB_ENV"
 
       - name: Require successful CI for the source commit
         if: inputs.resume_tag == ''
@@ -246,7 +262,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag || steps.resume_version.outputs.tag }}
           RESUME_TAG: ${{ inputs.resume_tag }}
-          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
           PREVIEW_ONLY: ${{ inputs.preview_only }}
         run: |
           set -euo pipefail
@@ -260,7 +275,7 @@ jobs:
             echo "## Release preview: $TAG"
             echo "Source commit: $SOURCE_SHA"
             echo "Previous public release: ${previous:-none}"
-            echo "Platforms: Linux x86_64/aarch64; Windows: $INCLUDE_WINDOWS; macOS aarch64/x86_64"
+            echo "Platforms: $PLATFORMS"
             echo "Preview only: $PREVIEW_ONLY"
             fallbacks=$(jq -r '.fallbacks | map("#" + tostring) | join(", ")' "$RUNNER_TEMP/release-notes/metadata.json")
             if [ -n "$fallbacks" ]; then
@@ -330,14 +345,22 @@ jobs:
             echo "| prepare | $elapsed |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # Both bundle jobs build the tag prepare resolved or resumed, not the dispatch
+  # Every bundle builds the tag prepare resolved or resumed, not the dispatch
   # ref: the release commit holds the manifests at the new version, and building
   # anything else ships a bundle whose filename and runtime version disagree.
-  linux-bundle:
+  desktop:
     if: inputs.preview_only != true
     needs: prepare
-    uses: ./.github/workflows/release-linux.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.targets) }}
+    uses: ./.github/workflows/release-desktop.yml
     with:
+      platform: ${{ matrix.platform }}
+      arch: ${{ matrix.arch }}
+      runner: ${{ matrix.runner }}
+      target: ${{ matrix.target }}
       ref: ${{ needs.prepare.outputs.tag }}
       version: ${{ needs.prepare.outputs.version }}
       tauri_cli_version: ${{ needs.prepare.outputs.tauri_cli_version }}
@@ -352,39 +375,15 @@ jobs:
       ref: ${{ needs.prepare.outputs.tag }}
       version: ${{ needs.prepare.outputs.version }}
 
-  windows-bundle:
-    needs: prepare
-    if: inputs.include_windows && inputs.preview_only != true
-    uses: ./.github/workflows/release-windows.yml
-    with:
-      ref: ${{ needs.prepare.outputs.tag }}
-      version: ${{ needs.prepare.outputs.version }}
-      tauri_cli_version: ${{ needs.prepare.outputs.tauri_cli_version }}
-      require_signing: true
-    secrets: inherit
-
-  macos-bundle:
-    needs: prepare
-    if: inputs.preview_only != true
-    uses: ./.github/workflows/release-macos.yml
-    with:
-      ref: ${{ needs.prepare.outputs.tag }}
-      version: ${{ needs.prepare.outputs.version }}
-      tauri_cli_version: ${{ needs.prepare.outputs.tauri_cli_version }}
-      require_signing: true
-    secrets: inherit
-
   publish:
     # The cut builds and publishes its own tag: no other workflow watches for
     # the push, so a run that stopped after the push would ship nothing.
-    needs: [prepare, linux-bundle, windows-bundle, macos-bundle, server-archives]
+    needs: [prepare, desktop, server-archives]
     if: >-
       always() && inputs.preview_only != true &&
       needs.prepare.result == 'success' &&
-      needs.linux-bundle.result == 'success' &&
-      needs.macos-bundle.result == 'success' &&
-      needs.server-archives.result == 'success' &&
-      (inputs.include_windows != true || needs.windows-bundle.result == 'success')
+      needs.desktop.result == 'success' &&
+      needs.server-archives.result == 'success'
     uses: ./.github/workflows/release-publish.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}

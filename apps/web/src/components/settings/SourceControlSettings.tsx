@@ -10,7 +10,6 @@ import type {
   VcsDiscoveryItem,
 } from "@houston-app/contracts";
 import { useSettingsScope } from "./SettingsScopeContext";
-import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { cn } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { sourceControlEnvironment } from "../../state/sourceControl";
@@ -35,7 +34,6 @@ import { SourceControlAccountSettings } from "./SourceControlAccountSettings";
 import { SourceControlAppSignInSettings } from "./SourceControlAppSignInSettings";
 import { SourceControlTokenSettings } from "./SourceControlTokenSettings";
 import { RedactedSensitiveText } from "./RedactedSensitiveText";
-import { SourceControlWritingSettingsSection } from "./SourceControlWritingSettings";
 import {
   SettingsPageContainer,
   SettingsSearchTarget,
@@ -603,8 +601,6 @@ export function SourceControlSettingsPanel() {
         <IssueTrackerSettings key={environmentId} environmentId={environmentId} />
       )}
 
-      <ProjectDefaultsSettings category="source-control" />
-      <SourceControlWritingSettingsSection />
       {hasVersionControlSystems ? (
         <SettingsSection
           id="source-control-version-control"

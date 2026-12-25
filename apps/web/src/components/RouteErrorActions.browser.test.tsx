@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../test/render";
@@ -35,5 +35,39 @@ describe("RouteErrorActions", () => {
     expect(ghost.backgroundColor).toBe("rgba(0, 0, 0, 0)");
     expect(ghost.borderTopColor).toBe("rgba(0, 0, 0, 0)");
     expect(secondary.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
+  describe("custom frontend recovery", () => {
+    const installBridge = (bridge: Partial<NonNullable<typeof window.hostBridge>>) => {
+      const target: { hostBridge?: unknown } = window;
+      const original = target.hostBridge;
+      target.hostBridge = bridge;
+      return {
+        [Symbol.dispose]() {
+          if (original === undefined) delete target.hostBridge;
+          else target.hostBridge = original;
+        },
+      };
+    };
+
+    it("offers the bundled frontend, and restores it, only while a custom one is active", async () => {
+      const restoreBundledFrontend = vi.fn(() => Promise.resolve());
+      using _bridge = installBridge({ isCustomFrontend: () => true, restoreBundledFrontend });
+      await using screen = await render(<RouteErrorActions report="report" />);
+
+      await screen.getByRole("button", { name: "Use bundled frontend" }).click();
+      expect(restoreBundledFrontend).toHaveBeenCalledOnce();
+    });
+
+    it("hides it on the bundled frontend and on a host without custom frontends", async () => {
+      for (const bridge of [
+        { isCustomFrontend: () => false, restoreBundledFrontend: () => Promise.resolve() },
+        {},
+      ]) {
+        using _bridge = installBridge(bridge);
+        await using screen = await render(<RouteErrorActions report="report" />);
+        expect(screen.getByRole("button", { name: "Use bundled frontend" }).query()).toBeNull();
+      }
+    });
   });
 });

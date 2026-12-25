@@ -2,7 +2,6 @@ import type { ScopedThreadRef } from "@houston-app/contracts";
 
 import { findLayoutChatForThread, findLayoutTabByContent } from "../layout/layoutModel";
 import { runInNewLayoutTab, useLayoutStore } from "../layout/layoutStore";
-import { followLayoutCompanions } from "../layout/openRules";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../threadRoutes";
 import type { ThreadOpenIntent } from "./threadOpenContext";
 
@@ -43,10 +42,8 @@ export async function openThreadInLayout(
   if (options.from && options.intent !== "join") {
     const fromTab = findLayoutChatForThread(store.layout, options.from);
     if (fromTab !== null) {
-      followLayoutCompanions(() => {
-        store.replaceTabContent(fromTab.tab.id, content);
-        store.focusTab(fromTab.tab.id);
-      });
+      store.replaceTabContent(fromTab.tab.id, content);
+      store.focusTab(fromTab.tab.id);
       await syncRoute();
       return;
     }

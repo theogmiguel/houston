@@ -19,10 +19,10 @@ const harness = vi.hoisted(() => ({
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
   useAllEnvironmentShellsBootstrapped: () => harness.bootstrapped,
-  useThreadShells: () =>
+  useThreadRefs: () =>
     Array.from({ length: harness.threadCount }, (_value, index) => ({
       environmentId: "local",
-      id: `thread-${index}`,
+      threadId: `thread-${index}`,
     })) as never,
 }));
 

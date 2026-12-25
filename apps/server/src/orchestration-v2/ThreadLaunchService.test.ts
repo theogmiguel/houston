@@ -2844,3 +2844,58 @@ it.effect("replays an accepted send after the project disables the instance", ()
     }
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerFiles)));
 });
+
+const noMcpAdapter = {
+  ...adapter,
+  getCapabilities: () =>
+    Effect.succeed({
+      ...CodexProviderCapabilitiesV2,
+      tools: { ...CodexProviderCapabilitiesV2.tools, supportsMcpTools: false },
+    }),
+} as ProviderAdapter.ProviderAdapterV2["Service"];
+
+const resultSchema = {
+  type: "object",
+  properties: { verdict: { type: "string" } },
+  required: ["verdict"],
+} as const;
+
+it.effect.each([
+  {
+    name: "the provider cannot call MCP tools",
+    adapters: [noMcpAdapter],
+    schema: resultSchema,
+    expected: ["Provider ", "supportsMcpTools"],
+  },
+  {
+    name: "the schema uses a keyword that cannot be enforced",
+    adapters: [adapter],
+    schema: { type: "object", properties: { id: { type: "string", format: "uuid" } } },
+    expected: ["`format` is not supported", "properties.id"],
+  },
+])("a launch that asks for a result is refused before a thread exists when $name", (scenario) => {
+  const harness = makeHarness({ adapters: scenario.adapters });
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const input = launchInput({
+      command: "command:launch:refused-result",
+      thread: "thread:launch:refused-result",
+      message: "Review the change",
+    });
+
+    const error = yield* launches
+      .launch({
+        ...input,
+        initialMessage: { ...input.initialMessage!, outputSchema: scenario.schema },
+      })
+      .pipe(Effect.flip);
+
+    assert.equal(error._tag, "ThreadLaunchError");
+    if (error._tag !== "ThreadLaunchError") return;
+    assert.equal(error.operation, "check-output-request");
+    for (const part of scenario.expected) assert.include(String(error.cause), part);
+    assert.include(String(error.cause), "No thread was created.");
+    assert.isNull(yield* threads.getThreadShell(input.threadId));
+  }).pipe(Effect.provide(harness.layer));
+});

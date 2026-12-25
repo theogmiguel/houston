@@ -12,7 +12,8 @@ stop them.
 | Linux, ARM64    | `.deb` and `.AppImage` | glibc 2.35 or newer                       |
 | Windows, x86_64 | NSIS `.exe`            | Windows 10 or 11; not Authenticode-signed |
 | Windows, ARM64  | none                   | no installer is published                 |
-| macOS           | none                   | not supported                             |
+| macOS, ARM64    | `.dmg`                 | macOS 12 or newer; not notarized          |
+| macOS, x86_64   | `.dmg`                 | macOS 12 or newer; not notarized          |
 
 The AppImage needs the FUSE 2 runtime (`libfuse2`, or `libfuse2t64` on Ubuntu 24.04 and
 newer). The `.deb` installs with your package manager. Other glibc distributions are best
@@ -27,11 +28,12 @@ Download the current release from
 [GitHub Releases](https://github.com/theogmiguel/houston/releases). On Linux, make the
 AppImage executable and launch it, or install the `.deb`. On Windows, run the installer
 from the Start menu. SmartScreen may warn because the Windows installer has no Authenticode
-signature; updates are verified against the release's checksums.
+signature; updates are verified against the release's checksums. On macOS, open the `.dmg`
+and drag Houston to Applications; see [macOS](#macos) for the first launch.
 
 Houston keeps its data under the channel directory's `v2` child: `~/.houston/v2` for the
 release channel on Linux, `%USERPROFILE%\.houston\v2` on Windows. A development build uses
-its own channel and does not touch release state.
+its own channel and does not touch release state. macOS uses `~/.houston/v2` as on Linux.
 
 ### Linux
 
@@ -47,9 +49,20 @@ chmod +x ./Houston-x86_64.AppImage
 ./Houston-x86_64.AppImage
 ```
 
+### macOS
+
+Choose `Houston-<version>-arm64.dmg` for Apple silicon and `Houston-<version>-x64.dmg` for an
+Intel Mac; **About This Mac** names the chip. The app is not notarized, so the first launch is
+blocked: open **System Settings ▸ Privacy & Security** and choose **Open Anyway** under the
+message about Houston, or clear the download's quarantine in a terminal:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Houston.app
+```
+
 ## Providers
 
-Add and configure providers in **Settings ▸ Providers**. Houston can run threads with:
+Add and configure providers in **Settings ▸ Connections ▸ Agents**. Houston can run threads with:
 
 | Provider            | Notes                                             |
 | ------------------- | ------------------------------------------------- |
@@ -84,19 +97,22 @@ offers.
 
 ## First run
 
-With no project added, Houston shows **Add a project to start**:
+With no project added, Houston shows **Pick a folder to work in**:
 
-- **Add folder** adds an existing folder as a project.
+- The folders where Claude Code or Codex already worked on this machine, latest first. Choosing
+  one adds it as a project and opens a thread in it. The search reads this machine only.
+- **Choose a folder** adds an existing folder as a project.
 - **Clone a repository** clones a Git URL to a chosen machine and location.
-- `Start without a project` opens a thread with no project.
-- **Set up Houston** reopens the setup wizard.
+- **No project** opens a thread with no project.
+- The information button beside the agents' status says where prompts go and reopens **Set up
+  Houston**, the setup wizard.
 
 The wizard has three steps: **Set up Houston**, **Connect your agents** (choose a provider to
 start coding) and **Import your projects** (import projects and conversations from Claude
 Code and Codex on the selected computers).
 
 The server listens on this machine only unless network access is turned on in
-**Settings ▸ Connections ▸ Sharing & access**. Each agent sends your prompts and the files it
+**Settings ▸ Connections ▸ Access**. Each agent sends your prompts and the files it
 reads to its own provider. See [Privacy and diagnostics](privacy.md).
 
 ## Platform differences
@@ -110,13 +126,16 @@ reads to its own provider. See [Privacy and diagnostics](privacy.md).
 | Browser start page   | Lists loopback servers started by agents and terminals in the project | Lists loopback servers started from terminals, not by agents                                                                                                                                                 |
 | Browser automation   | Headless Chromium is downloaded on first use                          | Headless Chromium is downloaded on first use                                                                                                                                                                 |
 
+On macOS, updates are manual while the app is not notarized: install the new `.dmg` over the
+old app. The WSL backend is Windows-only.
+
 See [The right panel](right-panel.md) for browser and file features, and
 [Updating Houston](updating.md) for installing over Houston 1.
 
 ## When Houston does not start
 
 Run `npx houston-app triage` in a terminal. It needs Node.js 20.11 or newer and works on
-Linux; on Windows, open the command palette in Houston and choose **Triage an issue**
+Linux and macOS; on Windows, open the command palette in Houston and choose **Triage an issue**
 instead. The command downloads the `houston-app` launcher from npm, which downloads the
 server for the same version from the GitHub release, verifies its checksum and keeps it in
 `~/.houston/v2/runtime/versions/`. It then starts Claude Code or Codex with a triage

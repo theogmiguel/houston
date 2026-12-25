@@ -83,6 +83,9 @@ const DownloadProgressInfo = Schema.Struct({
   percent: Schema.Number,
 });
 export const DESKTOP_UPDATE_INSTALL_RECORD_FILE = "desktop-update-install.json";
+/** Written by scripts/build-desktop-artifact.ts into a macOS package's resources. */
+export const MAC_SIGNING_MARKER = "macos-signing";
+const MAC_DEVELOPER_ID_SIGNING = "developer-id";
 const DesktopUpdateInstallRecord = Schema.fromJsonString(
   Schema.Struct({ fromVersion: Schema.String, targetVersion: Schema.String }),
 );
@@ -288,6 +291,11 @@ export function describeUpdateErrorCause(cause: unknown): string {
   }
 }
 
+function formatUpdaterErrorMessage(summary: string, cause: unknown): string {
+  const detail = describeUpdateErrorCause(cause);
+  return detail.length > 0 && detail !== "UnknownError" ? `${summary} ${detail}` : summary;
+}
+
 function parseAppUpdateYml(raw: string): Effect.Effect<Option.Option<AppUpdateYmlConfig>> {
   const entries: Record<string, string> = {};
   for (const line of raw.split("\n")) {
@@ -346,6 +354,7 @@ function getAutoUpdateDisabledReason(args: {
   platform: NodeJS.Platform;
   appImage?: string | undefined;
   isDebPackage: boolean;
+  macSigning: string | null;
   disabledByEnv: boolean;
   hasUpdateFeedConfig: boolean;
 }): string | null {
@@ -363,6 +372,10 @@ function getAutoUpdateDisabledReason(args: {
   }
   if (args.platform === "linux" && !args.appImage && !args.isDebPackage) {
     return "Automatic updates on Linux require the AppImage or the .deb package.";
+  }
+  // Squirrel.Mac refuses an update whose code signature does not match the running app's.
+  if (args.platform === "darwin" && args.macSigning !== MAC_DEVELOPER_ID_SIGNING) {
+    return "Automatic updates on macOS need a signed build. Download new versions from GitHub Releases.";
   }
   return null;
 }
@@ -494,6 +507,17 @@ export const make = Effect.gen(function* () {
           )
       : false;
 
+  // The packaging script writes this marker; a build without it predates signing.
+  const macSigning =
+    environment.platform === "darwin" && environment.isPackaged
+      ? yield* fileSystem
+          .readFileString(environment.path.join(environment.resourcesPath, MAC_SIGNING_MARKER))
+          .pipe(
+            Effect.map((marker) => marker.trim()),
+            Effect.orElseSucceed(() => null),
+          )
+      : null;
+
   const hasUpdateFeedConfig = Ref.get(appUpdateYmlConfigRef).pipe(
     Effect.map(
       (appUpdateYmlConfig) =>
@@ -511,6 +535,7 @@ export const make = Effect.gen(function* () {
         platform: environment.platform,
         appImage: Option.getOrUndefined(config.appImagePath),
         isDebPackage,
+        macSigning,
         disabledByEnv: config.disableAutoUpdate,
         hasUpdateFeedConfig: hasFeedConfig,
       }),
@@ -626,8 +651,9 @@ export const make = Effect.gen(function* () {
             "desktop.updates.handleCheckForUpdatesFailure",
           )(function* (error) {
             const failedAt = yield* currentIsoTimestamp;
+            const message = formatUpdaterErrorMessage(error.message, error.cause);
             yield* updateState((current) =>
-              reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
+              reduceDesktopUpdateStateOnCheckFailure(current, message, failedAt),
             );
             yield* logUpdaterError(error.message, {
               errorTag: error._tag,
@@ -688,8 +714,9 @@ export const make = Effect.gen(function* () {
       Effect.catchTags({
         ElectronUpdaterDownloadUpdateError: Effect.fn("desktop.updates.handleDownloadFailure")(
           function* (error) {
+            const message = formatUpdaterErrorMessage(error.message, error.cause);
             yield* updateState((current) =>
-              reduceDesktopUpdateStateOnDownloadFailure(current, error.message),
+              reduceDesktopUpdateStateOnDownloadFailure(current, message),
             );
             yield* logUpdaterError(error.message, {
               errorTag: error._tag,
@@ -877,29 +904,37 @@ export const make = Effect.gen(function* () {
           yield* writeUpdateRestartMarker;
           const { downloadedVersion } = yield* Ref.get(updateStateRef);
           if (downloadedVersion !== null) yield* writeInstallRecord(downloadedVersion);
-          // Stop pooled backends before quitAndInstall can outrun their scope finalizers.
-          const instances = yield* pool.list;
-          // stop clears desiredRunning, so retain the recovery set beforehand.
-          const runningInstances = yield* Effect.filter(instances, (instance) =>
-            instance.snapshot.pipe(Effect.map((snapshot) => snapshot.desiredRunning)),
-          );
-          yield* Ref.set(installRunningBackendsRef, runningInstances);
-          yield* Effect.forEach(
-            instances,
-            (instance) =>
-              instance.stop({ timeout: DesktopBackendManager.BACKEND_QUIT_STOP_TIMEOUT }),
-            { concurrency: "unbounded" },
-          );
+          const stopBackendsBeforeQuit = Effect.gen(function* () {
+            // Stop pooled backends right before relaunch/quit so a .deb polkit prompt never
+            // disconnects the app before the package is installed, and quitAndInstall cannot
+            // outrun their scope finalizers.
+            const instances = yield* pool.list;
+            // stop clears desiredRunning, so retain the recovery set beforehand.
+            const runningInstances = yield* Effect.filter(instances, (instance) =>
+              instance.snapshot.pipe(Effect.map((snapshot) => snapshot.desiredRunning)),
+            );
+            yield* Ref.set(installRunningBackendsRef, runningInstances);
+            yield* Effect.forEach(
+              instances,
+              (instance) =>
+                instance.stop({ timeout: DesktopBackendManager.BACKEND_QUIT_STOP_TIMEOUT }),
+              { concurrency: "unbounded" },
+            );
+            // A .deb install waits on the polkit prompt, which can outlast the marker's freshness
+            // window; the relaunched app only retries the instance lock behind a fresh marker.
+            yield* writeUpdateRestartMarker;
+          });
           yield* electronUpdater.quitAndInstall({
             isSilent: true,
             isForceRunAfter: true,
+            beforeQuit: stopBackendsBeforeQuit,
           });
           return { accepted: true, completed: false, failed: false };
         }).pipe(
           Effect.catchTags({
             ElectronUpdaterQuitAndInstallError: Effect.fn("desktop.updates.handleInstallFailure")(
               function* (error) {
-                yield* recoverFailedInstall(error.message);
+                yield* recoverFailedInstall(formatUpdaterErrorMessage(error.message, error.cause));
                 yield* logUpdaterError(error.message, {
                   errorTag: error._tag,
                   cause: describeUpdateErrorCause(error.cause),
@@ -1060,8 +1095,9 @@ export const make = Effect.gen(function* () {
       }),
       cause,
     });
+    const errorMessage = formatUpdaterErrorMessage(error.message, error.cause);
     if (Option.isSome(activeAction) && activeAction.value === "install") {
-      yield* recoverFailedInstall(error.message);
+      yield* recoverFailedInstall(errorMessage);
       yield* logUpdaterError(error.message, {
         errorTag: error._tag,
         cause: describeUpdateErrorCause(error.cause),
@@ -1090,7 +1126,7 @@ export const make = Effect.gen(function* () {
           return {
             ...current,
             status: "available",
-            message: error.message,
+            message: errorMessage,
             checkedAt,
             downloadPercent: null,
             errorContext: null,
@@ -1100,7 +1136,7 @@ export const make = Effect.gen(function* () {
         return {
           ...current,
           status: "error",
-          message: error.message,
+          message: errorMessage,
           checkedAt,
           downloadPercent: null,
           errorContext: null,

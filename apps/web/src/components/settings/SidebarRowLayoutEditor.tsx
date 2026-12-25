@@ -124,6 +124,10 @@ function formLabelOf(t: Translate, form: SidebarRowItemForm): string {
       return t("One line");
     case "wrap":
       return t("Wrap to two lines");
+    case "always":
+      return t("Always");
+    case "mixed":
+      return t("Only when projects differ");
   }
 }
 

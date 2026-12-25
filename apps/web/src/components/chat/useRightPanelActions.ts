@@ -11,6 +11,7 @@ import { toggleThreadSidePane, toggleThreadSurfaceTab } from "../../layout/openR
 import { type ScopedThreadRef, type RunId } from "@houston-app/contracts";
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 import { useEffect } from "react";
+import { holdLayoutSurfacePlacement } from "../../layout/surfaceSync";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -161,7 +162,10 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     if (!activeThreadRef) return;
     // An embedded chat does not mount the chat overlay hosts, so the device surface carries its setup wizard there.
     if (!embedded && (!deviceState.onboardingCompleted || deviceState.hostStatus === "disabled")) {
-      openDeviceSetupDialog(scopedThreadKey(activeThreadRef));
+      openDeviceSetupDialog(
+        scopedThreadKey(activeThreadRef),
+        holdLayoutSurfacePlacement(activeThreadRef),
+      );
       return;
     }
     useRightPanelStore.getState().open(activeThreadRef, "device");

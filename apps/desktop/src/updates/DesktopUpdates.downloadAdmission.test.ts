@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
 import * as DesktopUpdates from "./DesktopUpdates.ts";
+import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import { flushCallbacks, makeHarness } from "./updatesTestHarness.ts";
 
 const configureAttached = Effect.gen(function* () {
@@ -190,6 +191,69 @@ describe("DesktopUpdates install admission", () => {
             assert.isTrue(result.accepted);
             assert.strictEqual(harness.checkCount(), checksBefore);
             assert.strictEqual(harness.quitAndInstalls(), 1);
+          }),
+        );
+      }),
+  );
+
+  it.effect("refreshes the restart marker after the package installs, right before quitting", () =>
+    Effect.gen(function* () {
+      const harness = makeHarness();
+      yield* withUpdates(
+        harness,
+        Effect.gen(function* () {
+          const updates = yield* configureAttached;
+          yield* downloaded(harness);
+
+          const result = yield* updates.install;
+
+          assert.isTrue(result.accepted);
+          // A .deb install can wait minutes on polkit; the relaunched app trusts only a fresh marker.
+          assert.deepStrictEqual(harness.installSteps.slice(-2), [
+            "quitAndInstall",
+            "writeRestartMarker",
+          ]);
+          assert.strictEqual(harness.updateRestartMarkers.size, 1);
+        }),
+      );
+    }),
+  );
+
+  it.effect(
+    "keeps backends running and surfaces the error cause when quitAndInstall fails before beforeQuit",
+    () =>
+      Effect.gen(function* () {
+        let stopCount = 0;
+        const harness = makeHarness({
+          stopBackend: Effect.sync(() => {
+            stopCount += 1;
+          }),
+          quitAndInstall: Effect.fail(
+            new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+              channel: "latest",
+              isSilent: true,
+              isForceRunAfter: true,
+              cause: new ElectronUpdater.DebInstallCommandError({
+                command: "pkexec",
+                exitCode: 126,
+              }),
+            }),
+          ),
+        });
+        yield* withUpdates(
+          harness,
+          Effect.gen(function* () {
+            const updates = yield* configureAttached;
+            yield* downloaded(harness);
+
+            const result = yield* updates.install;
+
+            assert.isTrue(result.accepted);
+            assert.isFalse(result.completed);
+            assert.strictEqual(stopCount, 0);
+            assert.strictEqual(result.state.status, "downloaded");
+            assert.strictEqual(result.state.errorContext, "install");
+            assert.include(result.state.message ?? "", "pkexec exited with code 126");
           }),
         );
       }),

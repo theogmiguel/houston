@@ -9,6 +9,7 @@ import {
   type HoustonMergeQueueEntry,
   type HoustonMergeQueueEntryInput,
   type HoustonMergeQueueHandToThreadInput,
+  type HoustonMergeQueueLogEntry,
   type HoustonMergeQueueHandToThreadResult,
   type HoustonMergeQueueMergeHeadInput,
   type HoustonMergeQueueMergeHeadResult,
@@ -69,11 +70,20 @@ export class HoustonMergeQueueService extends Context.Service<
     readonly subscribeSummary: (
       input: HoustonMergeQueueSummaryInput,
     ) => Stream.Stream<HoustonMergeQueueSummary, HoustonMergeQueueError>;
-    /** `ownerThreadId` is the enqueuing thread, for an agent's enqueue. */
+    /**
+     * `ownerThreadId` is the enqueuing thread, for an agent's enqueue. `automated` marks an enqueue
+     * made by a program on its own, as a workflow's is: it has an agent's limits (no putting a
+     * head that failed back in line) without a thread to own the entry.
+     */
     readonly enqueue: (
       input: HoustonMergeQueueEnqueueInput,
       ownerThreadId?: string,
+      options?: { readonly automated?: boolean },
     ) => Effect.Effect<HoustonMergeQueueEntry, HoustonMergeQueueError>;
+    /** Every log row of one pull request, oldest first: what the queue did with it, however long ago. */
+    readonly logOf: (
+      input: HoustonMergeQueueEntryInput,
+    ) => Effect.Effect<ReadonlyArray<HoustonMergeQueueLogEntry>, HoustonMergeQueueError>;
     readonly dequeue: (
       input: HoustonMergeQueueEntryInput,
     ) => Effect.Effect<HoustonMergeQueueEmptyResult, HoustonMergeQueueError>;
@@ -190,7 +200,7 @@ const make = Effect.gen(function* () {
 
   const enqueue: HoustonMergeQueueService["Service"]["enqueue"] = Effect.fn(
     "HoustonMergeQueueService.enqueue",
-  )(function* (input, ownerThreadId) {
+  )(function* (input, ownerThreadId, options) {
     const operation = "houston.mergeQueue.enqueue";
     const target = yield* projects.target(operation, input.projectId);
     if (ownerThreadId !== undefined) {
@@ -275,11 +285,14 @@ const make = Effect.gen(function* () {
       queued === undefined
         ? failedHeads.get(failedKey(target.projectId, number))
         : failureHolds(queued)?.headSha;
-    if (ownerThreadId !== undefined && failedAt === facts.headSha) {
+    if (
+      (ownerThreadId !== undefined || options?.automated === true) &&
+      failedAt === facts.headSha
+    ) {
       return yield* refuse(
         "refused",
         operation,
-        `PR #${number} failed in the merge queue at ${shortSha(facts.headSha)}; an agent cannot put the same head back in line. Push a new head, or ask the user to Retry it`,
+        `PR #${number} failed in the merge queue at ${shortSha(facts.headSha)}; an agent or a workflow cannot put the same head back in line. Push a new head, or ask the user to Retry it`,
       );
     }
     if (facts.handOff !== undefined && facts.handOff !== null && facts.baseRef !== null) {
@@ -308,6 +321,13 @@ const make = Effect.gen(function* () {
     yield* store.wake;
     const view = yield* projects.view(target);
     return view.entries.find((entry) => entry.number === number)!;
+  });
+
+  const logOf: HoustonMergeQueueService["Service"]["logOf"] = Effect.fn(
+    "HoustonMergeQueueService.logOf",
+  )(function* (input) {
+    yield* projects.resolve("houston.mergeQueue.logOf", input.projectId);
+    return yield* store.logOf(input.projectId, input.number);
   });
 
   const dequeue: HoustonMergeQueueService["Service"]["dequeue"] = Effect.fn(
@@ -569,6 +589,7 @@ const make = Effect.gen(function* () {
     subscribe,
     subscribeSummary,
     enqueue,
+    logOf,
     dequeue,
     mergeHead,
     setSettings,

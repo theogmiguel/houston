@@ -42,7 +42,7 @@ import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import { isSshLocalForwardBindFailure as isSshBindFailure } from "@houston-app/ssh/tunnel";
 
 export const PORT_FORWARD_BIND_HOST = "127.0.0.1";
-const PORT_FORWARDING_SETTINGS_PATH = "Settings → Connections → Port forwarding";
+const PORT_FORWARDING_SETTINGS_PATH = "Settings → Connections → Machines → Port forwarding";
 
 const decodeCatalog = Schema.decodeUnknownOption(Schema.fromJsonString(ConnectionCatalogDocument));
 

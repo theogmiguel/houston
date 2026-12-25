@@ -44,6 +44,7 @@ vi.mock(import("react"), async (original) => ({
 }));
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),
+  useNavigate: () => async () => {},
 }));
 vi.mock("../state/session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
@@ -65,9 +66,12 @@ vi.mock("../state/entities", () => ({
     latestRun: null,
   }),
   useProjects: () => [{ id: "project", environmentId: "secondary" }],
+  waitForThreadShell: async () => true,
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
-vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
+vi.mock("../state/threads", () => ({
+  threadEnvironment: { updateMetadata: "metadata", forkFromRun: "fork" },
+}));
 vi.mock("../state/use-atom-command", () => ({
   useAtomCommand: () => async () => {
     recordEffect("metadata");

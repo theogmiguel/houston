@@ -1,7 +1,11 @@
 /** Surface stores own resources; this sync owns their tabs. Hiding tabs keeps resources alive, while
  * closing a surface releases it through closeThreadSurface. */
 import { isPhoneViewport } from "../mobile/usePhone";
-import { parseScopedThreadKey, scopedThreadKey } from "@houston-app/client-runtime/environment";
+import {
+  parseScopedThreadKey,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@houston-app/client-runtime/environment";
 import type { ScopedThreadRef } from "@houston-app/contracts";
 import { useEffect } from "react";
 
@@ -13,6 +17,8 @@ import {
   type ThreadRightPanelState,
 } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import type { ThreadRouteTarget } from "../threadRoutes";
+import { useHiddenCompanionsStore } from "./hiddenCompanions";
 import { getLayoutBehavior } from "./layoutBehavior";
 import {
   createLayoutTab,
@@ -21,6 +27,9 @@ import {
   findLayoutPane,
   findLayoutSurfaceTabs,
   findLayoutTab,
+  layoutChatSwaps,
+  layoutShownChats,
+  layoutTabContentKey,
   measureLayoutBeside,
   selectFocusedPane,
   selectFocusedTab,
@@ -48,24 +57,64 @@ export type LayoutSurfacePlacement =
   | { kind: "column"; workspaceId: string; index: number }
   | { kind: "workspace"; workspaceId: string };
 
-const pendingPlacements = new Map<string, LayoutSurfacePlacement>();
+interface PlacementRequest {
+  readonly threadKey: string;
+  readonly placement: LayoutSurfacePlacement;
+  /** A surface open took it; each request places one open. */
+  used: boolean;
+}
+
+/** The opens running right now, innermost last. A request lives exactly as long as its open. */
+const runningPlacements: PlacementRequest[] = [];
 
 /**
- * Put the thread's next opened surfaces here: beside its chat (alt+cmd+B),
- * below it (cmd+J), or in a pane (a launcher, which they replace). Holds for
- * one placement.
+ * Run `open` with `placement` set for the thread's next surface (beside its chat, below it, in a
+ * pane). The open that adds a surface synchronously claims the placement; one that adds none
+ * leaves nothing behind. An open that finishes later claims it first with `holdLayoutSurfacePlacement`.
  */
-export function requestLayoutSurfacePlacement(
+export function openLayoutSurfaceAt<T>(
   threadRef: ScopedThreadRef,
   placement: LayoutSurfacePlacement,
-): void {
-  pendingPlacements.set(scopedThreadKey(threadRef), placement);
-  // An open that never lands (nothing to open) must not move a later one.
-  setTimeout(() => {
-    if (pendingPlacements.get(scopedThreadKey(threadRef)) === placement) {
-      pendingPlacements.delete(scopedThreadKey(threadRef));
-    }
-  }, 5000);
+  open: () => T,
+): T {
+  const request: PlacementRequest = {
+    threadKey: scopedThreadKey(threadRef),
+    placement,
+    used: false,
+  };
+  runningPlacements.push(request);
+  try {
+    return open();
+  } finally {
+    runningPlacements.splice(runningPlacements.indexOf(request), 1);
+  }
+}
+
+/**
+ * Claim the placement of the open that is running for this thread, for a surface that is added
+ * later. The returned function runs that add with the placement set again; it places exactly this
+ * open however long it took and whatever else opened meanwhile. With no placement running it
+ * runs the add as it is.
+ */
+export function holdLayoutSurfacePlacement(threadRef: ScopedThreadRef): <T>(add: () => T) => T {
+  const placement = takePlacement(scopedThreadKey(threadRef), false);
+  return placement === undefined
+    ? (add) => add()
+    : (add) => openLayoutSurfaceAt(threadRef, placement, add);
+}
+
+function takePlacement(threadKey: string, terminal: boolean): LayoutSurfacePlacement | undefined {
+  for (let index = runningPlacements.length - 1; index >= 0; index -= 1) {
+    const request = runningPlacements[index]!;
+    if (request.used || request.threadKey !== threadKey) continue;
+    const { kind } = request.placement;
+    // Below (cmd+J) is for the thread's terminal, beside (alt+cmd+B) for its
+    // other surfaces; the other kind's open leaves it for its own.
+    if (kind === "below" ? !terminal : kind === "beside" ? terminal : false) continue;
+    request.used = true;
+    return request.placement;
+  }
+  return undefined;
 }
 
 /**
@@ -110,6 +159,28 @@ export function layoutSurfacePlacement(
   return destination.kind === "split" ? { kind: terminal ? "below" : "beside" } : destination;
 }
 
+/** Whether a surface tab sits where Settings puts it relative to its chat. */
+export function atDestination(
+  tab: LayoutTabLocation,
+  chat: LayoutTabLocation,
+  terminal: boolean,
+): boolean {
+  const destination = layoutSurfaceDestination(chat, terminal);
+  if (destination.kind === "pane") return tab.pane.id === chat.pane.id;
+  if (tab.workspace.id !== chat.workspace.id) return false;
+  if (destination.kind === "column") {
+    return (
+      tab.column.id !== chat.column.id &&
+      chat.workspace.columns[terminal ? destination.index : destination.index - 1]?.id ===
+        tab.column.id
+    );
+  }
+  return terminal
+    ? tab.column.id === chat.column.id &&
+        chat.column.panes[chat.column.panes.indexOf(chat.pane) + 1]?.id === tab.pane.id
+    : chat.workspace.columns[chat.workspace.columns.indexOf(chat.column) + 1]?.id === tab.column.id;
+}
+
 /** The placement that opens a surface where a tab drop would put one. */
 export function layoutSurfacePlacementForDestination(
   destination: LayoutTabDestination,
@@ -130,11 +201,6 @@ export function layoutSurfacePlacementForDestination(
     };
   }
   return { kind: "column", workspaceId: destination.workspaceId, index: destination.index };
-}
-
-function dropPanelPlacement(threadRef: ScopedThreadRef): void {
-  const key = scopedThreadKey(threadRef);
-  if (pendingPlacements.get(key)?.kind !== "below") pendingPlacements.delete(key);
 }
 
 function isTerminalTab(tab: LayoutTab): boolean {
@@ -240,22 +306,17 @@ export function hideThreadTerminalPane(threadRef: ScopedThreadRef): void {
 function placeSurfaceTabs(
   threadRef: ScopedThreadRef,
   tabs: LayoutTab[],
-  options: { activate: string | null; focus: boolean; terminal: boolean },
+  options: {
+    activate: string | null;
+    focus: boolean;
+    terminal: boolean;
+    /** Where the tabs go when no open claims a placement. */
+    fallback?: LayoutSurfacePlacement | undefined;
+  },
 ): void {
   const store = useLayoutStore.getState();
   const layout = store.layout;
-  const threadKey = scopedThreadKey(threadRef);
-  // Below (cmd+J) is for the thread's terminal, beside (alt+cmd+B) for its
-  // other surfaces; the other kind's open leaves it for its own.
-  const requested = pendingPlacements.get(threadKey);
-  const fits =
-    requested?.kind === "below"
-      ? options.terminal
-      : requested?.kind === "beside"
-        ? !options.terminal
-        : requested !== undefined;
-  const pending = fits ? requested : undefined;
-  if (fits) pendingPlacements.delete(threadKey);
+  const pending = takePlacement(scopedThreadKey(threadRef), options.terminal) ?? options.fallback;
   const chat = findThreadChat(layout, threadRef);
   let placement: LayoutTabPlacement | null = null;
   let sizeAs: LayoutCompanionKind | null = null;
@@ -263,7 +324,7 @@ function placeSurfaceTabs(
   if (
     pending?.kind === "pane" &&
     pending.replaceTabId !== undefined &&
-    findLayoutTab(layout, (tab) => tab.id === pending.replaceTabId)
+    findLayoutTab(layout, (tab) => tab.id === pending.replaceTabId)?.tab.content.kind === "launcher"
   ) {
     placement = { kind: "after", tabId: pending.replaceTabId! };
     replaceTabId = pending.replaceTabId!;
@@ -383,20 +444,26 @@ function syncThreadSurfaces(
     }
     return;
   }
-  const ids = new Set<string>(after.surfaces.map((surface) => surface.id));
+  const focus = opened.byUser && !opened.closing;
+  const threadKey = scopedThreadKey(threadRef);
+  // Asking for a surface that followed its chat off screen brings that one back.
+  if (focus && after.activeSurfaceId !== null) {
+    useHiddenCompanionsStore.getState().forgetSurface(threadKey, after.activeSurfaceId);
+  }
+  const held = new Set(useHiddenCompanionsStore.getState().byThreadKey[threadKey]?.surfaceIds);
+  const ids = new Set<string>(
+    after.surfaces.flatMap((surface) => (held.has(surface.id) ? [] : [surface.id])),
+  );
   closeTabs(
     tabs.filter((location) => !ids.has(surfaceIdOf(location.tab) ?? "")).map((l) => l.tab.id),
   );
   const placed = new Set(tabs.map((location) => surfaceIdOf(location.tab)));
-  const missing = after.surfaces.filter((surface) => !placed.has(surface.id));
-  const focus = opened.byUser && !opened.closing;
+  const missing = after.surfaces.filter(
+    (surface) => ids.has(surface.id) && !placed.has(surface.id),
+  );
   if (missing.length > 0) {
     // Shown again after hiding: back together beside the chat, as alt+cmd+B does.
-    if (!before.isOpen && tabs.length === 0 && !pendingPlacements.has(scopedThreadKey(threadRef))) {
-      const chat = findThreadChat(layout, threadRef);
-      if (chat)
-        pendingPlacements.set(scopedThreadKey(threadRef), layoutSurfacePlacement(chat, false));
-    }
+    const chat = !before.isOpen && tabs.length === 0 ? findThreadChat(layout, threadRef) : null;
     const newTabs = missing.map((surface) =>
       createLayoutTab({ kind: "surface", threadRef, surfaceId: surface.id }),
     );
@@ -405,11 +472,11 @@ function syncThreadSurfaces(
       activate: focus ? (active?.id ?? null) : null,
       focus: focus && active !== undefined,
       terminal: false,
+      fallback: chat ? layoutSurfacePlacement(chat, false) : undefined,
     });
     if (active && focus) return;
   }
   // A user's open or pick of a surface that already has a tab shows it.
-  if (focus && missing.length === 0) dropPanelPlacement(threadRef);
   if (focus && after.activeSurfaceId !== null) {
     const tab = findLayoutSurfaceTabs(useLayoutStore.getState().layout, threadRef).find(
       (location) => surfaceIdOf(location.tab) === after.activeSurfaceId,
@@ -499,8 +566,9 @@ function adoptLegacySurfaceTabs(layout: LayoutState) {
               threadRef,
             ).terminalOpen
           ) {
-            pendingPlacements.set(scopedThreadKey(threadRef), { kind: "below" });
-            syncThreadTerminal(threadRef, true, false);
+            openLayoutSurfaceAt(threadRef, { kind: "below" }, () =>
+              syncThreadTerminal(threadRef, true, false),
+            );
           }
           if (focused) layoutUpdate(() => useLayoutStore.getState().focusTab(focused.id));
         }
@@ -589,9 +657,142 @@ function surfaceIdOfContent(tab: LayoutTab): string {
   return tab.content.kind === "surface" ? tab.content.surfaceId : "";
 }
 
+function chatThreadRef(target: ThreadRouteTarget): ScopedThreadRef | null {
+  if (target.kind === "server") return target.threadRef;
+  const draft = useComposerDraftStore.getState().getDraftSession(target.draftId);
+  return draft ? scopeThreadRef(draft.environmentId, draft.threadId) : null;
+}
+
+/**
+ * A thread's terminal and side panes follow its chat: when the chat leaves a pane for another
+ * thread's, the ones at their default place hide (shells and browsers keep running), and the
+ * chat that takes its place brings back what an earlier swap hid. Companions the user moved
+ * elsewhere stay, and a chat tab that closed leaves its surfaces as they are.
+ */
+function followChatCompanions(layout: LayoutState, previous: LayoutState) {
+  const hidden = new Set<string>();
+  for (const swap of layoutChatSwaps(previous, layout, chatThreadRef)) {
+    const from = chatThreadRef(swap.from);
+    const to = chatThreadRef(swap.to);
+    if (from && to && scopedThreadKey(from) === scopedThreadKey(to)) continue;
+    if (from) {
+      hidden.add(scopedThreadKey(from));
+      hideFollowingCompanions(from, previous, layout);
+    }
+    if (to) showFollowingCompanions(to);
+  }
+  if (previous.focusedWorkspaceId !== layout.focusedWorkspaceId) return;
+  // A chat that came back on screen without taking another's place brings back what it had hidden.
+  const shownBefore = new Set(
+    [...layoutShownChats(previous, chatThreadRef).values()].map((chat) =>
+      layoutTabContentKey(chat),
+    ),
+  );
+  const shownNow = [...layoutShownChats(layout, chatThreadRef).values()];
+  for (const chat of shownNow) {
+    if (shownBefore.has(layoutTabContentKey(chat))) continue;
+    const threadRef = chatThreadRef(chat.target);
+    if (threadRef) showFollowingCompanions(threadRef);
+  }
+  // A chat covered by one that moved in from another pane took no swap, yet left the screen.
+  const threadsNow = new Set(
+    shownNow.flatMap((chat) => {
+      const threadRef = chatThreadRef(chat.target);
+      return threadRef ? [scopedThreadKey(threadRef)] : [];
+    }),
+  );
+  for (const chat of layoutShownChats(previous, chatThreadRef).values()) {
+    const threadRef = chatThreadRef(chat.target);
+    if (!threadRef) continue;
+    const key = scopedThreadKey(threadRef);
+    if (threadsNow.has(key) || hidden.has(key)) continue;
+    hideFollowingCompanions(threadRef, previous, layout);
+  }
+}
+
+/**
+ * Whether a side pane still sits in a column of its own to the right of its chat. A column that
+ * slid in between (another chat moved there) leaves it where the layout put it.
+ */
+function inSideColumnAfter(tab: LayoutTabLocation, chat: LayoutTabLocation): boolean {
+  if (layoutSurfaceDestination(chat, false).kind === "pane") return false;
+  if (tab.workspace.id !== chat.workspace.id) return false;
+  const columns = chat.workspace.columns;
+  return (
+    columns.findIndex((column) => column.id === tab.column.id) >
+      columns.findIndex((column) => column.id === chat.column.id) &&
+    tab.column.panes.every((pane) => pane.tabs.every((other) => other.content.kind === "surface"))
+  );
+}
+
+function hideFollowingCompanions(
+  threadRef: ScopedThreadRef,
+  previous: LayoutState,
+  layout: LayoutState,
+) {
+  const chat = findThreadChat(previous, threadRef);
+  // A chat tab that closed leaves its surfaces as they are; only one swapped off the pane hides them.
+  if (!chat || !findLayoutTab(layout, (tab) => tab.id === chat.tab.id)) return;
+  const tabs = findLayoutSurfaceTabs(previous, threadRef);
+  // A tab this very change moved is the user arranging, not following.
+  if (
+    tabs.some(
+      (tab) => findLayoutTab(layout, (other) => other.id === tab.tab.id)?.pane.id !== tab.pane.id,
+    )
+  ) {
+    return;
+  }
+  const followsChat = (tab: LayoutTabLocation, terminal: boolean) =>
+    tab.pane.id === chat.pane.id ||
+    atDestination(tab, chat, terminal) ||
+    (!terminal && inSideColumnAfter(tab, chat));
+  const terminal = tabs.filter((location) => isTerminalTab(location.tab));
+  const panel = tabs.filter((location) => !isTerminalTab(location.tab));
+  const following = panel.filter((tab) => followsChat(tab, false));
+  const hidePanel = panel.length > 0 && following.length === panel.length;
+  // A tab the user took away stays where they arranged it; the rest still follow the chat.
+  const hideTabs = hidePanel ? [] : following;
+  const hideTerminal = terminal.length > 0 && terminal.every((tab) => followsChat(tab, true));
+  if (!hidePanel && !hideTerminal && hideTabs.length === 0) return;
+  useHiddenCompanionsStore.getState().remember(scopedThreadKey(threadRef), {
+    panel: hidePanel,
+    terminal: hideTerminal,
+    surfaceIds: hideTabs.flatMap((location) => surfaceIdOf(location.tab) ?? []),
+  });
+  if (hidePanel) useRightPanelStore.getState().syncFromLayout(threadRef, { open: false });
+  closeTabs(hideTabs.map((location) => location.tab.id));
+  if (hideTerminal) useTerminalUiStateStore.getState().setTerminalOpen(threadRef, false);
+}
+
+function showFollowingCompanions(threadRef: ScopedThreadRef) {
+  const store = useLayoutStore.getState();
+  const chat = findThreadChat(store.layout, threadRef);
+  if (!chat) return;
+  const hidden = useHiddenCompanionsStore.getState().take(scopedThreadKey(threadRef));
+  if (!hidden) return;
+  const focused = selectFocusedTab(store.layout);
+  if (hidden.panel) useRightPanelStore.getState().syncFromLayout(threadRef, { open: true });
+  if (hidden.surfaceIds?.length) {
+    // Beside the chat again, not next to the tab that stayed away.
+    const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
+    if (state.isOpen) {
+      openLayoutSurfaceAt(threadRef, layoutSurfacePlacement(chat, false), () =>
+        syncThreadSurfaces(threadRef, state, state, { byUser: false, closing: false }),
+      );
+    }
+  }
+  if (hidden.terminal) {
+    openLayoutSurfaceAt(threadRef, layoutSurfacePlacement(chat, true), () =>
+      useTerminalUiStateStore.getState().setTerminalOpen(threadRef, true),
+    );
+  }
+  if (focused) layoutUpdate(() => useLayoutStore.getState().focusTab(focused.id));
+}
+
 /** A layout change the sync did not make: surface tabs that went away, focus that moved. */
 function onLayoutChange(layout: LayoutState, previous: LayoutState) {
   if (syncing || layout === previous) return;
+  followChatCompanions(layout, previous);
   const before = surfaceTabsOf(previous);
   const after = surfaceTabsOf(layout);
   const lostByThread = new Map<string, { threadRef: ScopedThreadRef; surfaceIds: string[] }>();
@@ -614,10 +815,11 @@ function onLayoutChange(layout: LayoutState, previous: LayoutState) {
         scopedThreadKey(content.threadRef) === key &&
         content.surfaceId !== THREAD_TERMINAL_SURFACE_ID,
     );
-    // None left: the thread's surfaces hide. Some left: the ones gone close.
+    const held = useHiddenCompanionsStore.getState().byThreadKey[key]?.surfaceIds?.length;
+    // None left, on screen or held back: the thread's surfaces hide. Some left: the ones gone close.
     useRightPanelStore
       .getState()
-      .syncFromLayout(threadRef, remaining ? { dropSurfaceIds: others } : { open: false });
+      .syncFromLayout(threadRef, remaining || held ? { dropSurfaceIds: others } : { open: false });
   }
   // The store's shown surface follows focus.
   const focused = selectFocusedTab(layout);

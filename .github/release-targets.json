@@ -1,0 +1,37 @@
+[
+  {
+    "platform": "linux",
+    "arch": "x64",
+    "runner": "ubuntu-22.04",
+    "target": "AppImage",
+    "why": "jammy on purpose: the runner's glibc is the artifact's floor, and a build on 24.04 refuses to start on 22.04"
+  },
+  {
+    "platform": "linux",
+    "arch": "arm64",
+    "runner": "ubuntu-22.04-arm",
+    "target": "AppImage",
+    "why": "builds aarch64 natively on the same glibc floor as x64"
+  },
+  {
+    "platform": "win",
+    "arch": "x64",
+    "runner": "windows-2022",
+    "target": "nsis",
+    "why": "the NSIS installer and the Windows server archive are built on Windows"
+  },
+  {
+    "platform": "mac",
+    "arch": "arm64",
+    "runner": "macos-latest",
+    "target": "dmg",
+    "why": "one native runner per arch: the Node server and its native packages are not portable across arches"
+  },
+  {
+    "platform": "mac",
+    "arch": "x64",
+    "runner": "macos-15-intel",
+    "target": "dmg",
+    "why": "the only label GitHub still publishes for x86_64 macOS"
+  }
+]

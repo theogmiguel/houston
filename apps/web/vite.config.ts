@@ -25,6 +25,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { tailwindPlugins } from "./vite/tailwind";
 import { hostLicenseManifestPlugin } from "./vite/hostLicenseManifest";
+import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 
 const repoEnv = loadRepoEnv();
@@ -156,6 +157,14 @@ const browserTestProject = {
         // position starts hovered. test/browserSetup.ts parks it off the page before each test.
         resetPointer: async ({ page }) => {
           await page.mouse.move(-1, -1);
+        },
+        // Capture runs: the directory comes from the environment so a plain test run skips them.
+        captureDirectory: async () => process.env.HOUSTON_CAPTURE_DIR ?? null,
+        writeCapture: async (_context, name: string, base64: string) => {
+          const directory = process.env.HOUSTON_CAPTURE_DIR;
+          if (!directory) throw new Error("HOUSTON_CAPTURE_DIR is not set");
+          await NodeFSP.mkdir(directory, { recursive: true });
+          await NodeFSP.writeFile(`${directory}/${name}.png`, Buffer.from(base64, "base64"));
         },
       },
     },
@@ -290,6 +299,7 @@ export default defineConfig(() => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       devCompressionPlugin(),
+      desktopFrontendPlugin(),
       chunkCycleGuardPlugin(),
       !hasUpstreamLicenseCorpus()
         ? hostLicenseManifestPlugin(

@@ -373,6 +373,7 @@ export default defineConfig({
           "apps/server/src/terminal/**",
           "apps/server/src/usage/**",
           "apps/server/src/vcs/**",
+          "apps/server/src/workflows/**",
           "apps/server/src/workspace/**",
           "packages/effect-acp/src/**",
           "packages/effect-codex-app-server/src/**",

@@ -259,6 +259,29 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.isDefined(withHouston.additionalContext?.["houston_code_runtime"]);
     }),
   );
+
+  it.effect("names a multi-folder thread's repositories, with or without Houston's tools", () =>
+    Effect.gen(function* () {
+      const folders = [{ name: "api", path: "/work/dev/api", isGitRepository: true }];
+      for (const hasHoustonMcp of [true, false]) {
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-folders",
+          codexInput: [{ type: "text", text: "hi" }],
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: "/work/dev",
+            workspace: { folders, extraRoots: [] },
+          },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasHoustonMcp,
+        });
+        const entry = params.additionalContext?.["houston_code_workspace"];
+        assert.equal(entry?.kind, "application");
+        assert.include(entry?.value ?? "", "- api (Git repository): /work/dev/api");
+      }
+    }),
+  );
 });
 
 describe("CodexAdapterV2 native protocol logging", () => {

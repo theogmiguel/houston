@@ -14,11 +14,15 @@ export interface ProviderMaintenanceCapabilities {
   readonly lookupLatestVersion?: Effect.Effect<string | null>;
   /** Separates installer release channels that share an update command. */
   readonly latestVersionCacheKey?: string;
+  /** Fail closed when the live version lookup cannot verify what an unpinned updater would install. */
+  readonly requireVerifiedLatestVersion?: boolean;
   readonly compareVersions?: (current: string, latest: string) => number;
   /** Resolved executable path for advisories when no update command is proven. */
   readonly installPath?: string;
   /** Displayed for manual updates; never executed by Houston. */
   readonly manualCommand?: string;
+  /** Why Houston runs no update for this provider, worded to sit inside "auto-update unsupported: <provider> (...)". */
+  readonly manualReason?: string;
   /** Updates a runtime Houston installed itself, used when there is no `update` command. */
   readonly managedUpdate?: ProviderMaintenanceManagedAction;
 }

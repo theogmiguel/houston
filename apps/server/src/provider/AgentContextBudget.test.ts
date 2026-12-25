@@ -47,6 +47,8 @@ import { ThreadIssueService } from "../orchestration-v2/ThreadIssueService.ts";
 import { PullRequestReviewGuideService } from "../pullRequest/PullRequestReviewGuideService.ts";
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
 import { ScheduledTaskService } from "../scheduledTasks/ScheduledTaskService.ts";
+import { Workflows } from "../workflows/Workflows.ts";
+import { WorkflowDefinitions } from "../workflows/WorkflowRuntime.ts";
 import { SecretRequests } from "../secrets/SecretRequests.ts";
 import { HoustonReadOnlyThreads } from "../houston/sideThreads.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
@@ -76,6 +78,8 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(PeerForwarding)({}),
   Layer.mock(PeerLinkRequests)({}),
   Layer.mock(PeerLinks)({}),
+  Layer.mock(Workflows)({}),
+  Layer.mock(WorkflowDefinitions)({}),
   Layer.mock(PreviewAutomationBroker)({}),
   Layer.mock(PreviewBrowser)({}),
   Layer.mock(PreviewManager)({}),
@@ -160,7 +164,8 @@ const toolListJsonBytes = (tools: ReadonlyArray<AdvertisedTool>) =>
     ),
   );
 
-// A root thread's default credential: browser tools on, device tools off, no linked session.
+// A root thread's default credential: browser tools on, device tools off, no linked session, and
+// workflows off, as a fresh install has them.
 const defaultRootThreadScope = (): McpInvocationContext.McpInvocationScope => ({
   environmentId: EnvironmentId.make("context-budget"),
   capabilities: new Set<McpInvocationContext.McpCapability>([
@@ -178,6 +183,7 @@ const defaultRootThreadScope = (): McpInvocationContext.McpInvocationScope => ({
     providerInstanceId: ProviderInstanceId.make(CLAUDE_PROVIDER),
   },
   client: undefined,
+  workflowsEnabled: false,
 });
 
 // EnabledWhen reads the Houston caller from the request fiber, so apply it inside the scope.
@@ -238,6 +244,20 @@ it.effect("a tool hidden from a default thread grows the registered total only",
     expect(toolListJsonBytes(registeredWithProbe)).toBeGreaterThan(toolListJsonBytes(mcp.tools));
     expect(toolListJsonBytes(defaultWithProbe)).toBe(toolListJsonBytes(enabled));
     expect(defaultWithProbe.map(({ tool }) => tool.name)).not.toContain(hiddenProbe.tool.name);
+  }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+it.effect("the workflow tool is listed to a thread only while workflows are on", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    const names = (enabled: ReadonlyArray<AdvertisedTool>) => enabled.map(({ tool }) => tool.name);
+    const off = yield* toolsForScope(mcp.tools, defaultRootThreadScope());
+    const on = yield* toolsForScope(mcp.tools, {
+      ...defaultRootThreadScope(),
+      workflowsEnabled: true,
+    });
+    expect(names(off.enabled)).not.toContain("houston_workflow_run");
+    expect(names(on.enabled)).toContain("houston_workflow_run");
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 

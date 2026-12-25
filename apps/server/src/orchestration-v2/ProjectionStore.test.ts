@@ -9,7 +9,9 @@ import {
   CheckpointScopeId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -36,6 +38,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { projectThreadAwarenessV2 } from "@houston-app/shared/agentAwareness";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -47,6 +50,7 @@ import {
   encodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_PAGE_POLICY,
+  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
 } from "./threadHistoryPaging.ts";
 import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
@@ -1311,6 +1315,113 @@ const restartCancelledWorkSurvivesStaleRunUpdate = Effect.gen(function* () {
   assert.deepEqual(updated?.restartCancelledBackgroundWork, work);
 });
 
+/** The events of a run that was asked for a result, in the order the server writes them. */
+const runResultEvents = (input: {
+  readonly name: string;
+  readonly run: OrchestrationV2Run;
+  readonly occurredAt: DateTime.Utc;
+}) => {
+  const event = (name: string, type: string, payload: unknown) =>
+    ({
+      id: EventId.make(`event:${input.name}:${name}`),
+      type,
+      threadId: input.run.threadId,
+      runId: input.run.id,
+      providerInstanceId,
+      occurredAt: input.occurredAt,
+      payload,
+    }) as unknown as OrchestrationV2DomainEvent;
+  const asked = { ...input.run, outputSchema: { type: "object" }, outputOfRunId: input.run.id };
+  return [
+    event("asked", "run.updated", asked),
+    event("rejected", "run.output-rejected", { runId: input.run.id, rejections: 1 }),
+    event("failed", "run.output-failed", {
+      runId: input.run.id,
+      error: {
+        kind: "not_submitted",
+        message: "The run ended 2 times without calling houston_submit_output",
+        limit: 2,
+        failedAt: "2026-12-13T00:00:00.000Z",
+      },
+    }),
+    // A lifecycle writer holds the run as it was before the result events.
+    event("stale", "run.updated", { ...asked, status: "completed", completedAt: input.occurredAt }),
+  ];
+};
+
+const runResultReplaysAgree = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = yield* addRolledBackRecoveryCandidate("run-result-replay");
+  const before = yield* store.getThreadProjection(threadId);
+  const events = runResultEvents({
+    name: "run-result-replay",
+    run: before.runs[0]!,
+    occurredAt: yield* DateTime.now,
+  });
+
+  const replayed = events.reduce(ProjectionStore.applyToProjection, before).runs[0]!;
+  for (const event of events) yield* store.apply(event);
+  const stored = (yield* store.getThreadProjection(threadId)).runs[0]!;
+
+  for (const projected of [replayed, stored]) {
+    assert.deepEqual(projected.outputSchema, { type: "object" });
+    assert.equal(projected.outputOfRunId, before.runs[0]!.id);
+    assert.equal(projected.outputRejections, 1);
+    assert.equal(projected.outputError?.kind, "not_submitted");
+    assert.equal(projected.outputError?.limit, 2);
+    assert.isUndefined(projected.output);
+    assert.equal(projected.status, "completed");
+  }
+});
+
+const runResultSurvivesStaleRunUpdate = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = yield* addRolledBackRecoveryCandidate("run-result-stale-update");
+  const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
+  const now = yield* DateTime.now;
+  const event = (name: string, type: string, payload: unknown) =>
+    store.apply({
+      id: EventId.make(`event:run-result-stale-update:${name}`),
+      type,
+      threadId,
+      runId: run.id,
+      providerInstanceId,
+      occurredAt: now,
+      payload,
+    } as never);
+  yield* event("asked", "run.updated", { ...run, outputSchema: { type: "object" } });
+  yield* event("rejected", "run.output-rejected", { runId: run.id, rejections: 1 });
+  const output = { value: { verdict: "merge" }, submittedAt: "2026-12-13T00:00:00.000Z" };
+  yield* event("submitted", "run.output-submitted", { runId: run.id, output });
+  const error = {
+    message: "The result was rejected 5 times",
+    rejections: 5,
+    limit: 5,
+    failedAt: "2026-12-13T00:00:00.000Z",
+  };
+  yield* event("exhausted", "run.output-rejected", { runId: run.id, rejections: 5, error });
+
+  // Lifecycle writers hold the run as it was when the turn started, before any of it.
+  yield* event("stale", "run.updated", {
+    ...run,
+    outputSchema: { type: "object" },
+    output: { value: { verdict: "older" }, submittedAt: "2026-12-12T00:00:00.000Z" },
+    outputRejections: 1,
+    status: "completed",
+    completedAt: now,
+  });
+
+  const stored = (yield* store.getThreadProjection(threadId)).runs[0]!;
+  assert.equal(stored.status, "completed");
+  assert.deepEqual(stored.output, output);
+  assert.equal(stored.outputRejections, 5);
+  assert.deepEqual(stored.outputError, error);
+  const [read] = (yield* store.getThreadRecords(threadId, ["runs"], { runIds: [run.id] })).runs;
+  assert.deepEqual(read?.output, output);
+  assert.equal(read?.outputRejections, 5);
+  assert.deepEqual(read?.outputError, error);
+});
+
 const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const now = yield* DateTime.now;
@@ -2340,6 +2451,2096 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+// The window keeps a row only through one of its branches. This thread holds a kept row and a
+// dropped row at each branch boundary: a todo list of a settled run reached by a window item, a
+// pending request, a live subagent and a live provider turn, and one reached by none of those,
+// which the live-node seed still keeps.
+it.effect("keeps exactly the rows the window's branches reach", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:rich-window");
+    const AT = "2026-06-01T00:00:00.000Z";
+    type Row = Record<string, unknown>;
+
+    const insertRows = (
+      table: string,
+      columns: ReadonlyArray<string>,
+      expressions: ReadonlyArray<string>,
+      rows: ReadonlyArray<Row>,
+    ) =>
+      rows.length === 0
+        ? Effect.void
+        : sql`
+            INSERT INTO ${sql(table)} (${Statement.literal(columns.join(", "))})
+            SELECT ${Statement.literal(expressions.join(", "))}
+            FROM json_each(${encodeUnknownJsonString(rows)})
+          `;
+
+    const threadPayload: Row = {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: "project:rich-window",
+      title: "Rich window",
+      providerInstanceId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: AT,
+      updatedAt: AT,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    };
+    const run = (suffix: string, ordinal: number, status: string, extra: Row = {}): Row => ({
+      id: `run:rich-window:${suffix}`,
+      threadId,
+      ordinal,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: `message:rich-window:${suffix}`,
+      rootNodeId: `node:rich-window:${suffix}:root`,
+      activeAttemptId: `attempt:rich-window:${suffix}`,
+      status,
+      requestedAt: AT,
+      startedAt: AT,
+      completedAt: status === "completed" ? AT : null,
+      checkpointId: null,
+      contextHandoffId: null,
+      ...extra,
+    });
+    const attempt = (suffix: string, status: string): Row => ({
+      id: `attempt:rich-window:${suffix}`,
+      threadId,
+      runId: `run:rich-window:${suffix}`,
+      attemptOrdinal: 1,
+      rootNodeId: `node:rich-window:${suffix}:root`,
+      providerInstanceId,
+      providerThreadId: `provider-thread:rich-window:${suffix}`,
+      providerTurnId: null,
+      reason: "initial",
+      status,
+      startedAt: AT,
+      completedAt: status === "completed" ? AT : null,
+    });
+    const node = (
+      suffix: string,
+      owner: string | null,
+      kind: string,
+      status: string,
+      extra: Row = {},
+    ): Row => ({
+      id: `node:rich-window:${suffix}`,
+      threadId,
+      runId: owner === null ? null : `run:rich-window:${owner}`,
+      parentNodeId: owner === null ? null : `node:rich-window:${owner}:root`,
+      rootNodeId: owner === null ? `node:rich-window:${suffix}` : `node:rich-window:${owner}:root`,
+      kind,
+      status,
+      countsForRun: kind === "root_turn",
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: AT,
+      completedAt: status === "completed" ? AT : null,
+      ...extra,
+    });
+    const root = (owner: string, status: string): Row => ({
+      ...node(`${owner}:root`, owner, "root_turn", status),
+      parentNodeId: null,
+    });
+    const item = (
+      suffix: string,
+      owner: string | null,
+      nodeSuffix: string | null,
+      ordinal: number,
+      type: string,
+      extra: Row = {},
+      status = "completed",
+    ): Row => ({
+      id: `item:rich-window:${suffix}`,
+      threadId,
+      runId: owner === null ? null : `run:rich-window:${owner}`,
+      nodeId: nodeSuffix === null ? null : `node:rich-window:${nodeSuffix}`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      type,
+      status,
+      title: null,
+      startedAt: AT,
+      completedAt: status === "completed" ? AT : null,
+      updatedAt: AT,
+      ...extra,
+    });
+    const commandItem = (suffix: string, owner: string, ordinal: number, status = "completed") =>
+      item(
+        suffix,
+        owner,
+        `${owner}:root`,
+        ordinal,
+        "command_execution",
+        { input: "ls", output: "ok", exitCode: 0 },
+        status,
+      );
+    const userItem = (suffix: string, owner: string, ordinal: number, messageId: string) =>
+      item(suffix, owner, `${owner}:root`, ordinal, "user_message", {
+        createdBy: "user",
+        creationSource: "web",
+        messageId,
+        inputIntent: "turn_start",
+        text: "go",
+        attachments: [],
+      });
+    const replyItem = (
+      suffix: string,
+      owner: string,
+      ordinal: number,
+      messageId: string,
+      extra: Row = {},
+    ) =>
+      item(suffix, owner, `${owner}:root`, ordinal, "assistant_message", {
+        messageId,
+        text: "done",
+        streaming: false,
+        ...extra,
+      });
+
+    const runStatuses = [
+      ["01-window-item", "completed"],
+      ["02-request", "completed"],
+      ["03-subagent", "completed"],
+      ["04-provider-turn", "completed"],
+      ["05-none", "completed"],
+      ["06-newest-todo", "completed"],
+      ["07-live", "running"],
+      ["08-required", "completed"],
+      ["09", "completed"],
+      ["10", "completed"],
+      ["11", "completed"],
+      ["12-live-turn", "running"],
+    ] as const;
+    const runs = runStatuses.map(([suffix, status], index) =>
+      run(
+        suffix,
+        index + 1,
+        status,
+        suffix === "06-newest-todo"
+          ? { providerThreadId: "provider-thread:rich-window:latest" }
+          : {},
+      ),
+    );
+    const attempts = runStatuses.map(([suffix, status]) =>
+      attempt(suffix, status === "running" ? "running" : "completed"),
+    );
+    const nodes = [
+      ...runStatuses.map(([suffix, status]) =>
+        root(suffix, status === "running" ? "running" : "completed"),
+      ),
+      ...[1, 2, 3, 4, 5, 6].map((n) =>
+        node(
+          `todo-${n}`,
+          `0${n}-${["window-item", "request", "subagent", "provider-turn", "none", "newest-todo"][n - 1]}`,
+          "todo_list",
+          "running",
+        ),
+      ),
+    ];
+    const items: Array<Row> = [
+      commandItem("command-1", "01-window-item", 101),
+      // A late need-to-do write of the old run: selected by the window, so its node and plan stay.
+      item("todo-item-1", "01-window-item", "todo-1", 250, "todo_list", {
+        planId: "plan:rich-window:1",
+        steps: [],
+      }),
+      commandItem("command-2", "02-request", 102),
+      item("todo-item-2", "02-request", "todo-2", 103, "todo_list", {
+        planId: "plan:rich-window:2",
+        steps: [],
+      }),
+      commandItem("command-3", "03-subagent", 104),
+      item("todo-item-3", "03-subagent", "todo-3", 105, "todo_list", {
+        planId: "plan:rich-window:3",
+        steps: [],
+      }),
+      commandItem("command-4", "04-provider-turn", 106),
+      item("todo-item-4", "04-provider-turn", "todo-4", 107, "todo_list", {
+        planId: "plan:rich-window:4",
+        steps: [],
+      }),
+      commandItem("command-5", "05-none", 108),
+      item("todo-item-5", "05-none", "todo-5", 109, "todo_list", {
+        planId: "plan:rich-window:5",
+        steps: [],
+      }),
+      commandItem("command-6", "06-newest-todo", 110),
+      item("todo-item-6", "06-newest-todo", "todo-6", 111, "todo_list", {
+        planId: "plan:rich-window:6",
+        steps: [],
+      }),
+      commandItem("command-7", "07-live", 112, "running"),
+      commandItem("command-8", "08-required", 113),
+      commandItem("command-9", "09", 114),
+      commandItem("command-10", "10", 115),
+      commandItem("command-11", "11", 116),
+      userItem("user-1", "12-live-turn", 230, "message:rich-window:01"),
+      userItem("user-2", "12-live-turn", 231, "message:rich-window:02"),
+      userItem("user-3", "12-live-turn", 232, "message:rich-window:03"),
+      userItem("user-4", "12-live-turn", 233, "message:rich-window:04"),
+      commandItem("command-12", "12-live-turn", 234),
+      replyItem("reply-1", "12-live-turn", 235, "message:rich-window:05", {
+        providerThreadId: "provider-thread:rich-window:cohort",
+        providerTurnId: "provider-turn:rich-window:cohort",
+        checkpointId: "checkpoint:rich-window:cohort",
+      }),
+      item("todo-item-12", "12-live-turn", "12-live-turn:root", 236, "todo_list", {
+        planId: "plan:rich-window:10",
+        steps: [],
+      }),
+      commandItem("command-13", "12-live-turn", 237),
+      item("handoff-item", "12-live-turn", "12-live-turn:root", 238, "handoff", {
+        contextHandoffId: "handoff:rich-window:cohort",
+        fromProviderThreadIds: ["provider-thread:rich-window:active"],
+        toProviderThreadId: "provider-thread:rich-window:cohort",
+        fromProviderInstanceIds: [providerInstanceId],
+        toProviderInstanceId: providerInstanceId,
+        strategy: "full_thread_summary",
+      }),
+    ];
+    const message = (suffix: string, owner: string | null, role: string): Row => ({
+      createdBy: "user",
+      creationSource: "web",
+      id: `message:rich-window:${suffix}`,
+      threadId,
+      runId: owner === null ? null : `run:rich-window:${owner}`,
+      nodeId: null,
+      role,
+      text: "hello",
+      attachments: [],
+      streaming: false,
+      createdAt: AT,
+      updatedAt: AT,
+    });
+    const messages = [
+      message("01", "12-live-turn", "user"),
+      message("02", "12-live-turn", "user"),
+      message("03", "12-live-turn", "user"),
+      message("04", "12-live-turn", "user"),
+      message("05", "12-live-turn", "assistant"),
+      message("06-live-old", "07-live", "user"),
+      message("07-old", "05-none", "user"),
+    ];
+    const plan = (
+      suffix: string,
+      owner: string | null,
+      nodeSuffix: string,
+      kind: string,
+      status: string,
+    ): Row => ({
+      id: `plan:rich-window:${suffix}`,
+      threadId,
+      runId: owner === null ? null : `run:rich-window:${owner}`,
+      nodeId: `node:rich-window:${nodeSuffix}`,
+      kind,
+      status,
+      ...(kind === "todo_list" ? { steps: [] } : { markdown: "# plan" }),
+    });
+    const plans = [
+      plan("1", "01-window-item", "todo-1", "todo_list", "active"),
+      plan("2", "02-request", "todo-2", "todo_list", "active"),
+      plan("3", "03-subagent", "todo-3", "todo_list", "active"),
+      plan("4", "04-provider-turn", "todo-4", "todo_list", "active"),
+      plan("5", "05-none", "todo-5", "todo_list", "active"),
+      plan("6", "06-newest-todo", "todo-6", "todo_list", "active"),
+      plan("9", "12-live-turn", "12-live-turn:root", "proposed_plan", "active"),
+      plan("10", "05-none", "todo-5", "todo_list", "completed"),
+    ];
+    const scope = (suffix: string, owner: string | null, nodeSuffix: string): Row => ({
+      id: `scope:rich-window:${suffix}`,
+      threadId,
+      runId: owner === null ? null : `run:rich-window:${owner}`,
+      nodeId: `node:rich-window:${nodeSuffix}`,
+      parentScopeId: null,
+      providerThreadId: null,
+      kind: "root_run",
+      ordinalWithinParent: 0,
+      advancesAppRunCount: true,
+      cwd: "/repo/worktree",
+      createdAt: AT,
+    });
+    const scopes = [
+      scope("01-baseline", null, "12-live-turn:root"),
+      scope("02-newest-a", "05-none", "todo-5"),
+      scope("03-newest-b", "06-newest-todo", "todo-6"),
+      scope("04-request-node", "02-request", "todo-2"),
+      scope("05-cohort", "12-live-turn", "12-live-turn:root"),
+      scope("06-dropped", "05-none", "todo-5"),
+    ];
+    const checkpoint = (
+      suffix: string,
+      scopeSuffix: string,
+      owner: string | null,
+      nodeSuffix: string,
+      ordinal: number,
+      appRunOrdinal: number | null,
+      status: string,
+    ): Row => ({
+      id: `checkpoint:rich-window:${suffix}`,
+      threadId,
+      scopeId: `scope:rich-window:${scopeSuffix}`,
+      runId: owner === null ? null : `run:rich-window:${owner}`,
+      nodeId: `node:rich-window:${nodeSuffix}`,
+      parentCheckpointId: null,
+      ordinalWithinScope: ordinal,
+      appRunOrdinal,
+      ref: `refs/houston/rich-window/${suffix}`,
+      status,
+      files: [],
+      capturedAt: AT,
+    });
+    const checkpoints = [
+      checkpoint("baseline", "01-baseline", null, "12-live-turn:root", 0, null, "ready"),
+      checkpoint("newest-a", "02-newest-a", "05-none", "todo-5", 1, 100, "ready"),
+      checkpoint("newest-b", "03-newest-b", "06-newest-todo", "todo-6", 1, 100, "ready"),
+      checkpoint("cohort", "05-cohort", "12-live-turn", "12-live-turn:root", 1, 61, "ready"),
+      checkpoint("window-node", "05-cohort", "12-live-turn", "12-live-turn:root", 2, 60, "ready"),
+      // The same highest ordinal as newest-a and newest-b, already reached by the window.
+      checkpoint(
+        "newest-window",
+        "05-cohort",
+        "12-live-turn",
+        "12-live-turn:root",
+        3,
+        100,
+        "ready",
+      ),
+      checkpoint("low", "06-dropped", "05-none", "todo-5", 1, 50, "ready"),
+      checkpoint("error", "06-dropped", "05-none", "todo-5", 2, 200, "error"),
+      checkpoint("null-ordinal", "06-dropped", "05-none", "todo-5", 3, null, "ready"),
+    ];
+    const subagent = (suffix: string, owner: string, parent: string, status: string): Row => ({
+      id: `subagent:rich-window:${suffix}`,
+      threadId,
+      runId: `run:rich-window:${owner}`,
+      parentNodeId: `node:rich-window:${parent}`,
+      origin: "app_owned",
+      createdBy: "agent",
+      driver,
+      providerInstanceId,
+      providerThreadId: null,
+      childThreadId: `thread:rich-window:${suffix}`,
+      nativeTaskRef: null,
+      prompt: "look",
+      title: suffix,
+      model: null,
+      status,
+      result: null,
+      startedAt: AT,
+      completedAt: status === "running" ? null : AT,
+      updatedAt: AT,
+    });
+    const subagents = [
+      subagent("live", "03-subagent", "todo-3", "running"),
+      subagent("window", "12-live-turn", "12-live-turn:root", "completed"),
+      subagent("old", "05-none", "05-none:root", "completed"),
+    ];
+    const providerThread = (suffix: string, ownerNode: string | null, status: string): Row => ({
+      id: `provider-thread:rich-window:${suffix}`,
+      appThreadId: threadId,
+      driver,
+      providerInstanceId,
+      providerSessionId: suffix === "cohort" ? "session:rich-window:cohort" : null,
+      ownerNodeId: ownerNode === null ? null : `node:rich-window:${ownerNode}`,
+      nativeThreadRef: null,
+      nativeConversationHeadRef: null,
+      lastRunOrdinal: null,
+      handoffIds: [],
+      forkedFrom: null,
+      status,
+      firstRunOrdinal: null,
+      createdAt: AT,
+      updatedAt: AT,
+    });
+    const providerThreads = [
+      providerThread("active", null, "active"),
+      providerThread("cohort", "12-live-turn:root", "closed"),
+      providerThread("latest", "todo-6", "idle"),
+      providerThread("owned", "todo-4", "closed"),
+      providerThread("dropped", "todo-5", "closed"),
+    ];
+    const providerTurn = (
+      suffix: string,
+      nodeSuffix: string,
+      ordinal: number,
+      status: string,
+    ): Row => ({
+      id: `provider-turn:rich-window:${suffix}`,
+      threadId,
+      providerThreadId: "provider-thread:rich-window:active",
+      nodeId: `node:rich-window:${nodeSuffix}`,
+      runAttemptId: null,
+      nativeTurnRef: null,
+      ordinal,
+      status,
+      startedAt: AT,
+      completedAt: status === "running" ? null : AT,
+    });
+    const providerTurns = [
+      providerTurn("cohort", "12-live-turn:root", 1, "completed"),
+      providerTurn("live", "todo-4", 2, "running"),
+      providerTurn("old", "todo-5", 3, "completed"),
+      providerTurn("on-node", "todo-2", 4, "completed"),
+    ];
+    const providerSession = (suffix: string, status: string): Row => ({
+      id: `session:rich-window:${suffix}`,
+      threadId,
+      driver,
+      providerInstanceId,
+      status,
+      cwd: "/workspace",
+      model: modelSelection.model,
+      capabilities: CodexProviderCapabilitiesV2,
+      createdAt: now,
+      updatedAt: now,
+      lastError: null,
+    });
+    const providerSessions = [
+      providerSession("cohort", "ready"),
+      providerSession("live", "running"),
+      providerSession("old", "ready"),
+    ];
+    const request = (
+      suffix: string,
+      nodeSuffix: string,
+      providerTurnId: string | null,
+      status: string,
+    ): Row => ({
+      id: `request:rich-window:${suffix}`,
+      threadId,
+      nodeId: `node:rich-window:${nodeSuffix}`,
+      providerTurnId,
+      nativeRequestRef: null,
+      kind: "user_input",
+      status,
+      responseCapability: { type: "message" },
+      createdAt: now,
+      resolvedAt: status === "pending" ? null : now,
+    });
+    const runtimeRequests = [
+      request("cohort-turn", "12-live-turn:root", "provider-turn:rich-window:cohort", "resolved"),
+      request("old", "todo-5", null, "resolved"),
+      request("on-node", "12-live-turn:root", null, "resolved"),
+      request("pending", "todo-2", null, "pending"),
+    ];
+    const handoff = (suffix: string, status: string): Row => ({
+      id: `handoff:rich-window:${suffix}`,
+      threadId,
+      targetRunId: "run:rich-window:12-live-turn",
+      fromProviderThreadIds: ["provider-thread:rich-window:active"],
+      toProviderThreadId: "provider-thread:rich-window:cohort",
+      coveredRunOrdinals: { from: 1, to: 12 },
+      strategy: "full_thread_summary",
+      status,
+      summaryMessageId: null,
+      summaryText: "summary",
+      createdByProviderInstanceId: providerInstanceId,
+      createdAt: AT,
+      updatedAt: AT,
+    });
+    const handoffs = [
+      handoff("ready", "ready"),
+      handoff("cohort", "superseded"),
+      handoff("old", "failed"),
+    ];
+    const transfer = (
+      suffix: string,
+      targetRun: string | null,
+      status: string,
+      handoffId: string | null,
+    ): Row => ({
+      id: `transfer:rich-window:${suffix}`,
+      type: "merge_back",
+      sourceThreadId: "thread:rich-window:source",
+      targetThreadId: threadId,
+      sourcePoint: { threadId: "thread:rich-window:source" },
+      basePoint: null,
+      sourceProviderInstanceId: providerInstanceId,
+      targetProviderInstanceId: providerInstanceId,
+      targetRunId: targetRun,
+      status,
+      resolution: null,
+      createdBy: "user",
+      error: null,
+      createdAt: AT,
+      updatedAt: AT,
+      consumedAt: status === "pending" ? null : AT,
+      ...(handoffId === null ? {} : { contextHandoffId: handoffId }),
+    });
+    const transfers = [
+      transfer("pending", null, "pending", null),
+      transfer("cohort", "run:rich-window:12-live-turn", "consumed", null),
+      transfer("handoff", "run:rich-window:05-none", "consumed", "handoff:rich-window:cohort"),
+      transfer("old", "run:rich-window:05-none", "consumed", null),
+    ];
+
+    yield* insertRows(
+      "orchestration_v2_projection_threads",
+      [
+        "thread_id",
+        "project_id",
+        "title",
+        "default_provider",
+        "runtime_mode",
+        "interaction_mode",
+        "created_at",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'projectId'",
+        "value ->> 'title'",
+        "'codex'",
+        "value ->> 'runtimeMode'",
+        "value ->> 'interactionMode'",
+        "value ->> 'createdAt'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      [threadPayload],
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_runs",
+      [
+        "run_id",
+        "thread_id",
+        "ordinal",
+        "provider",
+        "provider_thread_id",
+        "status",
+        "requested_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'ordinal'",
+        "'codex'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'status'",
+        "value ->> 'requestedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      runs,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_run_attempts",
+      [
+        "attempt_id",
+        "thread_id",
+        "run_id",
+        "attempt_ordinal",
+        "root_node_id",
+        "provider",
+        "provider_thread_id",
+        "provider_turn_id",
+        "status",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'attemptOrdinal'",
+        "value ->> 'rootNodeId'",
+        "'codex'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'providerTurnId'",
+        "value ->> 'status'",
+        "value",
+      ],
+      attempts,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_nodes",
+      [
+        "node_id",
+        "thread_id",
+        "run_id",
+        "parent_node_id",
+        "root_node_id",
+        "kind",
+        "status",
+        "provider_thread_id",
+        "provider_turn_id",
+        "runtime_request_id",
+        "checkpoint_scope_id",
+        "started_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'parentNodeId'",
+        "value ->> 'rootNodeId'",
+        "value ->> 'kind'",
+        "value ->> 'status'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'providerTurnId'",
+        "value ->> 'runtimeRequestId'",
+        "value ->> 'checkpointScopeId'",
+        "value ->> 'startedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      nodes,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_turn_items",
+      [
+        "turn_item_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "provider_thread_id",
+        "provider_turn_id",
+        "parent_item_id",
+        "ordinal",
+        "type",
+        "status",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'providerTurnId'",
+        "value ->> 'parentItemId'",
+        "value ->> 'ordinal'",
+        "value ->> 'type'",
+        "value ->> 'status'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      items,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_messages",
+      [
+        "message_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "role",
+        "streaming",
+        "created_at",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'role'",
+        "CASE value ->> 'streaming' WHEN 'true' THEN 1 ELSE 0 END",
+        "value ->> 'createdAt'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      messages,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_plans",
+      ["plan_id", "thread_id", "run_id", "node_id", "kind", "status", "payload_json"],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'kind'",
+        "value ->> 'status'",
+        "value",
+      ],
+      plans,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_checkpoint_scopes",
+      [
+        "scope_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "parent_scope_id",
+        "provider_thread_id",
+        "kind",
+        "ordinal_within_parent",
+        "advances_app_run_count",
+        "created_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'parentScopeId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'kind'",
+        "value ->> 'ordinalWithinParent'",
+        "CASE value ->> 'advancesAppRunCount' WHEN 'true' THEN 1 ELSE 0 END",
+        "value ->> 'createdAt'",
+        "value",
+      ],
+      scopes,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_checkpoints",
+      [
+        "checkpoint_id",
+        "thread_id",
+        "scope_id",
+        "run_id",
+        "node_id",
+        "parent_checkpoint_id",
+        "ordinal_within_scope",
+        "app_run_ordinal",
+        "status",
+        "captured_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'scopeId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'parentCheckpointId'",
+        "value ->> 'ordinalWithinScope'",
+        "value ->> 'appRunOrdinal'",
+        "value ->> 'status'",
+        "value ->> 'capturedAt'",
+        "value",
+      ],
+      checkpoints,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_subagents",
+      [
+        "subagent_id",
+        "thread_id",
+        "run_id",
+        "parent_node_id",
+        "provider",
+        "provider_thread_id",
+        "child_thread_id",
+        "origin",
+        "status",
+        "started_at",
+        "completed_at",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'parentNodeId'",
+        "'codex'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'childThreadId'",
+        "value ->> 'origin'",
+        "value ->> 'status'",
+        "value ->> 'startedAt'",
+        "value ->> 'completedAt'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      subagents,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_provider_threads",
+      [
+        "provider_thread_id",
+        "thread_id",
+        "owner_node_id",
+        "provider",
+        "provider_session_id",
+        "status",
+        "first_run_ordinal",
+        "last_run_ordinal",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'appThreadId'",
+        "value ->> 'ownerNodeId'",
+        "'codex'",
+        "value ->> 'providerSessionId'",
+        "value ->> 'status'",
+        "value ->> 'firstRunOrdinal'",
+        "value ->> 'lastRunOrdinal'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      providerThreads,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_provider_turns",
+      [
+        "provider_turn_id",
+        "thread_id",
+        "provider_thread_id",
+        "node_id",
+        "run_attempt_id",
+        "ordinal",
+        "status",
+        "started_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'nodeId'",
+        "value ->> 'runAttemptId'",
+        "value ->> 'ordinal'",
+        "value ->> 'status'",
+        "value ->> 'startedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      providerTurns,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_provider_sessions",
+      [
+        "provider_session_id",
+        "thread_id",
+        "provider",
+        "status",
+        "model",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "'codex'",
+        "value ->> 'status'",
+        "value ->> 'model'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      providerSessions,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_provider_session_bindings",
+      ["provider_session_id", "thread_id"],
+      ["value ->> 'id'", "value ->> 'threadId'"],
+      providerSessions,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_runtime_requests",
+      [
+        "runtime_request_id",
+        "thread_id",
+        "node_id",
+        "provider_turn_id",
+        "kind",
+        "status",
+        "created_at",
+        "resolved_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'nodeId'",
+        "value ->> 'providerTurnId'",
+        "value ->> 'kind'",
+        "value ->> 'status'",
+        "value ->> 'createdAt'",
+        "value ->> 'resolvedAt'",
+        "value",
+      ],
+      runtimeRequests,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_context_handoffs",
+      [
+        "context_handoff_id",
+        "thread_id",
+        "target_run_id",
+        "to_provider_thread_id",
+        "strategy",
+        "status",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'targetRunId'",
+        "value ->> 'toProviderThreadId'",
+        "value ->> 'strategy'",
+        "value ->> 'status'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      handoffs,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_context_transfers",
+      [
+        "context_transfer_id",
+        "source_thread_id",
+        "target_thread_id",
+        "target_run_id",
+        "type",
+        "status",
+        "source_provider",
+        "target_provider",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'sourceThreadId'",
+        "value ->> 'targetThreadId'",
+        "value ->> 'targetRunId'",
+        "value ->> 'type'",
+        "value ->> 'status'",
+        "'codex'",
+        "'codex'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      transfers,
+    );
+
+    const window = (yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: 1,
+      deferWork: true,
+    })).projection;
+    const ids = (rows: ReadonlyArray<{ readonly id: string }>) => rows.map((row) => row.id);
+    assert.deepEqual(ids(window.turnItems), [
+      "item:rich-window:user-2",
+      "item:rich-window:user-3",
+      "item:rich-window:user-4",
+      "item:rich-window:command-12",
+      "item:rich-window:reply-1",
+      "item:rich-window:todo-item-12",
+      "item:rich-window:command-13",
+      "item:rich-window:handoff-item",
+      "item:rich-window:todo-item-1",
+    ]);
+    assert.deepEqual(ids(window.runs), [
+      "run:rich-window:01-window-item",
+      "run:rich-window:06-newest-todo",
+      "run:rich-window:07-live",
+      "run:rich-window:12-live-turn",
+    ]);
+    assert.deepEqual(ids(window.attempts), [
+      "attempt:rich-window:01-window-item",
+      "attempt:rich-window:07-live",
+      "attempt:rich-window:12-live-turn",
+    ]);
+    assert.deepEqual(ids(window.nodes), [
+      "node:rich-window:01-window-item:root",
+      "node:rich-window:02-request:root",
+      "node:rich-window:03-subagent:root",
+      "node:rich-window:04-provider-turn:root",
+      "node:rich-window:05-none:root",
+      "node:rich-window:06-newest-todo:root",
+      "node:rich-window:07-live:root",
+      "node:rich-window:12-live-turn:root",
+      "node:rich-window:todo-1",
+      "node:rich-window:todo-2",
+      "node:rich-window:todo-3",
+      "node:rich-window:todo-4",
+      "node:rich-window:todo-5",
+      "node:rich-window:todo-6",
+    ]);
+    assert.deepEqual(ids(window.subagents), [
+      "subagent:rich-window:live",
+      "subagent:rich-window:old",
+      "subagent:rich-window:window",
+    ]);
+    assert.deepEqual(ids(window.providerSessions), [
+      "session:rich-window:cohort",
+      "session:rich-window:live",
+    ]);
+    assert.deepEqual(ids(window.providerThreads), [
+      "provider-thread:rich-window:active",
+      "provider-thread:rich-window:cohort",
+      "provider-thread:rich-window:dropped",
+      "provider-thread:rich-window:latest",
+      "provider-thread:rich-window:owned",
+    ]);
+    assert.deepEqual(ids(window.providerTurns), [
+      "provider-turn:rich-window:cohort",
+      "provider-turn:rich-window:live",
+      "provider-turn:rich-window:old",
+      "provider-turn:rich-window:on-node",
+    ]);
+    assert.deepEqual(ids(window.runtimeRequests), [
+      "request:rich-window:cohort-turn",
+      "request:rich-window:old",
+      "request:rich-window:on-node",
+      "request:rich-window:pending",
+    ]);
+    assert.deepEqual(ids(window.messages), [
+      "message:rich-window:02",
+      "message:rich-window:03",
+      "message:rich-window:04",
+      "message:rich-window:05",
+      "message:rich-window:01",
+      "message:rich-window:06-live-old",
+    ]);
+    assert.deepEqual(ids(window.plans), [
+      "plan:rich-window:1",
+      "plan:rich-window:10",
+      "plan:rich-window:2",
+      "plan:rich-window:3",
+      "plan:rich-window:4",
+      "plan:rich-window:5",
+      "plan:rich-window:6",
+      "plan:rich-window:9",
+    ]);
+    assert.deepEqual(ids(window.checkpointScopes), [
+      "scope:rich-window:01-baseline",
+      "scope:rich-window:02-newest-a",
+      "scope:rich-window:03-newest-b",
+      "scope:rich-window:04-request-node",
+      "scope:rich-window:05-cohort",
+      "scope:rich-window:06-dropped",
+    ]);
+    assert.deepEqual(ids(window.checkpoints), [
+      "checkpoint:rich-window:baseline",
+      "checkpoint:rich-window:newest-a",
+      "checkpoint:rich-window:newest-b",
+      "checkpoint:rich-window:cohort",
+      "checkpoint:rich-window:window-node",
+      "checkpoint:rich-window:newest-window",
+      "checkpoint:rich-window:low",
+      "checkpoint:rich-window:error",
+      "checkpoint:rich-window:null-ordinal",
+    ]);
+    assert.deepEqual(ids(window.contextHandoffs), [
+      "handoff:rich-window:ready",
+      "handoff:rich-window:cohort",
+    ]);
+    assert.deepEqual(ids(window.contextTransfers), [
+      "transfer:rich-window:pending",
+      "transfer:rich-window:cohort",
+      "transfer:rich-window:handoff",
+    ]);
+
+    // The command read keeps the settled run's todo node, as the window's live seed does.
+    const commandNodes = (yield* store.getThreadRecords(threadId, ["nodes"], {
+      omitSettledLeafNodes: true,
+    })).nodes;
+    assert.include(
+      commandNodes.map((row) => String(row.id)),
+      "node:rich-window:todo-5",
+    );
+
+    // The required run is outside the window and kept by the requirement alone.
+    const required = (yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: 1,
+      deferWork: true,
+      requiredRunId: RunId.make("run:rich-window:08-required"),
+    })).projection;
+    assert.include(ids(required.runs), "run:rich-window:08-required");
+    assert.include(ids(required.nodes), "node:rich-window:08-required:root");
+
+    // Marking the todo node completed takes it out of the live seed: the window no longer
+    // keeps it through that branch.
+    yield* sql`
+      UPDATE orchestration_v2_projection_nodes
+      SET status = 'completed',
+        payload_json = json_set(payload_json, '$.status', 'completed', '$.completedAt', ${AT})
+      WHERE node_id = ${"node:rich-window:todo-5"}
+    `;
+    const afterCompletion = (yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: 1,
+      deferWork: true,
+    })).projection;
+    assert.notInclude(ids(afterCompletion.nodes), "node:rich-window:todo-5");
+
+    // The same todo list under a running run is live work: the node and its active plan stay.
+    yield* sql`
+      UPDATE orchestration_v2_projection_runs
+      SET status = 'running', completed_at = NULL,
+        payload_json = json_set(payload_json, '$.status', 'running', '$.completedAt', NULL)
+      WHERE run_id = ${"run:rich-window:05-none"}
+    `;
+    yield* sql`
+      UPDATE orchestration_v2_projection_nodes
+      SET status = 'running', completed_at = NULL,
+        payload_json = json_set(payload_json, '$.status', 'running', '$.completedAt', NULL)
+      WHERE node_id = ${"node:rich-window:todo-5"}
+    `;
+    const running = (yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: 1,
+      deferWork: true,
+    })).projection;
+    assert.include(ids(running.nodes), "node:rich-window:todo-5");
+    assert.include(ids(running.plans), "plan:rich-window:5");
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// A rolled-back run keeps its rows above the newest turn, but the window never shows them. A
+// detection that counted them would call a short newest turn long and page it at the row limit.
+it.effect("a rolled-back run does not make a short newest turn long", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:rolled-back-detection");
+    const AT = "2026-06-01T00:00:00.000Z";
+    type Row = Record<string, unknown>;
+    const insertRows = (
+      table: string,
+      columns: ReadonlyArray<string>,
+      expressions: ReadonlyArray<string>,
+      rows: ReadonlyArray<Row>,
+    ) =>
+      sql`
+        INSERT INTO ${sql(table)} (${Statement.literal(columns.join(", "))})
+        SELECT ${Statement.literal(expressions.join(", "))}
+        FROM json_each(${encodeUnknownJsonString(rows)})
+      `;
+    const base = (id: string, runId: string | null) => ({
+      id,
+      threadId,
+      runId,
+      nodeId: runId === null ? null : `node:${runId}:root`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      status: "completed",
+      title: null,
+      startedAt: AT,
+      completedAt: AT,
+      updatedAt: AT,
+    });
+    const thread: Row = {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: "project:rolled-back-detection",
+      title: "Rolled back detection",
+      providerInstanceId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: AT,
+      updatedAt: AT,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    };
+    const run = (suffix: string, ordinal: number, status: string): Row => ({
+      id: `run:rolled-back-detection:${suffix}`,
+      threadId,
+      ordinal,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: `message:rolled-back-detection:${suffix}`,
+      rootNodeId: `node:run:rolled-back-detection:${suffix}:root`,
+      activeAttemptId: `attempt:rolled-back-detection:${suffix}`,
+      status,
+      requestedAt: AT,
+      startedAt: AT,
+      completedAt: status === "rolled_back" ? AT : AT,
+      checkpointId: null,
+      contextHandoffId: null,
+    });
+    const runs = [
+      run("filler", 1, "completed"),
+      run("short", 2, "completed"),
+      run("rolled", 3, "rolled_back"),
+    ];
+    const rootNode = (suffix: string): Row => ({
+      id: `node:run:rolled-back-detection:${suffix}:root`,
+      threadId,
+      runId: `run:rolled-back-detection:${suffix}`,
+      parentNodeId: null,
+      rootNodeId: `node:run:rolled-back-detection:${suffix}:root`,
+      kind: "root_turn",
+      status: "completed",
+      countsForRun: true,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: AT,
+      completedAt: AT,
+    });
+    const reply = (suffix: string, runSuffix: string, ordinal: number): Row => ({
+      ...base(`item:rolled-back-detection:${suffix}`, `run:rolled-back-detection:${runSuffix}`),
+      type: "assistant_message",
+      messageId: `message:rolled-back-detection:${suffix}`,
+      text: "done",
+      streaming: false,
+      ordinal,
+    });
+    const fillerItems = Array.from({ length: 73 }, (_, index) =>
+      reply(`filler-${index + 1}`, "filler", index + 1),
+    );
+    const shortItems: Array<Row> = [
+      {
+        ...base("item:rolled-back-detection:short-user", "run:rolled-back-detection:short"),
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        messageId: "message:rolled-back-detection:short-user",
+        inputIntent: "turn_start",
+        text: "go",
+        attachments: [],
+        ordinal: 100,
+      },
+      ...Array.from({ length: 4 }, (_, index) => reply(`short-${index + 1}`, "short", 101 + index)),
+    ];
+    const rolledItems = Array.from({ length: 520 }, (_, index) =>
+      reply(`rolled-${index + 1}`, "rolled", 200 + index),
+    );
+    const items = [...fillerItems, ...shortItems, ...rolledItems];
+
+    yield* insertRows(
+      "orchestration_v2_projection_threads",
+      [
+        "thread_id",
+        "project_id",
+        "title",
+        "default_provider",
+        "runtime_mode",
+        "interaction_mode",
+        "created_at",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'projectId'",
+        "value ->> 'title'",
+        "'codex'",
+        "value ->> 'runtimeMode'",
+        "value ->> 'interactionMode'",
+        "value ->> 'createdAt'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      [thread],
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_runs",
+      [
+        "run_id",
+        "thread_id",
+        "ordinal",
+        "provider",
+        "provider_thread_id",
+        "status",
+        "requested_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'ordinal'",
+        "'codex'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'status'",
+        "value ->> 'requestedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      runs,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_nodes",
+      [
+        "node_id",
+        "thread_id",
+        "run_id",
+        "parent_node_id",
+        "root_node_id",
+        "kind",
+        "status",
+        "started_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'parentNodeId'",
+        "value ->> 'rootNodeId'",
+        "value ->> 'kind'",
+        "value ->> 'status'",
+        "value ->> 'startedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      runs.map((row) => rootNode(String(row.id).replace("run:rolled-back-detection:", ""))),
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_turn_items",
+      [
+        "turn_item_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "provider_thread_id",
+        "provider_turn_id",
+        "parent_item_id",
+        "ordinal",
+        "type",
+        "status",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'providerTurnId'",
+        "value ->> 'parentItemId'",
+        "value ->> 'ordinal'",
+        "value ->> 'type'",
+        "value ->> 'status'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      items,
+    );
+
+    const window = (yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: 1,
+      deferWork: true,
+    })).projection;
+    assert.deepEqual(
+      window.turnItems.map((row) => row.id),
+      // The newest item of the thread is appended whatever its run, as today.
+      [...fillerItems, ...shortItems, rolledItems.at(-1)!].map((row) => row.id),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// The diff of the last finished turn stays in reach while a long run is at work: the newest
+// ready checkpoint is kept even when its run is outside the window and no other branch reaches it.
+it.effect("keeps the newest ready checkpoint that no other branch reaches", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:newest-checkpoint");
+    const AT = "2026-06-01T00:00:00.000Z";
+    type Row = Record<string, unknown>;
+    const insertRows = (
+      table: string,
+      columns: ReadonlyArray<string>,
+      expressions: ReadonlyArray<string>,
+      rows: ReadonlyArray<Row>,
+    ) =>
+      sql`
+        INSERT INTO ${sql(table)} (${Statement.literal(columns.join(", "))})
+        SELECT ${Statement.literal(expressions.join(", "))}
+        FROM json_each(${encodeUnknownJsonString(rows)})
+      `;
+    const thread: Row = {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: "project:newest-checkpoint",
+      title: "Newest checkpoint",
+      providerInstanceId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: AT,
+      updatedAt: AT,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    };
+    const runSuffixes = ["old", "new-2", "new-3", "new-4"];
+    const run = (suffix: string, ordinal: number): Row => ({
+      id: `run:newest-checkpoint:${suffix}`,
+      threadId,
+      ordinal,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: `message:newest-checkpoint:${suffix}-user`,
+      rootNodeId: `node:newest-checkpoint:${suffix}:root`,
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: AT,
+      startedAt: AT,
+      completedAt: AT,
+      checkpointId: null,
+      contextHandoffId: null,
+    });
+    const runs = runSuffixes.map((suffix, index) => run(suffix, index + 1));
+    const rootNode = (suffix: string): Row => ({
+      id: `node:newest-checkpoint:${suffix}:root`,
+      threadId,
+      runId: `run:newest-checkpoint:${suffix}`,
+      parentNodeId: null,
+      rootNodeId: `node:newest-checkpoint:${suffix}:root`,
+      kind: "root_turn",
+      status: "completed",
+      countsForRun: true,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: AT,
+      completedAt: AT,
+    });
+    const nodes = runSuffixes.map(rootNode);
+    const item = (
+      suffix: string,
+      runSuffix: string,
+      ordinal: number,
+      type: string,
+      extra: Row = {},
+    ): Row => ({
+      id: `item:newest-checkpoint:${suffix}`,
+      threadId,
+      runId: `run:newest-checkpoint:${runSuffix}`,
+      nodeId: `node:newest-checkpoint:${runSuffix}:root`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      type,
+      status: "completed",
+      title: null,
+      startedAt: AT,
+      completedAt: AT,
+      updatedAt: AT,
+      ...(type.endsWith("_message") ? { messageId: `message:newest-checkpoint:${suffix}` } : {}),
+      ...extra,
+    });
+    // Four user turns: with one turn per page the oldest run lies below the history boundary.
+    const user = (suffix: string, runSuffix: string, ordinal: number): Row =>
+      item(suffix, runSuffix, ordinal, "user_message", {
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text: "go",
+        attachments: [],
+      });
+    const reply = (suffix: string, runSuffix: string, ordinal: number): Row =>
+      item(suffix, runSuffix, ordinal, "assistant_message", {
+        text: "done",
+        streaming: false,
+      });
+    const items: Array<Row> = [
+      user("old-user", "old", 1),
+      ...Array.from({ length: 5 }, (_, index) => reply(`old-${index + 1}`, "old", 2 + index)),
+      user("new-2-user", "new-2", 7),
+      reply("new-2-reply", "new-2", 8),
+      user("new-3-user", "new-3", 9),
+      reply("new-3-reply", "new-3", 10),
+      user("new-4-user", "new-4", 11),
+      reply("new-4-reply", "new-4", 12),
+    ];
+    const scope = (suffix: string, owner: string | null, nodeSuffix: string): Row => ({
+      id: `scope:newest-checkpoint:${suffix}`,
+      threadId,
+      runId: owner === null ? null : `run:newest-checkpoint:${owner}`,
+      nodeId: `node:newest-checkpoint:${nodeSuffix}`,
+      parentScopeId: null,
+      providerThreadId: null,
+      kind: "root_run",
+      ordinalWithinParent: 0,
+      advancesAppRunCount: true,
+      cwd: "/repo/worktree",
+      createdAt: AT,
+    });
+    const scopes = [scope("baseline", null, "new-4"), scope("old", "old", "old")];
+    const checkpoint = (
+      suffix: string,
+      scopeSuffix: string,
+      owner: string | null,
+      nodeSuffix: string,
+      ordinal: number,
+      appRunOrdinal: number | null,
+      status: string,
+    ): Row => ({
+      id: `checkpoint:newest-checkpoint:${suffix}`,
+      threadId,
+      scopeId: `scope:newest-checkpoint:${scopeSuffix}`,
+      runId: owner === null ? null : `run:newest-checkpoint:${owner}`,
+      nodeId: `node:newest-checkpoint:${nodeSuffix}`,
+      parentCheckpointId: null,
+      ordinalWithinScope: ordinal,
+      appRunOrdinal,
+      ref: `refs/houston/newest-checkpoint/${suffix}`,
+      status,
+      files: [],
+      capturedAt: AT,
+    });
+    const insertCheckpoints = (rows: ReadonlyArray<Row>) =>
+      insertRows(
+        "orchestration_v2_projection_checkpoints",
+        [
+          "checkpoint_id",
+          "thread_id",
+          "scope_id",
+          "run_id",
+          "node_id",
+          "parent_checkpoint_id",
+          "ordinal_within_scope",
+          "app_run_ordinal",
+          "status",
+          "captured_at",
+          "payload_json",
+        ],
+        [
+          "value ->> 'id'",
+          "value ->> 'threadId'",
+          "value ->> 'scopeId'",
+          "value ->> 'runId'",
+          "value ->> 'nodeId'",
+          "value ->> 'parentCheckpointId'",
+          "value ->> 'ordinalWithinScope'",
+          "value ->> 'appRunOrdinal'",
+          "value ->> 'status'",
+          "value ->> 'capturedAt'",
+          "value",
+        ],
+        rows,
+      );
+
+    yield* insertRows(
+      "orchestration_v2_projection_threads",
+      [
+        "thread_id",
+        "project_id",
+        "title",
+        "default_provider",
+        "runtime_mode",
+        "interaction_mode",
+        "created_at",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'projectId'",
+        "value ->> 'title'",
+        "'codex'",
+        "value ->> 'runtimeMode'",
+        "value ->> 'interactionMode'",
+        "value ->> 'createdAt'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      [thread],
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_runs",
+      [
+        "run_id",
+        "thread_id",
+        "ordinal",
+        "provider",
+        "provider_thread_id",
+        "status",
+        "requested_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'ordinal'",
+        "'codex'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'status'",
+        "value ->> 'requestedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      runs,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_nodes",
+      [
+        "node_id",
+        "thread_id",
+        "run_id",
+        "parent_node_id",
+        "root_node_id",
+        "kind",
+        "status",
+        "started_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'parentNodeId'",
+        "value ->> 'rootNodeId'",
+        "value ->> 'kind'",
+        "value ->> 'status'",
+        "value ->> 'startedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      nodes,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_turn_items",
+      [
+        "turn_item_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "provider_thread_id",
+        "provider_turn_id",
+        "parent_item_id",
+        "ordinal",
+        "type",
+        "status",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'providerTurnId'",
+        "value ->> 'parentItemId'",
+        "value ->> 'ordinal'",
+        "value ->> 'type'",
+        "value ->> 'status'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      items,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_checkpoint_scopes",
+      [
+        "scope_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "parent_scope_id",
+        "provider_thread_id",
+        "kind",
+        "ordinal_within_parent",
+        "advances_app_run_count",
+        "created_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'parentScopeId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'kind'",
+        "value ->> 'ordinalWithinParent'",
+        "CASE value ->> 'advancesAppRunCount' WHEN 'true' THEN 1 ELSE 0 END",
+        "value ->> 'createdAt'",
+        "value",
+      ],
+      scopes,
+    );
+    yield* insertCheckpoints([
+      checkpoint("baseline", "baseline", null, "new-4", 0, null, "ready"),
+      checkpoint("null-ordinal", "old", "old", "old", 1, null, "ready"),
+    ]);
+
+    const window = () =>
+      store.getThreadSnapshotWindow(threadId, {
+        rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+        userTurnLimit: 1,
+        deferWork: true,
+      });
+    // No ready checkpoint carries an ordinal: today's rows only, the runless ready baseline.
+    // The ready checkpoint with a null ordinal of the run outside the window adds nothing.
+    assert.deepEqual(
+      (yield* window()).projection.checkpoints.map((row) => row.id),
+      ["checkpoint:newest-checkpoint:baseline"],
+    );
+
+    yield* insertCheckpoints([checkpoint("newest", "old", "old", "old", 2, 100, "ready")]);
+    // The newest ready checkpoint is the only branch that reaches it: its run and node are
+    // outside the window.
+    assert.deepEqual(
+      (yield* window()).projection.checkpoints.map((row) => row.id),
+      ["checkpoint:newest-checkpoint:baseline", "checkpoint:newest-checkpoint:newest"],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+// The messages read looks the window's ids up by key and the live runs' by run. A message that is
+// both must appear once, and the order is the projection's, not the union's.
+it.effect("messages of the window and of live runs are read once, in projection order", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:message-window");
+    const AT = "2026-06-01T00:00:00.000Z";
+    type Row = Record<string, unknown>;
+    const insertRows = (
+      table: string,
+      columns: ReadonlyArray<string>,
+      expressions: ReadonlyArray<string>,
+      rows: ReadonlyArray<Row>,
+    ) =>
+      sql`
+        INSERT INTO ${sql(table)} (${Statement.literal(columns.join(", "))})
+        SELECT ${Statement.literal(expressions.join(", "))}
+        FROM json_each(${encodeUnknownJsonString(rows)})
+      `;
+    const thread: Row = {
+      createdBy: "user",
+      creationSource: "web",
+      id: threadId,
+      projectId: "project:message-window",
+      title: "Message window",
+      providerInstanceId,
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      activeProviderThreadId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+      forkedFrom: null,
+      createdAt: AT,
+      updatedAt: AT,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      lastVisitedAt: null,
+      deletedAt: null,
+    };
+    const run = (suffix: string, ordinal: number, status: string): Row => ({
+      id: `run:message-window:${suffix}`,
+      threadId,
+      ordinal,
+      providerInstanceId,
+      modelSelection,
+      providerThreadId: null,
+      userMessageId: `message:message-window:${suffix}`,
+      rootNodeId: `node:message-window:${suffix}:root`,
+      activeAttemptId: `attempt:message-window:${suffix}`,
+      status,
+      requestedAt: AT,
+      startedAt: AT,
+      completedAt: status === "completed" ? AT : null,
+      checkpointId: null,
+      contextHandoffId: null,
+    });
+    const runs = [
+      run("old", 1, "completed"),
+      run("live", 2, "running"),
+      run("window", 3, "completed"),
+    ];
+    const rootNode = (suffix: string): Row => ({
+      id: `node:message-window:${suffix}:root`,
+      threadId,
+      runId: `run:message-window:${suffix}`,
+      parentNodeId: null,
+      rootNodeId: `node:message-window:${suffix}:root`,
+      kind: "root_turn",
+      status: "completed",
+      countsForRun: true,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt: AT,
+      completedAt: AT,
+    });
+    const userItem = (suffix: string, runSuffix: string, ordinal: number, intent: string): Row => ({
+      id: `item:message-window:${suffix}`,
+      threadId,
+      runId: `run:message-window:${runSuffix}`,
+      nodeId: `node:message-window:${runSuffix}:root`,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal,
+      type: "user_message",
+      status: "completed",
+      title: null,
+      startedAt: AT,
+      completedAt: AT,
+      updatedAt: AT,
+      createdBy: "user",
+      creationSource: "web",
+      messageId: `message:message-window:${suffix}`,
+      inputIntent: intent,
+      text: "go",
+      attachments: [],
+    });
+    const items = [
+      userItem("old", "old", 10, "turn_start"),
+      userItem("window", "window", 100, "turn_start"),
+      userItem("live", "live", 102, "steer"),
+      userItem("window-2", "window", 104, "turn_start"),
+      userItem("window-3", "window", 105, "turn_start"),
+    ];
+    const message = (suffix: string, runSuffix: string | null, createdAt: string): Row => ({
+      createdBy: "user",
+      creationSource: "web",
+      id: `message:message-window:${suffix}`,
+      threadId,
+      runId: runSuffix === null ? null : `run:message-window:${runSuffix}`,
+      nodeId: null,
+      role: "user",
+      text: "hello",
+      attachments: [],
+      streaming: false,
+      createdAt,
+      updatedAt: createdAt,
+    });
+    const messages = [
+      message("old", "old", "2026-06-01T00:00:01.000Z"),
+      message("window", "window", "2026-06-01T00:00:02.000Z"),
+      message("live", "live", "2026-06-01T00:00:03.000Z"),
+      // A message of the live run whose item is outside the window.
+      message("live-old", "live", "2026-06-01T00:00:04.000Z"),
+    ];
+
+    yield* insertRows(
+      "orchestration_v2_projection_threads",
+      [
+        "thread_id",
+        "project_id",
+        "title",
+        "default_provider",
+        "runtime_mode",
+        "interaction_mode",
+        "created_at",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'projectId'",
+        "value ->> 'title'",
+        "'codex'",
+        "value ->> 'runtimeMode'",
+        "value ->> 'interactionMode'",
+        "value ->> 'createdAt'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      [thread],
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_runs",
+      [
+        "run_id",
+        "thread_id",
+        "ordinal",
+        "provider",
+        "provider_thread_id",
+        "status",
+        "requested_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'ordinal'",
+        "'codex'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'status'",
+        "value ->> 'requestedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      runs,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_nodes",
+      [
+        "node_id",
+        "thread_id",
+        "run_id",
+        "parent_node_id",
+        "root_node_id",
+        "kind",
+        "status",
+        "started_at",
+        "completed_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'parentNodeId'",
+        "value ->> 'rootNodeId'",
+        "value ->> 'kind'",
+        "value ->> 'status'",
+        "value ->> 'startedAt'",
+        "value ->> 'completedAt'",
+        "value",
+      ],
+      runs.map((row) => rootNode(String(row.id).replace("run:message-window:", ""))),
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_turn_items",
+      [
+        "turn_item_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "provider_thread_id",
+        "provider_turn_id",
+        "parent_item_id",
+        "ordinal",
+        "type",
+        "status",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'providerThreadId'",
+        "value ->> 'providerTurnId'",
+        "value ->> 'parentItemId'",
+        "value ->> 'ordinal'",
+        "value ->> 'type'",
+        "value ->> 'status'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      items,
+    );
+    yield* insertRows(
+      "orchestration_v2_projection_messages",
+      [
+        "message_id",
+        "thread_id",
+        "run_id",
+        "node_id",
+        "role",
+        "streaming",
+        "created_at",
+        "updated_at",
+        "payload_json",
+      ],
+      [
+        "value ->> 'id'",
+        "value ->> 'threadId'",
+        "value ->> 'runId'",
+        "value ->> 'nodeId'",
+        "value ->> 'role'",
+        "CASE value ->> 'streaming' WHEN 'true' THEN 1 ELSE 0 END",
+        "value ->> 'createdAt'",
+        "value ->> 'updatedAt'",
+        "value",
+      ],
+      messages,
+    );
+
+    const window = (yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: 1,
+      deferWork: true,
+    })).projection;
+    assert.deepEqual(
+      window.messages.map((row) => row.id),
+      [
+        "message:message-window:window",
+        "message:message-window:live",
+        "message:message-window:live-old",
+      ],
+    );
+    // The same rows the thread-wide OR filter would keep, from the full projection.
+    const full = yield* store.getThreadProjection(threadId);
+    const windowMessageIds = new Set(
+      window.turnItems.flatMap((row) => ("messageId" in row ? [row.messageId] : [])),
+    );
+    const liveRunIds = new Set(
+      full.runs.filter((row) => row.status === "running").map((row) => row.id),
+    );
+    const expected = full.messages
+      .filter(
+        (row) => windowMessageIds.has(row.id) || (row.runId !== null && liveRunIds.has(row.runId)),
+      )
+      .map((row) => row.id);
+    assert.deepEqual(window.messages.map((row) => row.id).toSorted(), expected.toSorted());
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("lists only active subagent IDs without loading shell data", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -2472,6 +4673,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   it.effect(
     "keeps restart-cancelled work through a stale run.updated",
     () => restartCancelledWorkSurvivesStaleRunUpdate,
+  );
+  it.effect(
+    "keeps a run's result, rejections and error through a stale run.updated",
+    () => runResultSurvivesStaleRunUpdate,
+  );
+
+  it.effect(
+    "applies a run's result events the same in memory as in the stored projection",
+    () => runResultReplaysAgree,
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>
     Effect.gen(function* () {

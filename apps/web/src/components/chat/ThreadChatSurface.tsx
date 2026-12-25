@@ -1,7 +1,8 @@
 import type { ScopedThreadRef } from "@houston-app/contracts";
-import type { RefObject } from "react";
+import { use, type RefObject } from "react";
 
 import type { DraftId } from "../../composerDraftStore";
+import { LauncherHostContext } from "../../layout/launcherDraft";
 import { useLayoutPane } from "../../layout/layoutPaneContext";
 import { paneBarAnchor, usePaneBarSlot } from "../../layout/paneBarSlots";
 import type { PaneDensity } from "../../threads/density";
@@ -36,6 +37,8 @@ export function ThreadChatSurface({
 }) {
   const { focused, visible, tabId, paneId } = useLayoutPane();
   const paneBar = tabId !== null && phoneShell !== true;
+  // A launcher's chat puts nothing in the bar until its draft is sent.
+  const launching = use(LauncherHostContext) !== null;
   const barSlot = usePaneBarSlot(paneBar ? paneId : null);
   const barAnchor = paneBarAnchor(paneBar ? paneId : null);
   const shared = {
@@ -57,7 +60,7 @@ export function ThreadChatSurface({
     // A layout pane's chat has no header row: its title is the tab, and its one control sits at
     // the trailing end of the pane's tab bar. The phone shell draws its own bar.
     paneHeader: paneBar,
-    ...(paneBar ? { paneTabId: tabId, paneBarSlot: visible ? barSlot : null } : {}),
+    ...(paneBar ? { paneTabId: tabId, paneBarSlot: visible && !launching ? barSlot : null } : {}),
   };
   return draftId === undefined ? (
     <ChatView {...shared} routeKind="server" />

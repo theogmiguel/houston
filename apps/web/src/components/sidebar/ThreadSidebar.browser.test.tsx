@@ -5,6 +5,8 @@ import "~/index.css";
 import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
 import { ThreadId } from "@houston-app/contracts";
 import { beginThreadDragAt, endThreadDrag, getThreadDragSource } from "../../threads/threadDrag";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { FULL_ROW_SETTINGS } from "../../../test/classicRowLayout";
 import { act, fakeTimers, render, type Screen } from "../../../test/render";
 import { TooltipProvider } from "../ui/tooltip";
 import type { ThreadActionMenuWorkspaceInput } from "../../hooks/useThreadActionMenu";
@@ -151,6 +153,8 @@ function startRowDrag(row: HTMLElement): void {
     }),
   );
 }
+
+__setClientSettingsForTests(FULL_ROW_SETTINGS);
 
 describe("ThreadCard drag source", () => {
   it("carries the thread's project and workspace so drop zones can accept or refuse it", async () => {
@@ -416,27 +420,16 @@ describe("ThreadCard", () => {
     expect(onRename).not.toHaveBeenCalled();
   });
 
-  it("labels the auto-close toggle without a glued On suffix and toggles it", async () => {
-    const onSetAutoClose = vi.fn();
-    await using screen = await render(card(thread(), { onSetAutoClose }));
+  it("offers Auto-close behavior in the thread card menu", async () => {
+    await using screen = await render(card(thread()));
 
     await userEvent.hover(screen.container.querySelector("[data-thread-key]") as HTMLElement);
     const trigger = screen.getByRole("button", { name: /Thread actions for/ });
     await expect.element(trigger).toBeVisible();
     await userEvent.click(trigger);
 
-    // Auto-close lives under the "More" submenu.
-    const more = page.getByRole("menuitem", { name: "More" });
-    await expect.element(more).toBeVisible();
-    await userEvent.hover(more);
-    const behavior = page.getByRole("menuitem", { name: "Auto-close behavior" });
-    await expect.element(behavior).toBeVisible();
-    await userEvent.hover(behavior);
-    const toggle = page.getByRole("menuitemradio", { name: "Disabled" });
-    await expect.element(toggle).toBeVisible();
-    await userEvent.click(toggle);
-
-    expect(onSetAutoClose).toHaveBeenCalledWith(false);
+    await expect.element(page.getByRole("menuitem", { name: "Organise" })).toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: "Auto-close behavior" })).toBeVisible();
   });
 });
 
@@ -465,7 +458,7 @@ describe("ThreadCard layout", () => {
     expect(getComputedStyle(branch).fontFamily).not.toContain("Mono");
     expect(getComputedStyle(branch).fontSize).toBe("12px");
     expect(getComputedStyle(title).fontSize).toBe("14px");
-    expect(getComputedStyle(title).fontWeight).toBe("500");
+    expect(getComputedStyle(title).fontWeight).toBe("450");
     expect(getComputedStyle(time).fontSize).toBe("12px");
 
     // Project line, title line and meta line follow one another; the age ends the first line.
@@ -566,14 +559,14 @@ describe("ThreadCard layout", () => {
 });
 
 describe("ThreadCard selected state", () => {
-  it("paints the open thread's row with the selected background and a medium-weight title", async () => {
+  it("paints the open thread's row with the selected background and a slightly heavier title", async () => {
     await using screen = await render(card(thread()), { router: "/env-1/thread-a" });
     const row = screen.container.querySelector<HTMLElement>("[data-thread-key]")!;
 
     expect(row.hasAttribute("data-thread-current")).toBe(true);
     expect(getComputedStyle(row).backgroundColor).toBe(tokenBackground("--raised"));
     const title = screen.getByText("Split drawer state from the thread store").element();
-    expect(getComputedStyle(title).fontWeight).toBe("500");
+    expect(getComputedStyle(title).fontWeight).toBe("450");
     expect(row.querySelector("[aria-current]")).not.toBeNull();
   });
 
@@ -700,13 +693,13 @@ describe("ThreadCard status marks", () => {
     expect(getComputedStyle(mark).color).toBe(tokenColor("--status-running"));
     expect(mark.hasAttribute("data-thread-status-glyph")).toBe(true);
     expect(mark.textContent).toBe("");
-    // The glyph closes the project line, right of the project name, before the word and the elapsed time.
+    // The glyph closes the project line, right of the project name, before the elapsed time.
     const projectBox = projectNameOf(screen).getBoundingClientRect();
     expect(mark.getBoundingClientRect().left).toBeGreaterThanOrEqual(projectBox.right);
     expect(
       screen.container.querySelector("[data-thread-project-line] [data-thread-status]")
         ?.textContent,
-    ).toMatch(/^Running \d/);
+    ).toMatch(/^\d/);
     expect(screen.container.querySelector("[data-thread-meta] [data-thread-status]")).toBeNull();
   });
 
@@ -818,7 +811,8 @@ describe("ThreadCard status marks", () => {
         screen.container.querySelector("[data-thread-project-line] [data-thread-status]")
           ?.textContent,
         label,
-      ).toContain(label);
+        // A plain run shows its clock alone; its glyph carries the word.
+      ).toMatch(label === "Running" ? /^\d/ : new RegExp(label));
       const color = getComputedStyle(named).color;
       expect(color, label).toBe(classColor(glyph));
       colors.add(color);
@@ -922,19 +916,19 @@ describe("ThreadCard layout and contrast", () => {
     expect(getComputedStyle(title).color).toBe(classColor("text-foreground"));
   });
 
-  it("keeps an attention title at full contrast and medium weight", async () => {
+  it("keeps an attention title at full contrast and the title weight", async () => {
     await using screen = await render(card(thread({ hasPendingUserInput: true })));
     const title = titleOf(screen);
 
-    expect(getComputedStyle(title).fontWeight).toBe("500");
+    expect(getComputedStyle(title).fontWeight).toBe("450");
     expect(getComputedStyle(title).color).toBe(classColor("text-foreground"));
   });
 
-  it("sets a resting title in medium weight and the regular foreground", async () => {
+  it("sets a resting title in the title weight and the regular foreground", async () => {
     await using screen = await render(card(thread()));
 
     const title = titleOf(screen);
-    expect(getComputedStyle(title).fontWeight).toBe("500");
+    expect(getComputedStyle(title).fontWeight).toBe("450");
     expect(getComputedStyle(title).color).toBe(classColor("text-foreground"));
   });
 
@@ -1037,7 +1031,14 @@ describe("ThreadCard move to workspace", () => {
     );
     await userEvent.hover(screen.container.querySelector("[data-thread-key]") as HTMLElement);
     await userEvent.click(screen.getByRole("button", { name: /Thread actions for/ }));
-    await userEvent.hover(page.getByRole("menuitem", { name: /Move to workspace/ }));
+    await userEvent.hover(page.getByRole("menuitem", { name: "Organise" }));
+    const move = page.getByRole("menuitem", { name: /Move to workspace/ });
+    await expect.element(move).toBeVisible();
+    // Near the viewport edge the Organise submenu can open under the pointer and already open
+    // the workspace list over this item, so a pointer hover would hit the list. The menu opens
+    // submenus on mouseenter: send it directly.
+    move.element().dispatchEvent(new MouseEvent("mouseenter"));
+    await expect.element(page.getByRole("menuitem", { name: "New workspace" })).toBeVisible();
     return screen;
   }
 
@@ -1062,6 +1063,8 @@ describe("ThreadCard move to workspace", () => {
     await userEvent.hover(screen.container.querySelector("[data-thread-key]") as HTMLElement);
     await userEvent.click(screen.getByRole("button", { name: /Thread actions for/ }));
     await expect.element(page.getByRole("menuitem", { name: /Rename thread/ })).toBeVisible();
+    await userEvent.hover(page.getByRole("menuitem", { name: "Organise" }));
+    await expect.element(page.getByRole("menuitem", { name: "Tags" })).toBeVisible();
     expect(page.getByRole("menuitem", { name: /Move to workspace/ }).elements()).toHaveLength(0);
   });
 

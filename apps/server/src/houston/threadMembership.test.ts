@@ -128,7 +128,18 @@ const created = (
 const deleted = (threadId: string) =>
   ({ type: "thread.deleted", threadId }) as unknown as OrchestrationV2DomainEvent;
 
-const insertThread = (id: string, deletedAt: string | null = null, payload: object = {}) =>
+const unsettled = (threadId: string) =>
+  ({ type: "thread.unsettled", threadId }) as unknown as OrchestrationV2DomainEvent;
+
+const unarchived = (threadId: string) =>
+  ({ type: "thread.unarchived", threadId }) as unknown as OrchestrationV2DomainEvent;
+
+const insertThread = (
+  id: string,
+  deletedAt: string | null = null,
+  payload: object = {},
+  archivedAt: string | null = null,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
@@ -136,7 +147,7 @@ const insertThread = (id: string, deletedAt: string | null = null, payload: obje
         default_provider, provider_instance_id, runtime_mode, interaction_mode, created_at,
         updated_at, archived_at, deleted_at, payload_json)
       VALUES (${id}, 'project', ${id}, 'codex', 'codex', 'full-access', 'default', '2026-01-01',
-        '2026-01-01', NULL, ${deletedAt}, ${JSON.stringify(payload)})
+        '2026-01-01', ${archivedAt}, ${deletedAt}, ${JSON.stringify(payload)})
     `;
   });
 
@@ -669,5 +680,98 @@ describe("deleting a workspace", () => {
       const error = yield* failure(service.delete({ workspaceId: only!.id }));
       assert.equal(error.kind, "last_workspace");
     }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "soft-deletes a workspace holding closed or archived threads and restores it on reopen",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* svc;
+        const reactor = yield* HoustonThreadMembership.HoustonThreadMembership;
+        const icon = { kind: "emoji" as const, emoji: "🚀" };
+        yield* create({ ...record("doomed"), name: "Auth refactor", icon });
+        yield* service.assignThread({
+          environmentId: ENV,
+          threadId: "t-closed",
+          workspaceId: "doomed",
+        });
+        yield* reactor.handle(
+          created("t-closed-child", {
+            parentThreadId: "t-closed",
+            relationshipToParent: "subagent",
+          }),
+        );
+        yield* insertThread("t-closed", null, { settledOverride: "settled" });
+        yield* insertThread("t-closed-child", null, {});
+
+        const result = yield* service.delete({ workspaceId: "doomed" });
+        assert.deepEqual(result, { deleted: true });
+        assert.equal(
+          (yield* service.list).some((w) => w.id === "doomed"),
+          false,
+        );
+        // Memberships stay pointed at the soft-deleted workspace.
+        assert.deepEqual(yield* placement, {
+          "t-closed": "doomed",
+          "t-closed-child": "doomed",
+        });
+
+        // Reopening the closed thread restores the workspace with its name and icon.
+        yield* reactor.handle(unsettled("t-closed"));
+        const restored = (yield* service.list).find((w) => w.id === "doomed");
+        assert.isDefined(restored);
+        assert.equal(restored?.name, "Auth refactor");
+        assert.deepEqual(restored?.icon, icon);
+      }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "restores a soft-deleted workspace on unarchive and deduplicates a conflicting name",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* svc;
+        const reactor = yield* HoustonThreadMembership.HoustonThreadMembership;
+        yield* create({ ...record("doomed"), name: "Docs" });
+        yield* service.assignThread({
+          environmentId: ENV,
+          threadId: "t-arch",
+          workspaceId: "doomed",
+        });
+        yield* insertThread("t-arch", null, {}, "2026-01-02T00:00:00.000Z");
+
+        assert.deepEqual(yield* service.delete({ workspaceId: "doomed" }), { deleted: true });
+        // Another active workspace takes the same name before the archived thread is restored.
+        yield* create({ ...record("newer"), name: "Docs" });
+
+        yield* reactor.handle(unarchived("t-arch"));
+        const restored = (yield* service.list).find((w) => w.id === "doomed");
+        assert.isDefined(restored);
+        assert.equal(restored?.name, "Docs (2)");
+      }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "prunes a soft-deleted workspace row once its last preserved thread is deleted or moved away",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* svc;
+        const reactor = yield* HoustonThreadMembership.HoustonThreadMembership;
+        const sql = yield* SqlClient.SqlClient;
+        yield* create({ ...record("doomed"), name: "Temp" });
+        yield* service.assignThread({
+          environmentId: ENV,
+          threadId: "t-closed",
+          workspaceId: "doomed",
+        });
+        yield* insertThread("t-closed", null, { settledOverride: "settled" });
+
+        assert.deepEqual(yield* service.delete({ workspaceId: "doomed" }), { deleted: true });
+        yield* reactor.handle(deleted("t-closed"));
+
+        const rows = yield* sql<{ readonly id: string }>`
+          SELECT id FROM houston_layout_workspaces WHERE id = 'doomed'
+        `;
+        assert.deepEqual(rows, []);
+      }).pipe(Effect.provide(layer)),
   );
 });

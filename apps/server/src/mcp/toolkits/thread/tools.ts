@@ -22,8 +22,9 @@ import {
 } from "@houston-app/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
-import { Tool, Toolkit } from "effect/ai";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
 
+import { RUN_OUTPUT_MAX_CHARS, RUN_OUTPUT_MAX_REQUEST_CHARS } from "../../../houston/runOutput.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -74,6 +75,20 @@ const commandTool = {
     SecureRandom.SecureRandom,
   ],
 };
+const SubmitOutputTool = Tool.make("houston_submit_output", {
+  ...commandTool,
+  description: `Return this turn's result as data, when the message asked for one. \`json\`: JSON text matching the schema it gave, at most ${RUN_OUTPUT_MAX_CHARS} characters. A rejection says what did not fit; fix it and call again.`,
+  // Stored on the run, which every client of the thread holds.
+  parameters: Schema.Struct({
+    json: Schema.String.check(Schema.isMaxLength(RUN_OUTPUT_MAX_REQUEST_CHARS)),
+  }),
+  success: Schema.Struct({ runId: RunId }),
+})
+  // It writes only the caller's own run, so a read-only or plan-mode agent can still answer.
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const queueEntry = Schema.Struct({
   queuedRunId: RunId,
   text: Schema.String,
@@ -245,4 +260,5 @@ export const ThreadToolkit = Toolkit.make(
   ThreadOrganizeTool,
   PendingRequestTool,
   QueueTool,
+  SubmitOutputTool,
 );

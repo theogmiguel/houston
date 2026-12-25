@@ -114,6 +114,7 @@ function curatedCauseMessages(cause: unknown): {
         case "CursorModelUnavailableError":
         case "ProviderSetupError":
         case "ProviderAdapterThreadInUseError":
+        case "ProviderAdditionalDirectoriesUnsupportedError":
           return { known: stringField(cause, "message"), category: categoryMessage() };
         case "AcpProcessExitedError": {
           const exit = `provider process exited${processExitStatus(cause)}`;

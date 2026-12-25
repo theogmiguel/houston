@@ -139,6 +139,8 @@ export interface McpInvocationScope {
   readonly userMcpServers?: boolean;
   /** False while the Linked environments beta is off here; `/mcp` reads it per request. */
   readonly linkedEnvironments?: boolean;
+  /** False while workflows are off here; `/mcp` reads it per request. */
+  readonly workflowsEnabled?: boolean;
 }
 
 /**
@@ -170,6 +172,23 @@ export const hiddenFromSubagents = (): boolean => {
   return scope?.thread?.subagent !== true;
 };
 
+/**
+ * `McpSchema.EnabledWhen` for tools that act as the calling thread: a client from outside has
+ * none. Discovery only; `McpToolAccess` still refuses the call.
+ */
+export const hiddenFromOutsideClients = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope === undefined || scope.thread !== undefined;
+};
+
+/** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
+export const hiddenFromThreads = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.thread === undefined;
+};
+
 /** `McpSchema.EnabledWhen` for tools only a linked environment's own session may see or call. */
 export const hiddenUnlessLinkedSession = (): boolean => {
   const fiber = Fiber.getCurrent();
@@ -182,6 +201,16 @@ export const hiddenWhileLinksOff = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.linkedEnvironments !== false;
+};
+
+/**
+ * `McpSchema.EnabledWhen` for the workflow tool, hidden while workflows are off: a server that
+ * runs none has no use for its description in every agent's context.
+ */
+export const hiddenWhileWorkflowsOff = (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return scope?.workflowsEnabled !== false;
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

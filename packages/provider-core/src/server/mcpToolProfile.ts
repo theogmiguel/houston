@@ -29,6 +29,7 @@ export const LEAN_MCP_TOOL_NAMES: ReadonlyArray<string> = [
   "houston_thread_configure",
   "houston_thread_organize",
   "houston_pending_request",
+  "houston_submit_output",
   "houston_environment_links",
   "houston_environment_link",
   "houston_environment_unlink",
@@ -41,6 +42,7 @@ export const LEAN_MCP_TOOL_NAMES: ReadonlyArray<string> = [
   "houston_worktree_handoff",
   "houston_worktree_status",
   "houston_worktree_list",
+  "houston_help_search",
 ];
 
 const LEAN = new Set(LEAN_MCP_TOOL_NAMES);

@@ -21,6 +21,21 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
   [WS_METHODS.houstonDatabaseReclaim]: AuthSettingsWriteScope,
+  // An answer, a resume and a cancel each decide what a run's agents do next.
+  [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workflowsResume]: AuthOrchestrationOperateScope,
+  [WS_METHODS.workflowsCancel]: AuthOrchestrationOperateScope,
+  // The server runs a workflow file once it is approved: saving or approving one is running code
+  // there, as a terminal does.
+  [WS_METHODS.workflowsSaveDefinition]: AuthTerminalOperateScope,
+  [WS_METHODS.workflowsDeleteDefinition]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowRequestApproval]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowApprove]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowRevoke]: AuthTerminalOperateScope,
+  // Enabling a file lets its approved code run again. Refusing a request runs nothing, but it is
+  // the answer an agent waits on, so it is the same person's call as approving.
+  [WS_METHODS.houstonWorkflowSetEnabled]: AuthTerminalOperateScope,
+  [WS_METHODS.houstonWorkflowDeny]: AuthTerminalOperateScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
   [WS_METHODS.pullRequestsRunAction]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsUpdate]: AuthSourceControlWriteScope,

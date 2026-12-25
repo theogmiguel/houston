@@ -42,6 +42,39 @@ export const DESKTOP_ARTIFACT_NAME = "Houston-${version}-${arch}.${ext}";
 // break launchers that point at the old path.
 export const DESKTOP_LINUX_APPIMAGE_ARTIFACT_NAME = "Houston-${arch}.${ext}";
 export const DESKTOP_WINDOWS_ARTIFACT_NAME = "Houston-${version}-${arch}-setup.${ext}";
+// The scheme a packaged release answers; development launchers register houston-dev instead.
+export const DESKTOP_PROTOCOL_SCHEME = "houston";
+export const MAC_ENTITLEMENTS = "apps/desktop/resources/mac/entitlements.mac.plist";
+/** Resource the desktop updater reads to learn whether this macOS build can update in place. */
+export const MAC_SIGNING_MARKER = "macos-signing";
+/**
+ * A Developer ID build needs every one of these: electron-builder imports the certificate from
+ * CSC_LINK and notarizes through notarytool with the App Store Connect API key.
+ */
+export const MAC_SIGNING_ENV = [
+  "CSC_LINK",
+  "CSC_KEY_PASSWORD",
+  "APPLE_API_KEY",
+  "APPLE_API_KEY_ID",
+  "APPLE_API_ISSUER",
+] as const;
+export type MacSigning = "developer-id" | "none";
+// Hardened runtime denies these to the app and to every terminal and agent it starts, with no
+// prompt, unless the bundle explains why it asks.
+export const MAC_INFO_PLIST = {
+  NSMicrophoneUsageDescription:
+    "Houston records your voice for dictation, and commands run by terminals and coding agents may use the microphone.",
+  NSCameraUsageDescription: "Commands run by terminals and coding agents may use the camera.",
+  NSAppleEventsUsageDescription:
+    "Houston and the commands its terminals and coding agents run may control other apps.",
+  NSLocalNetworkUsageDescription:
+    "Houston connects to devices on your local network for remote environments and forwarded ports.",
+  NSScreenCaptureUsageDescription:
+    "Houston captures the active window when you use the snapshot shortcut.",
+  NSDocumentsFolderUsageDescription: "Houston reads project files you open in the desktop app.",
+  // macOS 26 offers Messages/Mail codes in every text field unless opted out.
+  NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
+} as const;
 // Setting `depends` replaces electron-builder's defaults, so Chromium's runtime
 // libraries are listed here too; libsecret backs the keychain-stored secrets.
 export const LINUX_DEB_DEPENDS = [
@@ -111,6 +144,9 @@ export const UNLOADED_FILE_GLOBS = [
   // koffi's runtime entry lives in src/koffi; vendor holds headers for a source build.
   "**/node_modules/koffi/{vendor,doc}/**/*",
   "**/node_modules/undici/docs/**/*",
+  // Web apps for Playwright's own CLI commands (show-trace, show, the HTML report), which Houston
+  // never runs. vite/recorder stays: PWDEBUG makes the server's browser open it.
+  "**/node_modules/playwright-core/lib/vite/{dashboard,htmlReport,traceViewer}/**/*",
 ] as const;
 
 const EXTERNAL_FILE_PATTERNS = [
@@ -126,6 +162,8 @@ const LINUX_FILE_EXCLUSIONS = [
   "!**/node_modules/node-pty/third_party/conpty/**/*",
   // Electron links glibc; this package declares glibc in its manifest, so the installer keeps it.
   "!**/node_modules/@yuuang/ffi-rs-linux-*-musl/**/*",
+  // One koffi package holds both libcs; its only user, speech, is refused on musl.
+  "!**/node_modules/@koromix/koffi-linux-*/musl_*/**/*",
 ] as const;
 
 // Native packages (node-pty, objc-js) ship prebuilds for both Darwin architectures; only a
@@ -273,6 +311,12 @@ export const PACKAGED_RESOURCE_REQUIREMENTS: readonly PackagedResourceRequiremen
     optional: true,
   },
   {
+    lookup: MAC_SIGNING_MARKER,
+    source: MAC_SIGNING_MARKER,
+    area: "resources",
+    platforms: ["mac"],
+  },
+  {
     lookup: "apps/desktop/prod-resources/icon.png",
     source: "apps/desktop/prod-resources/icon.png",
     area: "app",
@@ -290,6 +334,12 @@ export const PACKAGED_RESOURCE_REQUIREMENTS: readonly PackagedResourceRequiremen
     platforms: ["linux", "mac"],
   },
   {
+    lookup: "apps/server/dist/docs/threads-and-workspaces.md",
+    source: "apps/server/dist/docs/threads-and-workspaces.md",
+    area: "app",
+    platforms: ["linux", "mac"],
+  },
+  {
     lookup: "server.asar/apps/server/dist/bin.mjs",
     source: "apps/server/dist/bin.mjs",
     area: "server",
@@ -298,6 +348,12 @@ export const PACKAGED_RESOURCE_REQUIREMENTS: readonly PackagedResourceRequiremen
   {
     lookup: "server.asar/apps/server/dist/client/index.html",
     source: "apps/server/dist/client/index.html",
+    area: "server",
+    platforms: ["win"],
+  },
+  {
+    lookup: "server.asar/apps/server/dist/docs/threads-and-workspaces.md",
+    source: "apps/server/dist/docs/threads-and-workspaces.md",
     area: "server",
     platforms: ["win"],
   },
@@ -348,7 +404,36 @@ export function resolveDesktopTargets(platform: BuildPlatform, target: string): 
   if (platform === "linux" && target === "AppImage") {
     return ["AppImage", "deb"];
   }
+  // electron-updater installs macOS updates from the zip; the DMG is what a person opens.
+  if (platform === "mac" && target === "dmg") {
+    return ["dmg", "zip"];
+  }
   return [target];
+}
+
+/**
+ * Decides whether a macOS build is signed with a Developer ID and notarized. All of
+ * MAC_SIGNING_ENV or none: a partial set is a misconfiguration, not a quiet unsigned build.
+ */
+export function resolveMacSigning(
+  env: Readonly<Record<string, string | undefined>>,
+  exists: (path: string) => boolean = NodeFS.existsSync,
+): MacSigning {
+  const present = MAC_SIGNING_ENV.filter((name) => (env[name] ?? "").trim() !== "");
+  if (present.length === 0) return "none";
+  const missing = MAC_SIGNING_ENV.filter((name) => !present.includes(name));
+  if (missing.length > 0) {
+    throw new Error(
+      `macOS signing is partially configured: ${present.join(", ")} set, ${missing.join(", ")} missing. Set all of ${MAC_SIGNING_ENV.join(", ")} for a signed, notarized build, or none for an unsigned one.`,
+    );
+  }
+  const apiKey = (env.APPLE_API_KEY ?? "").trim();
+  if (!exists(apiKey)) {
+    throw new Error(
+      `APPLE_API_KEY must be the path of the App Store Connect .p8 key file; ${JSON.stringify(apiKey)} does not exist.`,
+    );
+  }
+  return "developer-id";
 }
 
 export interface StageDependencyInput {
@@ -422,6 +507,7 @@ export function createBuildConfig(input: {
   readonly stageAppDir: string;
   /** Packages only the server reaches; known once the stage is installed. */
   readonly serverOnlyPackages?: ReadonlyArray<string>;
+  readonly macSigning?: MacSigning;
 }): Record<string, unknown> {
   const buildConfig: Record<string, unknown> = {
     appId: DESKTOP_APP_ID,
@@ -446,15 +532,15 @@ export function createBuildConfig(input: {
     extraResources: resolveExtraResources(input.platform, (path) =>
       NodeFS.existsSync(NodePath.join(input.stageAppDir, path)),
     ),
+    // Fills resources/server-compile-cache from the packed layout before the
+    // installers are written; the runtime seeds its cache from it.
+    afterPack: NodePath.join(input.repoRoot, SERVER_COMPILE_CACHE_HOOK),
   };
 
   if (input.platform === "linux") {
     // The bundled server is a Node script that resolves its dependencies from
     // the app directory; a plain app directory keeps that tree inspectable.
     buildConfig.asar = false;
-    // Fills resources/server-compile-cache from the packed layout before the
-    // AppImage and deb are written; the runtime seeds its cache from it.
-    buildConfig.afterPack = NodePath.join(input.repoRoot, SERVER_COMPILE_CACHE_HOOK);
     buildConfig.linux = {
       target: resolveDesktopTargets(input.platform, input.target),
       executableName: DESKTOP_EXECUTABLE_NAME,
@@ -477,11 +563,22 @@ export function createBuildConfig(input: {
   }
 
   if (input.platform === "mac") {
+    const signed = input.macSigning === "developer-id";
+    const entitlements = NodePath.join(input.repoRoot, MAC_ENTITLEMENTS);
     buildConfig.asar = false;
     buildConfig.mac = {
-      target: [input.target],
+      target: resolveDesktopTargets(input.platform, input.target),
       icon: "icon.png",
       category: "public.app-category.developer-tools",
+      hardenedRuntime: true,
+      entitlements,
+      entitlementsInherit: entitlements,
+      extendInfo: MAC_INFO_PLIST,
+      protocols: [{ name: PRODUCT_NAME, schemes: [DESKTOP_PROTOCOL_SCHEME] }],
+      notarize: signed,
+      // The cache is data: codesign would otherwise sign each entry on its own, with a
+      // timestamp request apiece. The app signature still seals them as resources.
+      signIgnore: [`/Contents/Resources/${SERVER_COMPILE_CACHE_DIR}/`],
     };
   }
 
@@ -550,6 +647,12 @@ export function resolveExtraResources(
   }
   if (platform === "win") {
     resources.push({ from: "apps/desktop/prod-resources/windows-server", to: "." });
+  }
+  if (platform === "mac") {
+    resources.push({
+      from: `apps/desktop/prod-resources/${MAC_SIGNING_MARKER}`,
+      to: MAC_SIGNING_MARKER,
+    });
   }
   return resources;
 }
@@ -623,6 +726,7 @@ interface BuildOptions {
   readonly skipBuild: boolean;
   readonly keepStage: boolean;
   readonly verbose: boolean;
+  readonly macSigning: MacSigning;
 }
 
 function resolveBuildOptions(): BuildOptions {
@@ -654,6 +758,7 @@ function resolveBuildOptions(): BuildOptions {
     skipBuild: values["skip-build"],
     keepStage: values["keep-stage"],
     verbose: values.verbose,
+    macSigning: platform === "mac" ? resolveMacSigning(process.env) : "none",
   };
 }
 
@@ -663,6 +768,14 @@ function detectHostPlatform(host: NodeJS.Platform): BuildPlatform {
   return "linux";
 }
 
+/** A caller's env replaces the parent's, so a key it removed stays removed in the child. */
+export function childProcessEnv(
+  env: NodeJS.ProcessEnv | undefined,
+  parent: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  return env ?? parent;
+}
+
 function run(
   command: string,
   args: readonly string[],
@@ -670,7 +783,7 @@ function run(
 ): void {
   const result = NodeChildProcess.spawnSync(command, [...args], {
     cwd: input.cwd ?? REPO_ROOT,
-    env: { ...process.env, ...input.env },
+    env: childProcessEnv(input.env),
     stdio: input.verbose === true ? "inherit" : "pipe",
     encoding: "utf8",
     shell: process.platform === "win32",
@@ -778,6 +891,7 @@ function stageResources(input: {
   readonly platform: BuildPlatform;
   readonly stageAppDir: string;
   readonly verbose: boolean;
+  readonly macSigning: MacSigning;
 }): void {
   const resourcesDir = NodePath.join(input.stageAppDir, "apps/desktop/resources");
   const prodResourcesDir = NodePath.join(input.stageAppDir, "apps/desktop/prod-resources");
@@ -790,6 +904,13 @@ function stageResources(input: {
     NodePath.join(prodResourcesDir, executableName(input.platform, V1_CLEANUP_BINARY)),
     0o755,
   );
+
+  if (input.platform === "mac") {
+    NodeFS.writeFileSync(
+      NodePath.join(prodResourcesDir, MAC_SIGNING_MARKER),
+      `${input.macSigning}\n`,
+    );
+  }
 
   if (input.platform === "linux") {
     const gnomeTarget = NodePath.join(prodResourcesDir, GNOME_EXTENSION_DIR);
@@ -867,6 +988,7 @@ function buildConfigInput(options: BuildOptions, stageAppDir: string) {
     outputDir: options.outputDir,
     repoRoot: REPO_ROOT,
     stageAppDir,
+    macSigning: options.macSigning,
   };
 }
 
@@ -886,7 +1008,12 @@ function stageApp(input: { readonly options: BuildOptions; readonly stageAppDir:
     NodePath.join(REPO_ROOT, "apps/server/dist"),
     NodePath.join(stageAppDir, "apps/server/dist"),
   );
-  stageResources({ platform: options.platform, stageAppDir, verbose: options.verbose });
+  stageResources({
+    platform: options.platform,
+    stageAppDir,
+    verbose: options.verbose,
+    macSigning: options.macSigning,
+  });
 
   const serverDependencies = listResolvedDependencies("@houston-app/cli");
   const desktopDependencies = listResolvedDependencies("@houston-app/desktop");
@@ -1011,6 +1138,26 @@ async function splitWindowsArchives(
   );
 }
 
+/** The environment electron-builder runs with, built from the packaging script's own. */
+export function resolveElectronBuilderEnv(
+  parent: NodeJS.ProcessEnv,
+  macSigning: MacSigning,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...parent };
+  // electron-builder treats empty signing variables as enabled.
+  for (const [key, value] of Object.entries(env)) {
+    if (value === "") delete env[key];
+  }
+  // Only a Developer ID macOS build signs inside electron-builder; Windows is signed after
+  // packaging, and every other build must not pick up an identity from the host keychain.
+  if (macSigning !== "developer-id") {
+    env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
+    delete env.CSC_LINK;
+    delete env.CSC_KEY_PASSWORD;
+  }
+  return env;
+}
+
 function runElectronBuilder(options: BuildOptions, stageAppDir: string): void {
   const args = [
     "exec",
@@ -1025,16 +1172,9 @@ function runElectronBuilder(options: BuildOptions, stageAppDir: string): void {
     "--publish",
     "never",
   ];
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  // electron-builder treats empty signing variables as enabled.
-  for (const [key, value] of Object.entries(env)) {
-    if (value === "") delete env[key];
-  }
-  env.CSC_IDENTITY_AUTO_DISCOVERY = "false";
-  delete env.CSC_LINK;
-  delete env.CSC_KEY_PASSWORD;
+  const env = resolveElectronBuilderEnv(process.env, options.macSigning);
   console.log(
-    `[desktop-artifact] Building ${options.platform}/${options.target} (arch=${options.arch}, version=${options.version})...`,
+    `[desktop-artifact] Building ${options.platform}/${options.target} (arch=${options.arch}, version=${options.version}${options.platform === "mac" ? `, signing=${options.macSigning}` : ""})...`,
   );
   run("pnpm", args, { env, verbose: options.verbose });
 }
@@ -1141,34 +1281,40 @@ export function verifyPackagedOutput(
     verifyWindowsServerCursorSandboxHelper({ arch: options.arch, serverAsar });
   }
 
-  if (options.platform === "linux") {
-    // The afterPack hook writes this; a package without it would ship a release
-    // note for a speed-up it does not have.
-    const manifestPath = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR, "manifest.json");
+  // The afterPack hook writes this; a Linux package without it would ship a release
+  // note for a speed-up it does not have. Windows and macOS may skip it, never half of it.
+  const cacheDir = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR);
+  if (options.platform === "linux" || NodeFS.existsSync(cacheDir)) {
+    const label = { linux: "Linux", win: "Windows", mac: "macOS" }[options.platform];
+    const manifestPath = NodePath.join(cacheDir, "manifest.json");
     if (!NodeFS.existsSync(manifestPath)) {
       throw new Error(
-        `The Linux package is missing the prepared server compile cache: ${manifestPath}.`,
+        `The ${label} package is missing the prepared server compile cache: ${manifestPath}.`,
       );
     }
     const manifest = JSON.parse(NodeFS.readFileSync(manifestPath, "utf8")) as {
       entries?: unknown;
     };
     if (!Array.isArray(manifest.entries) || manifest.entries.length === 0) {
-      throw new Error(`The Linux package's server compile cache has no entries: ${manifestPath}.`);
+      throw new Error(
+        `The ${label} package's server compile cache has no entries: ${manifestPath}.`,
+      );
     }
     // The deb installs these root-owned: a non-world-readable entry is unusable to the user.
     for (const entry of manifest.entries as Array<{ file?: unknown }>) {
       if (typeof entry.file !== "string") continue;
-      const entryPath = NodePath.join(resourcesDir, SERVER_COMPILE_CACHE_DIR, entry.file);
+      const entryPath = NodePath.join(cacheDir, entry.file);
       let mode: number;
       try {
         mode = NodeFS.statSync(entryPath).mode & 0o777;
       } catch {
-        throw new Error(`The Linux package's server compile cache entry is missing: ${entryPath}.`);
+        throw new Error(
+          `The ${label} package's server compile cache entry is missing: ${entryPath}.`,
+        );
       }
       if ((mode & 0o004) === 0) {
         throw new Error(
-          `The Linux package's server compile cache entry ${entryPath} has mode 0${mode.toString(8).padStart(3, "0")}, expected world-readable (0644).`,
+          `The ${label} package's server compile cache entry ${entryPath} has mode 0${mode.toString(8).padStart(3, "0")}, expected world-readable (0644).`,
         );
       }
     }
@@ -1178,7 +1324,7 @@ export function verifyPackagedOutput(
 function printArtifacts(outputDir: string): void {
   if (!NodeFS.existsSync(outputDir)) return;
   for (const entry of NodeFS.readdirSync(outputDir)) {
-    if (!/\.(AppImage|deb|exe|dmg|yml)$/.test(entry)) continue;
+    if (!/\.(AppImage|deb|exe|dmg|zip|yml)$/.test(entry)) continue;
     console.log(
       `  ${NodePath.join(outputDir, entry)} (${NodeFS.lstatSync(NodePath.join(outputDir, entry)).size} bytes)`,
     );

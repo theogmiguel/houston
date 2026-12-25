@@ -83,6 +83,10 @@
       "types": "./src/linkBatch.ts",
       "default": "./src/linkBatch.ts"
     },
+    "./workflow-thread": {
+      "types": "./src/workflowThread.ts",
+      "default": "./src/workflowThread.ts"
+    },
     "./link-request": {
       "types": "./src/linkRequest.ts",
       "default": "./src/linkRequest.ts"
@@ -334,6 +338,10 @@
     "./state/source-control": {
       "types": "./src/state/sourceControl.ts",
       "default": "./src/state/sourceControl.ts"
+    },
+    "./state/skillBody": {
+      "types": "./src/state/skillBody.ts",
+      "default": "./src/state/skillBody.ts"
     },
     "./state/terminal": {
       "types": "./src/state/terminal.ts",

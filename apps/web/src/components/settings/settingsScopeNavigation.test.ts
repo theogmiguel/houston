@@ -56,7 +56,7 @@ function createSettingsRouter(initialEntry = "/settings/general") {
   });
   const scheduledTasks = createRoute({
     getParentRoute: () => settings,
-    path: "scheduled-tasks",
+    path: "automations",
     validateSearch: validateScheduledTasksSearch,
   });
   const legacyProject = createRoute({
@@ -113,7 +113,7 @@ describe("settings scope navigation", () => {
     expect(router.state.location.search).toEqual(checkoutSearch);
   });
 
-  it.each(["/settings/projects", "/settings/scheduled-tasks"] as const)(
+  it.each(["/settings/projects", "/settings/automations"] as const)(
     "keeps %s when regrouping or selecting a target from the shared settings layout",
     async (to) => {
       const router = createSettingsRouter();
@@ -242,7 +242,7 @@ describe("scheduled task scope navigation", () => {
   it("opens a task link on its owning environment, then clears the task when changing filters", async () => {
     const router = createSettingsRouter();
     await router.navigate({
-      to: "/settings/scheduled-tasks",
+      to: "/settings/automations",
       search: {
         environmentId: EnvironmentId.make("remote-server"),
         taskId: ScheduledTaskId.make("task-1"),

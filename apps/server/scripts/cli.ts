@@ -87,6 +87,10 @@ const buildCmd = Command.make(
         }),
       );
 
+      // houston_help_search reads these beside the bundle; see houston/help/helpDocsFiles.ts.
+      yield* fs.copy(path.join(repoRoot, "docs/user"), path.join(serverDir, "dist/docs"));
+      yield* Effect.log("[cli] Bundled the user docs into dist/docs");
+
       const webDist = path.join(repoRoot, "apps/web/dist");
       const clientTarget = path.join(serverDir, "dist/client");
 
@@ -156,7 +160,7 @@ const buildExeCmd = Command.make(
         });
       }
       yield* Effect.log(
-        "[cli] Built dist-exe/houston (expects client/, resource-monitor/, and the runtime-external node_modules beside it; scripts/build-server-archive.ts assembles that tree)",
+        "[cli] Built dist-exe/houston (expects client/, docs/, resource-monitor/, and the runtime-external node_modules beside it; scripts/build-server-archive.ts assembles that tree)",
       );
     }),
 ).pipe(

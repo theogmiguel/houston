@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { WorktreeCleanupSection } from "./StorageSettings";
+import { WorktreeCleanupRows } from "./StorageSettings";
 
 const environment = {
   environmentId: "env-a",
@@ -55,7 +55,12 @@ vi.mock(import("./settingsLayout"), async (original) => ({
 
 describe("WorktreeCleanupSection", () => {
   it("names the automatic cleanup choice for what it acts on: deleted threads", async () => {
-    await using screen = await render(<WorktreeCleanupSection />);
+    await using screen = await render(
+      <>
+        <WorktreeCleanupRows part="keep-when" />
+        <WorktreeCleanupRows part="rules" />
+      </>,
+    );
 
     await screen.getByRole("combobox", { name: "Worktree cleanup" }).click();
 
@@ -64,13 +69,16 @@ describe("WorktreeCleanupSection", () => {
   });
 
   it("offers a single control for keeping worktrees with local changes", async () => {
-    await using screen = await render(<WorktreeCleanupSection />);
+    await using screen = await render(
+      <>
+        <WorktreeCleanupRows part="keep-when" />
+        <WorktreeCleanupRows part="rules" />
+      </>,
+    );
 
     await expect
-      .element(screen.getByRole("combobox", { name: "Keep worktrees with local changes" }))
+      .element(screen.getByRole("combobox", { name: "Keep worktrees with" }))
       .toBeVisible();
-    expect(
-      screen.getByRole("switch", { name: "Keep worktrees with local changes" }).elements(),
-    ).toHaveLength(0);
+    expect(screen.getByRole("switch", { name: "Keep worktrees with" }).elements()).toHaveLength(0);
   });
 });

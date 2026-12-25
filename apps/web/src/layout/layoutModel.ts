@@ -4,6 +4,7 @@ import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 import type { ScopedThreadRef } from "@houston-app/contracts";
 import type { HoustonLayoutWorkspaceIcon } from "@houston-app/contracts/houston/layoutWorkspaces";
 
+import { nextActiveIdAfterBulkClose, reorderTabGroup } from "../lib/tabSelection";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import type { LayoutNewTabPosition, LayoutWhenNoRoom } from "./layoutBehavior";
 
@@ -174,6 +175,8 @@ export interface LayoutOpenOptions {
 /** The widths niri's switch-preset-column-width cycles through, full width last. */
 export const LAYOUT_COLUMN_WIDTH_PRESETS = [1 / 3, 1 / 2, 2 / 3, 1] as const;
 export const LAYOUT_MIN_COLUMN_WIDTH = 0.2;
+/** The narrowest an edge drag leaves a column in Always shrink, as a share of the window. */
+const LAYOUT_SHRINK_FLOOR = 0.08;
 /** A column dragged narrower than this stops being readable (pen uQRYP). */
 export const LAYOUT_READABLE_COLUMN_PX = 420;
 export const LAYOUT_MIN_PANE_SIZE = 0.1;
@@ -851,6 +854,18 @@ export function focusLayoutWorkspace(state: LayoutState, workspaceId: string): L
   return normalizeLayout({ ...state, focusedWorkspaceId: workspaceId });
 }
 
+/** Adds an empty workspace at the end of the list and returns its id; focus stays where it was. */
+export function appendEmptyLayoutWorkspace(state: LayoutState): {
+  state: LayoutState;
+  workspaceId: string;
+} {
+  const workspace = createWorkspace();
+  return {
+    state: { ...state, workspaces: [...state.workspaces, workspace] },
+    workspaceId: workspace.id,
+  };
+}
+
 /** Marks a workspace as one that stays after its last tab closes, because the user created it. */
 export function keepLayoutWorkspaceWhenEmpty(state: LayoutState, workspaceId: string): LayoutState {
   return mapWorkspaces(state, (workspace) =>
@@ -1278,6 +1293,11 @@ function companionRunEnd(workspace: LayoutWorkspace, columnIndex: number): numbe
   return end;
 }
 
+/** The column index right after `columnIndex` and the side panes of the chats in it. */
+export function layoutColumnAfterCompanions(workspace: LayoutWorkspace, columnIndex: number) {
+  return companionRunEnd(workspace, columnIndex) + 1;
+}
+
 function splitPaneWithTab(
   state: LayoutState,
   paneId: string,
@@ -1538,23 +1558,44 @@ export function showLayoutContent(state: LayoutState, content: LayoutTabContent)
 }
 
 /**
- * The chats an open swapped on screen: in a pane of the focused workspace that showed `from` and
- * now shows `to`. A chat still showing in another pane, or moving there, is no swap.
+ * The chat each pane of the focused workspace shows, by pane id. A surface tab beside its own
+ * chat tab in one pane is that chat still showing; `threadOf` names the thread behind a chat, so
+ * a draft's surfaces count too.
+ */
+export function layoutShownChats(
+  state: LayoutState,
+  threadOf: (target: ThreadRouteTarget) => ScopedThreadRef | null = (target) =>
+    target.kind === "server" ? target.threadRef : null,
+): Map<string, Extract<LayoutTabContent, { kind: "chat" }>> {
+  return new Map(
+    selectFocusedWorkspace(state).columns.flatMap((column) =>
+      column.panes.flatMap((pane) => {
+        const tab = pane.tabs.find((candidate) => candidate.id === pane.activeTabId);
+        if (tab?.content.kind === "chat") return [[pane.id, tab.content] as const];
+        if (tab?.content.kind !== "surface") return [];
+        const surfaceKey = scopedThreadKey(tab.content.threadRef);
+        const chat = pane.tabs.find((candidate) => {
+          if (candidate.content.kind !== "chat") return false;
+          const threadRef = threadOf(candidate.content.target);
+          return threadRef !== null && scopedThreadKey(threadRef) === surfaceKey;
+        });
+        return chat?.content.kind === "chat" ? [[pane.id, chat.content] as const] : [];
+      }),
+    ),
+  );
+}
+
+/**
+ * The chats a layout change swapped on screen: in a pane of the focused workspace that showed `from`
+ * and now shows `to`. A chat still showing in another pane, or moving there, is no swap.
  */
 export function layoutChatSwaps(
   before: LayoutState,
   after: LayoutState,
+  threadOf?: (target: ThreadRouteTarget) => ScopedThreadRef | null,
 ): Array<{ from: ThreadRouteTarget; to: ThreadRouteTarget }> {
   if (before.focusedWorkspaceId !== after.focusedWorkspaceId) return [];
-  const shownChats = (state: LayoutState) =>
-    new Map(
-      selectFocusedWorkspace(state).columns.flatMap((column) =>
-        column.panes.flatMap((pane) => {
-          const tab = pane.tabs.find((candidate) => candidate.id === pane.activeTabId);
-          return tab?.content.kind === "chat" ? [[pane.id, tab.content] as const] : [];
-        }),
-      ),
-    );
+  const shownChats = (state: LayoutState) => layoutShownChats(state, threadOf);
   const was = shownChats(before);
   const now = shownChats(after);
   const keys = (shown: typeof was) =>
@@ -1687,6 +1728,68 @@ export function closeLayoutTab(state: LayoutState, tabId: string): LayoutState {
   return normalizeLayout(refocused);
 }
 
+/**
+ * Close tabs of one pane (the first named tab's) in a single update. The active tab falls back
+ * to the slot it sat in, and a pane or workspace the close empties ends as `closeLayoutTab`
+ * would end it. Ids outside that pane are ignored.
+ */
+export function closeLayoutTabs(state: LayoutState, tabIds: readonly string[]): LayoutState {
+  if (tabIds.length === 0) return state;
+  const requested = new Set(tabIds);
+  const first = findLayoutTab(state, (tab) => requested.has(tab.id));
+  if (!first) return state;
+  const closing = first.pane.tabs.filter((tab) => requested.has(tab.id));
+  if (closing.length === 1) return closeLayoutTab(state, closing[0]!.id);
+  const closingIds = new Set(closing.map((tab) => tab.id));
+  const remaining = first.pane.tabs.filter((tab) => !closingIds.has(tab.id));
+  if (remaining.length > 0) {
+    const activeTabId = nextActiveIdAfterBulkClose(
+      first.pane.tabs,
+      (tab) => tab.id,
+      first.pane.activeTabId,
+      closingIds,
+    );
+    return normalizeLayout(
+      mapPanes(state, (pane) =>
+        pane.id === first.pane.id ? { ...pane, tabs: remaining, activeTabId } : pane,
+      ),
+    );
+  }
+  if (workspaceTabCount(first.workspace) === closing.length) {
+    if (closing.every((tab) => tab.content.kind === "launcher")) {
+      return closeLayoutBlankWorkspace(state, first.workspace);
+    }
+    const launcher = createLayoutTab(createLayoutLauncherContent(null));
+    return normalizeLayout(
+      mapPanes(state, (pane) =>
+        pane.id === first.pane.id ? { ...pane, tabs: [launcher], activeTabId: launcher.id } : pane,
+      ),
+    );
+  }
+  // The pane empties: hand focus to its neighbor in the same column, then the next column over.
+  const { workspace, column } = first;
+  const paneIndex = column.panes.indexOf(first.pane);
+  const columnIndex = workspace.columns.indexOf(column);
+  const neighbor =
+    column.panes[paneIndex - 1] ??
+    column.panes[paneIndex + 1] ??
+    workspace.columns[columnIndex - 1]?.panes[0] ??
+    workspace.columns[columnIndex + 1]?.panes[0] ??
+    null;
+  const emptied = mapPanes(state, (pane) =>
+    pane.id === first.pane.id ? { ...pane, tabs: [], activeTabId: null } : pane,
+  );
+  const refocused =
+    workspace.focusedPaneId === first.pane.id
+      ? mapWorkspaces(emptied, (candidate) =>
+          candidate.id === workspace.id
+            ? { ...candidate, focusedPaneId: neighbor?.id ?? null }
+            : candidate,
+        )
+      : emptied;
+  return normalizeLayout(refocused);
+}
+
 /** Whether closing a blank workspace removes it: not when it is named, stored or holds threads. */
 function isBlankWorkspaceRemovable(workspace: LayoutWorkspace): boolean {
   return (
@@ -1804,6 +1907,115 @@ export function moveLayoutTab(
     destination.workspaceId,
     destination.index,
     createColumn(createPane(tab), location.column.width),
+  );
+}
+
+/**
+ * Move tabs of one pane (the first named tab's) together to a destination, keeping their order.
+ * The tab that was active stays active, else the first moved. Ids outside that pane are ignored.
+ */
+export function moveLayoutTabs(
+  state: LayoutState,
+  tabIds: readonly string[],
+  destination: LayoutTabDestination,
+): LayoutState {
+  if (tabIds.length === 0) return state;
+  const requested = new Set(tabIds);
+  const first = findLayoutTab(state, (tab) => requested.has(tab.id));
+  if (!first) return state;
+  const moving = first.pane.tabs.filter((tab) => requested.has(tab.id));
+  if (moving.length === 1) return moveLayoutTab(state, moving[0]!.id, destination);
+  const movingIds = new Set(moving.map((tab) => tab.id));
+  const kept = moving.map(keepLayoutTabObject);
+  const activeId =
+    first.pane.activeTabId !== null && movingIds.has(first.pane.activeTabId)
+      ? first.pane.activeTabId
+      : kept[0]!.id;
+  if (destination.kind === "pane" && destination.paneId === first.pane.id) {
+    const reordered = reorderTabGroup(
+      first.pane.tabs,
+      (tab) => tab.id,
+      movingIds,
+      destination.index ?? first.pane.tabs.length - moving.length,
+    ).map((tab) => (movingIds.has(tab.id) ? keepLayoutTabObject(tab) : tab));
+    if (reordered.every((tab, index) => tab.id === first.pane.tabs[index]?.id)) {
+      return focusLayoutPane(state, first.pane.id);
+    }
+    return focusLayoutPane(
+      mapPanes(state, (pane) =>
+        pane.id === first.pane.id ? { ...pane, tabs: reordered, activeTabId: activeId } : pane,
+      ),
+      first.pane.id,
+    );
+  }
+  // Splitting a pane with all of its tabs would leave the original empty.
+  if (destination.kind === "split" && destination.paneId === first.pane.id) {
+    if (first.pane.tabs.length === moving.length) return state;
+  }
+  if (destination.kind !== "column" && !findPane(state, destination.paneId)) return state;
+  if (
+    destination.kind === "column" &&
+    !state.workspaces.some((workspace) => workspace.id === destination.workspaceId)
+  ) {
+    return state;
+  }
+
+  // Detach without normalizing so the destination pane cannot disappear.
+  const detached = mapPanes(state, (pane) => {
+    if (pane.id !== first.pane.id) return pane;
+    return {
+      ...pane,
+      tabs: pane.tabs.filter((tab) => !movingIds.has(tab.id)),
+      activeTabId: nextActiveIdAfterBulkClose(
+        pane.tabs,
+        (tab) => tab.id,
+        pane.activeTabId,
+        movingIds,
+      ),
+    };
+  });
+  if (destination.kind === "pane") {
+    const fills = findPane(detached, destination.paneId)?.workspace;
+    const fillsBlank = fills !== undefined && kept.some((tab) => givesWayTo(fills, tab));
+    const inserted = mapPanes(detached, (pane) => {
+      if (pane.id !== destination.paneId) return pane;
+      if (fillsBlank) return { ...pane, tabs: kept, activeTabId: activeId };
+      const tabs = [...pane.tabs];
+      const at =
+        destination.index === undefined
+          ? tabs.length
+          : Math.max(0, Math.min(destination.index, tabs.length));
+      tabs.splice(at, 0, ...kept);
+      return { ...pane, tabs, activeTabId: activeId };
+    });
+    return normalizeLayout(focusLayoutPane(inserted, destination.paneId));
+  }
+  if (destination.kind === "split") {
+    const split = splitPaneWithTab(
+      detached,
+      destination.paneId,
+      destination.side,
+      kept[0]!,
+      true,
+      destination.exact,
+    );
+    const landed = findLayoutTab(split, (tab) => tab.id === kept[0]!.id);
+    if (!landed) return normalizeLayout(split);
+    return normalizeLayout(
+      mapPanes(split, (pane) =>
+        pane.id === landed.pane.id ? { ...pane, tabs: kept, activeTabId: activeId } : pane,
+      ),
+    );
+  }
+  // As in niri, moved windows keep their column's width.
+  return insertColumn(
+    detached,
+    destination.workspaceId,
+    destination.index,
+    createColumn(
+      { ...createPane(kept[0]!), tabs: kept, activeTabId: activeId },
+      first.column.width,
+    ),
   );
 }
 
@@ -2063,6 +2275,15 @@ function fillNarrowedStrip(before: LayoutState, after: LayoutState, columnId: st
   });
 }
 
+/**
+ * The least an edge may narrow a column to in Always shrink. Columns there are routinely narrower
+ * than the usual minimum, so the floor is half the column's width, never above the usual minimum
+ * and never below a column that is already narrower than that: pressing an edge moves nothing.
+ */
+export function shrinkLayoutColumnFloor(width: number): number {
+  return Math.min(width, LAYOUT_MIN_COLUMN_WIDTH, Math.max(LAYOUT_SHRINK_FLOOR, width / 2));
+}
+
 export function resizeLayoutColumnEdge(
   state: LayoutState,
   columnId: string,
@@ -2100,8 +2321,10 @@ export function resizeLayoutColumnEdge(
     );
   }
   const pair = workspace.columns[index]!.width + neighbor.width;
-  const floor = Math.min(LAYOUT_MIN_COLUMN_WIDTH, pair / 2);
-  const resized = Math.min(pair - floor, Math.max(floor, width));
+  const resized = Math.min(
+    pair - shrinkLayoutColumnFloor(neighbor.width),
+    Math.max(shrinkLayoutColumnFloor(workspace.columns[index]!.width), width),
+  );
   const shared = mapWorkspaces(rebased, (candidate) =>
     candidate === workspace
       ? {

@@ -58,6 +58,8 @@ import {
 import { reconcilePreviewServerSessions, resetPreviewStateForTests } from "~/previewStateStore";
 import { AppAtomRegistryProvider } from "~/rpc/atomRegistry";
 import { ElectronBrowserHost } from "./ElectronBrowserHost";
+// The host imports this with the first tab; fetching it here keeps that wait out of the test.
+import "./HostedBrowserWebview";
 
 const threadRef = scopeThreadRef(
   EnvironmentId.make("host-webview-order"),
@@ -128,6 +130,8 @@ describe("ElectronBrowserHost", () => {
 
     const host = screen.container.querySelector("[data-electron-browser-host]")!;
     const webviews = () => [...host.querySelectorAll("webview")];
+    // The host renders the webview once its own import settles.
+    await expect.poll(() => webviews().length).toBe(2);
     const before = webviews();
     expect(before.map((node) => node.getAttribute("data-preview-server-tab")).toSorted()).toEqual([
       "tab_7",

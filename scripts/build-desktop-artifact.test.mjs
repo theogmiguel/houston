@@ -19,6 +19,12 @@ import {
   GITHUB_PUBLISH_CONFIG,
   isExcludedPath,
   LINUX_DEB_DEPENDS,
+  MAC_ENTITLEMENTS,
+  MAC_SIGNING_ENV,
+  MAC_SIGNING_MARKER,
+  resolveMacSigning,
+  resolveElectronBuilderEnv,
+  childProcessEnv,
   asarEntryPath,
   missingPackagedResources,
   PACKAGED_RESOURCE_REQUIREMENTS,
@@ -234,14 +240,127 @@ NodeTest.test("the Linux config builds the AppImage and deb", () => {
   NodeAssert.equal(config.asar, false);
 });
 
-NodeTest.test("only the Linux config runs the server compile cache hook", () => {
-  NodeAssert.equal(
-    buildConfig("linux", "AppImage").afterPack,
-    NodePath.join(REPO_ROOT, SERVER_COMPILE_CACHE_HOOK),
-  );
-  NodeAssert.equal(buildConfig("mac", "dmg").afterPack, undefined);
-  NodeAssert.equal(buildConfig("win", "nsis").afterPack, undefined);
+NodeTest.test("every platform runs the server compile cache hook", () => {
+  for (const [platform, target] of [
+    ["linux", "AppImage"],
+    ["mac", "dmg"],
+    ["win", "nsis"],
+  ]) {
+    NodeAssert.equal(
+      buildConfig(platform, target).afterPack,
+      NodePath.join(REPO_ROOT, SERVER_COMPILE_CACHE_HOOK),
+      platform,
+    );
+  }
 });
+
+NodeTest.test("macOS signing seals the compile cache without signing each entry", () => {
+  const ignored = buildConfig("mac", "dmg").mac.signIgnore.map((pattern) => new RegExp(pattern));
+  const skipped = (path) => ignored.some((pattern) => pattern.test(path));
+  const contents = "/out/mac-arm64/Houston.app/Contents";
+  NodeAssert.equal(skipped(`${contents}/Resources/${SERVER_COMPILE_CACHE_DIR}/abcdef12`), true);
+  NodeAssert.equal(skipped(`${contents}/MacOS/Houston`), false);
+  NodeAssert.equal(skipped(`${contents}/Resources/houston-v1-cleanup`), false);
+});
+
+NodeTest.test("the macOS config builds a DMG and the zip electron-updater installs", () => {
+  const config = buildConfig("mac", "dmg", "arm64");
+  NodeAssert.deepEqual(resolveDesktopTargets("mac", "dmg"), ["dmg", "zip"]);
+  NodeAssert.deepEqual(config.mac.target, ["dmg", "zip"]);
+  NodeAssert.equal(config.mac.hardenedRuntime, true);
+  NodeAssert.equal(config.mac.entitlements, NodePath.join(REPO_ROOT, MAC_ENTITLEMENTS));
+  NodeAssert.equal(config.mac.entitlementsInherit, config.mac.entitlements);
+  NodeAssert.ok(NodeFS.existsSync(config.mac.entitlements), config.mac.entitlements);
+  // A packaged app receives houston:// links only when its Info.plist declares the scheme.
+  NodeAssert.deepEqual(config.mac.protocols, [{ name: "Houston", schemes: ["houston"] }]);
+  NodeAssert.match(config.mac.extendInfo.NSMicrophoneUsageDescription, /dictation/);
+});
+
+NodeTest.test("the macOS entitlements grant what the hardened runtime would deny", () => {
+  const plist = NodeFS.readFileSync(NodePath.join(REPO_ROOT, MAC_ENTITLEMENTS), "utf8");
+  for (const entitlement of [
+    "com.apple.security.cs.allow-jit",
+    "com.apple.security.cs.allow-unsigned-executable-memory",
+    "com.apple.security.cs.disable-library-validation",
+    "com.apple.security.device.audio-input",
+  ]) {
+    NodeAssert.match(
+      plist,
+      new RegExp(`<key>${entitlement.replaceAll(".", "\\.")}</key>\\s*<true/>`),
+    );
+  }
+});
+
+NodeTest.test("only a Developer ID macOS build is notarized", () => {
+  NodeAssert.equal(buildConfig("mac", "dmg").mac.notarize, false);
+  const signed = createBuildConfig({
+    ...BASE_INPUT,
+    platform: "mac",
+    target: "dmg",
+    arch: "x64",
+    macSigning: "developer-id",
+  });
+  NodeAssert.equal(signed.mac.notarize, true);
+});
+
+NodeTest.test("a macOS package carries the signing marker the updater reads", () => {
+  NodeAssert.ok(
+    resolveExtraResources("mac", () => false).some(
+      (resource) => resource.to === MAC_SIGNING_MARKER,
+    ),
+  );
+  NodeAssert.ok(
+    !resolveExtraResources("linux", () => false).some(
+      (resource) => resource.to === MAC_SIGNING_MARKER,
+    ),
+  );
+  NodeAssert.ok(
+    missingPackagedResources({ platform: "mac", exists: () => false }).missing.includes(
+      MAC_SIGNING_MARKER,
+    ),
+  );
+});
+
+NodeTest.test("macOS signing needs every Apple secret or none", () => {
+  const all = {
+    CSC_LINK: "base64-p12",
+    CSC_KEY_PASSWORD: "secret",
+    APPLE_API_KEY: "/keys/AuthKey_ABC.p8",
+    APPLE_API_KEY_ID: "ABC",
+    APPLE_API_ISSUER: "issuer",
+  };
+  NodeAssert.equal(resolveMacSigning({}), "none");
+  NodeAssert.equal(resolveMacSigning({ CSC_LINK: "  " }), "none");
+  NodeAssert.equal(
+    resolveMacSigning(all, (path) => path === "/keys/AuthKey_ABC.p8"),
+    "developer-id",
+  );
+  NodeAssert.throws(
+    () => resolveMacSigning({ ...all, APPLE_API_ISSUER: "" }, () => true),
+    /partially configured: CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID set, APPLE_API_ISSUER missing/,
+  );
+  NodeAssert.throws(
+    () => resolveMacSigning(all, () => false),
+    /APPLE_API_KEY must be the path of the App Store Connect \.p8 key file; "\/keys\/AuthKey_ABC\.p8" does not exist/,
+  );
+  NodeAssert.equal(MAC_SIGNING_ENV.length, 5);
+});
+
+NodeTest.test(
+  "an unsigned build hands electron-builder no signing variables, even empty ones",
+  () => {
+    // The release workflow passes CSC_LINK="" when the Apple secrets are absent; electron-builder
+    // reads an empty CSC_LINK as a certificate path and fails with "<project dir> not a file".
+    const parent = { PATH: "/bin", CSC_LINK: "", CSC_KEY_PASSWORD: "", APPLE_API_KEY: "" };
+    const env = resolveElectronBuilderEnv(parent, "none");
+    NodeAssert.deepEqual(env, { PATH: "/bin", CSC_IDENTITY_AUTO_DISCOVERY: "false" });
+    NodeAssert.deepEqual(childProcessEnv(env, parent), env);
+
+    const signed = resolveElectronBuilderEnv({ ...parent, CSC_LINK: "p12" }, "developer-id");
+    NodeAssert.equal(signed.CSC_LINK, "p12");
+    NodeAssert.equal(signed.CSC_IDENTITY_AUTO_DISCOVERY, undefined);
+  },
+);
 
 NodeTest.test("only the Linux AppImage drops its version so updates replace it in place", () => {
   const linux = buildConfig("linux", "AppImage");
@@ -304,6 +423,7 @@ NodeTest.test("missing packaged resources name every required lookup", () => {
     "apps/desktop/prod-resources/icon.png",
     "apps/server/dist/bin.mjs",
     "apps/server/dist/client/index.html",
+    "apps/server/dist/docs/threads-and-workspaces.md",
     "apps/desktop/dist-electron/main.cjs",
   ]);
   NodeAssert.deepEqual(skippedOptional, [
@@ -628,6 +748,7 @@ NodeTest.test("the Windows resources check the server in server.asar, not app.as
   const { missing } = missingPackagedResources({ platform: "win", exists: () => false });
   NodeAssert.ok(missing.includes("server.asar/apps/server/dist/bin.mjs"));
   NodeAssert.ok(missing.includes("server.asar/apps/server/dist/client/index.html"));
+  NodeAssert.ok(missing.includes("server.asar/apps/server/dist/docs/threads-and-workspaces.md"));
   NodeAssert.ok(missing.includes("server.asar/node_modules/node-pty/package.json"));
   NodeAssert.equal(missing.includes("apps/server/dist/bin.mjs"), false);
   NodeAssert.ok(missing.includes("apps/desktop/dist-electron/main.cjs"));
@@ -639,6 +760,7 @@ NodeTest.test("the Windows resources check the server in server.asar, not app.as
   NodeAssert.deepEqual(appOnly.missing, [
     "server.asar/apps/server/dist/bin.mjs",
     "server.asar/apps/server/dist/client/index.html",
+    "server.asar/apps/server/dist/docs/threads-and-workspaces.md",
     "server.asar/node_modules/node-pty/package.json",
   ]);
   const linux = missingPackagedResources({ platform: "linux", exists: () => false });
@@ -782,6 +904,38 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "Windows and macOS packages may skip the compile cache, never half of it",
+  async () => {
+    for (const [platform, resources] of [
+      ["win", "win-unpacked/resources"],
+      ["mac", "mac/Houston.app/Contents/Resources"],
+    ]) {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-compile-cache-"));
+      try {
+        const buildDir = NodePath.join(root, "dist-electron");
+        writeFiles(buildDir, BUILT_BUNDLES);
+        await writePackagedOutput(root, platform, BUILT_BUNDLES);
+        const options = {
+          platform,
+          arch: "x64",
+          target: platform === "win" ? "nsis" : "dmg",
+          outputDir: NodePath.join(root, "out"),
+        };
+        verifyPackagedOutput(options, buildDir);
+
+        writeFiles(NodePath.join(root, "out", resources, SERVER_COMPILE_CACHE_DIR), ["abcdef12"]);
+        NodeAssert.throws(
+          () => verifyPackagedOutput(options, buildDir),
+          /(Windows|macOS) package is missing the prepared server compile cache/,
+        );
+      } finally {
+        NodeFS.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  },
+);
+
 NodeTest.test("a macOS build drops node-pty's Windows and Linux binaries", () => {
   const globs = resolveMacFileExclusions("arm64").map((glob) => glob.slice(1));
   for (const file of [
@@ -808,6 +962,9 @@ NodeTest.test("every platform drops package sources and docs no runtime path loa
       "node_modules/koffi/vendor/node-api-headers/include/node_api.h",
       "node_modules/koffi/doc/start.md",
       "node_modules/undici/docs/docs/api/Client.md",
+      "node_modules/playwright-core/lib/vite/traceViewer/index.html",
+      "node_modules/playwright-core/lib/vite/dashboard/index.html",
+      "node_modules/playwright-core/lib/vite/htmlReport/report.js",
       "apps/server/dist/bin.mjs.map",
     ]) {
       NodeAssert.equal(isExcludedPath(file, globs), true, `${platform}: ${file}`);
@@ -821,6 +978,8 @@ NodeTest.test("every platform drops package sources and docs no runtime path loa
       "node_modules/koffi/src/koffi/index.cjs",
       "node_modules/koffi/LICENSE.txt",
       "node_modules/undici/index.js",
+      "node_modules/playwright-core/lib/coreBundle.js",
+      "node_modules/playwright-core/lib/vite/recorder/index.html",
       "apps/desktop/dist-electron/main.cjs",
       "apps/desktop/dist-electron/main-AbC123xyz.cjs",
       "apps/desktop/dist-electron/Schema-B1OZltS-.cjs",
@@ -1106,4 +1265,10 @@ NodeTest.test("a Linux build drops the musl binaries a glibc Electron never load
     isExcludedPath("node_modules/@yuuang/ffi-rs-linux-x64-gnu/ffi-rs.linux-x64-gnu.node", globs),
     false,
   );
+  for (const arch of ["x64", "arm64"]) {
+    const koffi = `node_modules/@koromix/koffi-linux-${arch}`;
+    NodeAssert.equal(isExcludedPath(`${koffi}/musl_${arch}/koffi.node`, globs), true);
+    NodeAssert.equal(isExcludedPath(`${koffi}/linux_${arch}/koffi.node`, globs), false);
+    NodeAssert.equal(isExcludedPath(`${koffi}/index.js`, globs), false);
+  }
 });

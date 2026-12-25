@@ -53,6 +53,11 @@ const HOUSTON_TRACK: Array<readonly [number, string]> = [
   [36, "CommandReadIndexes"],
   [37, "MessageOrdinalIndex"],
   [38, "LayoutThreadRailPosition"],
+  [39, "Workflows"],
+  [40, "LayoutWorkspaceDeletedAt"],
+  [41, "ScheduledTaskDelivery"],
+  [42, "AttentionState"],
+  [43, "RedundantProjectionIndexes"],
 ];
 const TASK_TABLES = [
   "houston_task_acceptance",
@@ -904,7 +909,7 @@ describe("the layout workspaces migration copies the grids", () => {
         (yield* sql<{ readonly name: string }>`
           SELECT name FROM pragma_table_info('houston_layout_workspaces') ORDER BY cid
         `).map((column) => column.name),
-        ["id", "position", "record_json", "revision", "created_at", "updated_at"],
+        ["id", "position", "record_json", "revision", "created_at", "updated_at", "deleted_at"],
       );
       assert.deepEqual(
         (yield* sql<{ readonly name: string }>`
@@ -1266,7 +1271,7 @@ describe("the grids removal migration", () => {
   );
 
   it.effect(
-    "a file database at the main track's head applies 18 to 38 and ends without the table",
+    "a file database at the main track's head applies 18 to 43 and ends without the table",
     () =>
       withDatabaseFile((file) =>
         Effect.gen(function* () {
@@ -1295,11 +1300,55 @@ describe("the grids removal migration", () => {
               [36, "CommandReadIndexes"],
               [37, "MessageOrdinalIndex"],
               [38, "LayoutThreadRailPosition"],
+              [39, "Workflows"],
+              [40, "LayoutWorkspaceDeletedAt"],
+              [41, "ScheduledTaskDelivery"],
+              [42, "AttentionState"],
+              [43, "RedundantProjectionIndexes"],
             ],
           );
           assert.deepEqual(yield* gridObjects, []);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
       ),
+  );
+});
+
+describe("the scheduled task delivery migration", () => {
+  it.effect("existing tasks keep queueing and carry no run note", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations();
+        yield* sql`INSERT INTO scheduled_tasks ${sql.insert({
+          task_id: "task:before-delivery",
+          title: "Check in",
+          prompt: "Check progress",
+          enabled: 1,
+          schedule_json: '{"type":"interval","everyMs":60000}',
+          project_id: "project:test",
+          thread_id: "thread:bound",
+          thread_mode: "continue",
+          workspace_strategy_json: '{"type":"root"}',
+          model_selection_json: '{"instanceId":"codex","model":"gpt-5"}',
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_by: "user",
+          creation_source: "web",
+          created_at: "2026-01-01T00:00:00.000Z",
+          updated_at: "2026-01-01T00:00:00.000Z",
+          next_run_at: null,
+          last_run_at: null,
+          last_run_status: "never",
+          last_run_error: null,
+          run_count: 0,
+        })}`;
+        yield* runHoustonMigrations();
+        assert.deepEqual(
+          yield* sql`SELECT delivery, last_run_note FROM scheduled_tasks WHERE task_id = 'task:before-delivery'`,
+          [{ delivery: "queue", last_run_note: null }],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
+    ),
   );
 });
 
@@ -2191,5 +2240,122 @@ describe("the layout thread rail position migration", () => {
         ],
       );
     }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the workflows migration", () => {
+  const WORKFLOW_TABLES = [
+    "workflow_runs",
+    "workflow_steps",
+    "workflow_waits",
+    "workflow_mail",
+    "workflow_marks",
+    "workflow_signals",
+    "workflow_triggers",
+    "workflow_store",
+    "workflow_run_references",
+    "workflow_pool_places",
+    "workflow_opened_run_receipts",
+    "workflow_run_result_previews",
+    "houston_workflow_approvals",
+  ];
+
+  it.effect("creates every workflow table and runs again without changing them", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const tables = (yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%workflow%'
+      `).map((row) => row.name);
+      for (const table of WORKFLOW_TABLES) assert.include(tables, table);
+      yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 39`;
+      assert.deepEqual(yield* runHoustonMigrations(), [[39, "Workflows"]]);
+    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+
+  it.effect("keeps no webhook secret and no hook table", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (const table of WORKFLOW_TABLES) {
+        const columns = (yield* sql<{ readonly name: string }>`
+          SELECT name FROM pragma_table_info(${table})
+        `).map((row) => row.name);
+        for (const column of columns) {
+          assert.notMatch(column, /hook|secret/i, `${table}.${column} would hold a secret`);
+        }
+      }
+      const hooks = yield* sql`
+        SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'workflow_hooks'
+      `;
+      assert.deepEqual(hooks, []);
+    }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
+  );
+});
+
+describe("the redundant projection index migration", () => {
+  it.effect("drops the indexes from a database that has them, and reads use the wider ones", () =>
+    withDatabaseFile((file) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const indexes = sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (
+            'orchestration_v2_projection_turn_items_provider_turn_idx',
+            'orchestration_v2_projection_turn_items_thread_ordinal_idx',
+            'orchestration_v2_projection_nodes_provider_turn_idx',
+            'orchestration_v2_projection_nodes_parent_idx',
+            'orchestration_v2_projection_run_attempts_thread_idx'
+          )
+        `;
+        yield* runMigrations();
+        assert.lengthOf(yield* indexes, 5);
+
+        yield* runHoustonMigrations();
+        assert.deepEqual(yield* indexes, []);
+
+        const plan = (query: string) =>
+          sql
+            .unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`)
+            .pipe(Effect.map((rows) => rows.map((row) => row.detail)));
+        assert.deepEqual(
+          yield* plan(
+            "SELECT MAX(ordinal) FROM orchestration_v2_projection_turn_items WHERE thread_id = 't'",
+          ),
+          [
+            "SEARCH orchestration_v2_projection_turn_items USING COVERING INDEX houston_turn_items_timeline_idx (thread_id=?)",
+          ],
+        );
+        assert.deepEqual(
+          yield* plan(
+            "SELECT run_id FROM orchestration_v2_projection_run_attempts WHERE thread_id = 't' ORDER BY run_id",
+          ),
+          [
+            "SEARCH orchestration_v2_projection_run_attempts USING COVERING INDEX houston_run_attempts_thread_order_idx (thread_id=?)",
+          ],
+        );
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: file }))),
+    ),
+  );
+});
+
+describe("the attention state migration", () => {
+  it.effect(
+    "creates the table, accepts only snoozed and dismissed rows, and runs again unchanged",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+        INSERT INTO houston_attention_state
+          (item_key, kind, subject_id, state, snoozed_until, updated_at)
+        VALUES ('failure:t:r', 'failure', 'r', 'dismissed', NULL, '2026-01-01T00:00:00.000Z')
+      `;
+        const refused = yield* sql`
+        INSERT INTO houston_attention_state
+          (item_key, kind, subject_id, state, snoozed_until, updated_at)
+        VALUES ('question:q', 'question', 'q', 'answered', NULL, '2026-01-01T00:00:00.000Z')
+      `.pipe(Effect.flip);
+        assert.equal(refused.reason._tag, "ConstraintError");
+        yield* sql`DELETE FROM houston_sql_migrations WHERE migration_id = 42`;
+        assert.deepEqual(yield* runHoustonMigrations(), [[42, "AttentionState"]]);
+        assert.equal((yield* sql`SELECT item_key FROM houston_attention_state`).length, 1);
+      }).pipe(Effect.provide(Layer.fresh(SqlitePersistence.layerMemory))),
   );
 });

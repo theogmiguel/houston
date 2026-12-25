@@ -6,8 +6,8 @@ export type WorkspacePageWidth = "readable" | "wide" | "expanded";
 
 const WIDTH_CLASS: Record<WorkspacePageWidth, string> = {
   readable: "max-w-4xl",
-  // The Usage board draws a 1040px content column; `wide` is only used there.
-  wide: "max-w-[1040px]",
+  // Usage puts its limits beside their chart; `wide` is only used there.
+  wide: "max-w-[1240px]",
   expanded: "max-w-6xl",
 };
 

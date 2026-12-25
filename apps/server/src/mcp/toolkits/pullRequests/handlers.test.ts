@@ -150,6 +150,8 @@ interface HarnessOptions {
   readonly read?: (
     input: PullRequestRef,
   ) => Effect.Effect<never, PullRequestService.PullRequestError>;
+  /** The options each tracking read was given, in call order. */
+  readonly readOptions?: Ref.Ref<ReadonlyArray<{ readonly allowPaused?: boolean }>>;
 }
 
 const NO_GUIDE: PullRequestReviewGuideResult = { guide: null, run: null, currentHeadSha: "head-1" };
@@ -176,8 +178,13 @@ const makeHarness = Effect.fn("makePullRequestsToolkitHarness")(function* (
   const reads = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const layerDependencies = Layer.mergeAll(
     Layer.mock(PullRequestService.PullRequestService)({
-      detail: (input) =>
+      detail: (input, readOptions) =>
         Ref.update(reads, (recorded) => [...recorded, input]).pipe(
+          Effect.andThen(
+            options.readOptions === undefined
+              ? Effect.void
+              : Ref.update(options.readOptions, (recorded) => [...recorded, readOptions ?? {}]),
+          ),
           Effect.andThen(options.read?.(input) ?? Effect.succeed({} as never)),
         ),
     }),
@@ -293,7 +300,7 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
-  const bitbucketFailure = (reason: "missing-tool" | "rate-limited" | "not-found") =>
+  const bitbucketFailure = (reason: "missing-tool" | "rate-limited" | "not-found" | "failed") =>
     new PullRequestProviderError({
       provider: SourceControlProviderKind.make("bitbucket"),
       operation: "detail",
@@ -301,7 +308,7 @@ describe("pull request toolkit handlers", () => {
       detail: "Bitbucket returned HTTP 404.",
     });
   const requirement =
-    "Bitbucket needs API credentials on the server. Add them in Settings → Source Control.";
+    "Bitbucket needs API credentials on the server. Add them in Settings → Connections → Source control and issue trackers.";
 
   it.effect.each(["link_pull_request", "watch_pull_request"] as const)(
     "%s records the pull request but reports that the host cannot read it",
@@ -332,22 +339,67 @@ describe("pull request toolkit handlers", () => {
 
   it.effect("reports a pull request the host does not find, or will not read yet", () =>
     Effect.gen(function* () {
-      const operation = (reason: "not-found" | "rate-limited") =>
+      const operation = (reason: "not-found" | "rate-limited" | "failed") =>
         new PullRequestOperationError({
           operation: "detail",
           detail: "Bitbucket returned HTTP 404.",
           ...(reason === "not-found" ? { reason } : {}),
-          cause: bitbucketFailure(reason),
+          cause:
+            reason === "rate-limited"
+              ? new PullRequestProviderError({
+                  provider: SourceControlProviderKind.make("bitbucket"),
+                  operation: "detail",
+                  reason,
+                  detail: "Bitbucket returned HTTP 429.",
+                  retryAt: Date.parse("2026-08-28T12:02:00.000Z"),
+                })
+              : bitbucketFailure(reason),
         });
       const url = "https://bitbucket.org/acme/private/pull-requests/7";
       const missing = yield* makeHarness({ read: () => Effect.fail(operation("not-found")) });
       expect(yield* missing.call("watch_pull_request", { url })).toMatchObject({
         tracking: "not-found",
       });
-      const limited = yield* makeHarness({ read: () => Effect.fail(operation("rate-limited")) });
+
+      // A watch created while the host is paused: the tracking read carries the allowance,
+      // and `next` names the retry time and promises the wake the watch will deliver.
+      const readOptions = yield* Ref.make<ReadonlyArray<{ readonly allowPaused?: boolean }>>([]);
+      const limited = yield* makeHarness({
+        read: () => Effect.fail(operation("rate-limited")),
+        readOptions,
+      });
       const result = yield* limited.call("watch_pull_request", { url });
       expect(result).toMatchObject({ tracking: "rate-limited" });
-      expect(result.next).toBeUndefined();
+      expect(result.next).toContain("2026-08-28T12:02:00.000Z");
+      expect(result.next).toContain("watch stays on");
+      expect(result.next).toContain("will be woken");
+      expect(yield* Ref.get(readOptions)).toEqual([{ allowPaused: true }]);
+
+      // Linking an unwatched pull request promises no wake.
+      const linked = yield* makeHarness({ read: () => Effect.fail(operation("rate-limited")) });
+      const linkResult = yield* linked.call("link_pull_request", { url });
+      expect(linkResult).toMatchObject({ tracking: "rate-limited" });
+      expect(linkResult.next).toContain("2026-08-28T12:02:00.000Z");
+      expect(linkResult.next).toContain("retries in the background");
+      expect(linkResult.next).toContain("watch_pull_request");
+      expect(linkResult.next).not.toContain("will be woken");
+
+      // Unverified carries `next` under the same watched rule.
+      const unverified = yield* makeHarness({ read: () => Effect.fail(operation("failed")) });
+      const unverifiedResult = yield* unverified.call("watch_pull_request", { url });
+      expect(unverifiedResult).toMatchObject({ tracking: "unverified" });
+      expect(unverifiedResult.next).toContain("watch stays on");
+      expect(unverifiedResult.next).toContain("will be woken");
+      // It says the watch can still end, unlike a rate-limited read.
+      expect(unverifiedResult.next).toContain("stop watching");
+      expect(unverifiedResult.next).not.toContain("15 minutes");
+      const unverifiedLink = yield* makeHarness({
+        read: () => Effect.fail(operation("failed")),
+      });
+      const unverifiedLinkResult = yield* unverifiedLink.call("link_pull_request", { url });
+      expect(unverifiedLinkResult).toMatchObject({ tracking: "unverified" });
+      expect(unverifiedLinkResult.next).toContain("retries in the background");
+      expect(unverifiedLinkResult.next).not.toContain("will be woken");
     }),
   );
 

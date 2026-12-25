@@ -16,7 +16,9 @@ import {
   createShellReadModels,
   createTimelineReadIndexes,
   createTurnStartReadModels,
+  dropRedundantProjectionIndexes,
 } from "./projectionReadModels.ts";
+import { createWorkflowTables } from "./workflows/migration.ts";
 import { createNativeSessionHistory } from "./nativeSessionHistory.ts";
 import { purgeDeletedThreadHistories } from "./threadHistoryPurge.ts";
 
@@ -1488,6 +1490,13 @@ const LayoutThreadRailPosition = Effect.gen(function* () {
   yield* sql`ALTER TABLE houston_layout_thread_membership ADD COLUMN rail_position INTEGER`;
 });
 
+// Soft-delete timestamp for layout workspaces that still hold closed or archived threads, so
+// reopening one of those threads restores its original workspace with its name and icon.
+const LayoutWorkspaceDeletedAt = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE houston_layout_workspaces ADD COLUMN deleted_at TEXT`;
+});
+
 // Account-level limit windows Houston learned from a limit failure or a provider usage reading.
 // One row per provider instance and scope; `*` is the account and a model slug is a model-only
 // weekly limit. A no-reset row carries the next test-release time.
@@ -1502,6 +1511,32 @@ const LimitWindows = Effect.gen(function* () {
       test_attempt INTEGER NOT NULL,
       next_test_at TEXT,
       PRIMARY KEY (provider_instance_id, scope)
+    ) WITHOUT ROWID
+  `;
+});
+
+// How a scheduled task's run reaches a thread that is mid-turn, and the note its last run left.
+// Existing tasks keep waiting for the turn to end (`queue`).
+const ScheduledTaskDelivery = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN delivery TEXT NOT NULL DEFAULT 'queue'`;
+  yield* sql`ALTER TABLE scheduled_tasks ADD COLUMN last_run_note TEXT`;
+});
+
+// What the user did with an item of the attention list: snoozed until a time, or dismissed. The key
+// names the item (a request, or a failed run), so a new request or a new failure starts unmarked.
+// `subject_id` is that request or run, so a row is swept only once its request is answered or its
+// run is superseded, not while its thread is only hidden from the list (archived, settled).
+const AttentionState = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    CREATE TABLE IF NOT EXISTS houston_attention_state (
+      item_key TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      subject_id TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('snoozed', 'dismissed')),
+      snoozed_until TEXT,
+      updated_at TEXT NOT NULL
     ) WITHOUT ROWID
   `;
 });
@@ -1543,6 +1578,11 @@ const houstonMigrationEntries = [
   [36, "CommandReadIndexes", createCommandReadIndexes],
   [37, "MessageOrdinalIndex", createMessageOrdinalIndexes],
   [38, "LayoutThreadRailPosition", LayoutThreadRailPosition],
+  [39, "Workflows", createWorkflowTables],
+  [40, "LayoutWorkspaceDeletedAt", LayoutWorkspaceDeletedAt],
+  [41, "ScheduledTaskDelivery", ScheduledTaskDelivery],
+  [42, "AttentionState", AttentionState],
+  [43, "RedundantProjectionIndexes", dropRedundantProjectionIndexes],
 ] as const;
 
 /** Every Houston migration id this build knows, for callers that must not run beside an older schema. */

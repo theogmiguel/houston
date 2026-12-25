@@ -186,7 +186,7 @@ function VariableRows({
               variable.valueRedacted
                 ? "Stored in the secret store; leave blank to keep it"
                 : variable.sensitive
-                  ? "Saved in the secret store"
+                  ? "Value, kept in the secret store"
                   : "Value"
             }
             onChange={(event) => update(index, { value: event.target.value })}

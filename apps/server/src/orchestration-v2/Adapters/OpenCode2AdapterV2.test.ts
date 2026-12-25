@@ -43,6 +43,7 @@ import { buildRuntimeInstructions } from "@houston-app/provider-core/server/runt
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@houston-app/provider-core/server/ProviderContinuationRequests";
 import {
+  OPENCODE_2_RESULT_NEEDS_MCP,
   OPENCODE_2_STILL_STOPPING,
   OPENCODE_PROVIDER,
   houstonMcpServerName,
@@ -2643,6 +2644,77 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
           .findLast((node) => node.id === item?.nodeId)?.status,
         "failed",
       );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect.each([
+    [false, true],
+    [true, false],
+  ] as const)("reports Houston's MCP tools for [external, offered] = %s", ([external, offered]) =>
+    Effect.gen(function* () {
+      const { runtime } = yield* resumed([], { external });
+      assert.equal(runtime.providerSession.capabilities.tools.supportsMcpTools, offered);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("fails a turn that must hand back a result when Houston's MCP cannot be attached", () =>
+    Effect.gen(function* () {
+      const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+      yield* mcpSessions.set({
+        environmentId: EnvironmentId.make("environment:opencode2-adapter"),
+        threadId,
+        providerSessionId: "mcp:opencode2-adapter",
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer thread-credential",
+        browserToolsAvailable: false,
+      });
+      yield* Effect.addFinalizer(() => mcpSessions.clear(threadId));
+      // No session.prompt follows the failed mcp.add: the turn never reaches the model.
+      const { runtime, thread } = yield* resumed([
+        out("mcp.add", "<any>"),
+        reply("mcp.add", { status: 500, body: { message: "MCP unavailable" } }),
+        out("session.instructions.entry.put", "<any>"),
+        reply("session.instructions.entry.put", null),
+      ]);
+      const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+      yield* runtime.startTurn({ ...turnInput(thread), requiresHoustonMcp: true });
+      const ended = yield* Fiber.join(terminal);
+      assert.equal(ended?.status, "failed");
+      assert.equal(ended?.failure?.message, OPENCODE_2_RESULT_NEEDS_MCP);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("names a multi-folder thread's repositories in the session instructions", () =>
+    Effect.gen(function* () {
+      const runtimePolicy = {
+        ...policy(),
+        workspace: {
+          folders: [{ name: "api", path: `${WORK}/api`, isGitRepository: true }],
+          extraRoots: [],
+        },
+      };
+      const instructionsFor = (value: string) => [
+        out("session.instructions.entry.put", { sessionID: SESSION, key: "houston", value }),
+        reply("session.instructions.entry.put", null),
+      ];
+      const value = buildRuntimeInstructions({
+        harness: "OpenCode",
+        model: bigPickle.model,
+        runtimePolicy,
+      });
+      assert.include(value, `- api (Git repository): ${WORK}/api`);
+      const turn = [
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ];
+      const { runtime, thread } = yield* resumed([...turn, ...instructionsFor(value), ...turn]);
+      for (const input of [turnInput(thread), { ...turnInput(thread), runtimePolicy }]) {
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        yield* runtime.startTurn(input);
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      }
     }).pipe(Effect.scoped),
   );
 

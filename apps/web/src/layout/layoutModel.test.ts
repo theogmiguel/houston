@@ -448,6 +448,18 @@ describe("layoutChatSwaps", () => {
       swaps: [],
     },
     {
+      case: "a chat swapped for another in a pane showing the first one's own surface tab",
+      before: [[[["A", "t:A!", "D"]]]],
+      after: [[[["A", "t:A", "D!"]]]],
+      swaps: ["A>D"],
+    },
+    {
+      case: "focus moving from a chat to its own surface tab in the same pane",
+      before: [[[["A!", "t:A"]]]],
+      after: [[[["A", "t:A!"]]]],
+      swaps: [],
+    },
+    {
       case: "a ghost opening beside a terminal with no chat",
       before: [[[["t:A!"]]]],
       after: [[[["t:A", "~D!"]]]],
@@ -461,6 +473,32 @@ describe("layoutChatSwaps", () => {
         ({ from, to }) => `${name(from)}>${name(to)}`,
       ),
     ).toEqual(swaps);
+  });
+
+  it("counts a draft chat's own surface tab as that draft still showing", () => {
+    const asDraft = (layout: LayoutState): LayoutState => ({
+      ...layout,
+      workspaces: layout.workspaces.map((workspace) => ({
+        ...workspace,
+        columns: workspace.columns.map((column) => ({
+          ...column,
+          panes: column.panes.map((pane) => ({
+            ...pane,
+            tabs: pane.tabs.map((tab) =>
+              tab.id === "A" ? { ...tab, content: draftOf("draft") } : tab,
+            ),
+          })),
+        })),
+      })),
+    });
+    const threadOf = (target: ThreadRouteTarget) =>
+      target.kind === "server" ? target.threadRef : refOf("A");
+    const swaps = layoutChatSwaps(
+      asDraft(layoutOf([[["A", "t:A!", "D"]]])),
+      asDraft(layoutOf([[["A", "t:A", "D!"]]])),
+      threadOf,
+    );
+    expect(swaps.map(({ from, to }) => `${from.kind}>${to.kind}`)).toEqual(["draft>server"]);
   });
 });
 
@@ -493,6 +531,60 @@ describe("replaceLayoutTabContent", () => {
   it("leaves an open thread alone when the tab to replace has already closed", () => {
     const before = openLayoutTab(createLayoutState(), chat);
     expect(replaceLayoutTabContent(before, "closed-tab", chat)).toBe(before);
+  });
+});
+
+describe("resizeLayoutColumnEdge in Always shrink", () => {
+  const widthsAfter = (shares: number[], edge: number, width: number) => {
+    const state: LayoutState = {
+      focusedWorkspaceId: "workspace",
+      workspaces: [
+        {
+          id: "workspace",
+          name: null,
+          focusedPaneId: null,
+          cameraWidth: 1400,
+          columns: shares.map((share, index) => column(`c${index}`, share)),
+        },
+      ],
+    };
+    return resizeLayoutColumnEdge(
+      state,
+      `c${edge}`,
+      width,
+      "always-shrink",
+      1400,
+    ).workspaces[0]!.columns.map((entry) => entry.width);
+  };
+
+  it.each([
+    ["3 equal columns", [1 / 3, 1 / 3, 1 / 3]],
+    ["4 equal columns", [0.25, 0.25, 0.25, 0.25]],
+    ["6 equal columns", Array.from({ length: 6 }, () => 1 / 6)],
+    ["a 10% column", [0.1, 0.3, 0.3, 0.3]],
+  ])("keeps %s where they are when the edge is pressed", (_name, shares) => {
+    const widths = widthsAfter(shares, 0, shares[0]!);
+    shares.forEach((share, index) => expect(widths[index]).toBeCloseTo(share, 9));
+  });
+
+  it.each([
+    ["3 equal columns", [1 / 3, 1 / 3, 1 / 3]],
+    ["6 equal columns", Array.from({ length: 6 }, () => 1 / 6)],
+    ["a 10% column", [0.1, 0.3, 0.3, 0.3]],
+  ])("moves the edge of %s by what it is asked, both ways", (_name, shares) => {
+    for (const step of [0.01, -0.01]) {
+      const widths = widthsAfter(shares, 0, shares[0]! + step);
+      expect(widths[0]).toBeCloseTo(shares[0]! + step, 6);
+      expect(widths[1]).toBeCloseTo(shares[1]! - step, 6);
+    }
+  });
+
+  it("never narrows a column to nothing, however far the edge is taken", () => {
+    const shares = Array.from({ length: 6 }, () => 1 / 6);
+    // Half of what a column has, so repeated drags stop at the 8% floor instead of halving again.
+    expect(widthsAfter(shares, 0, -1)[0]).toBeCloseTo(1 / 12, 6);
+    expect(widthsAfter(shares, 0, 5)[1]).toBeCloseTo(1 / 12, 6);
+    expect(widthsAfter([0.1, 0.3, 0.3, 0.3], 0, -1)[0]).toBeCloseTo(0.08, 6);
   });
 });
 

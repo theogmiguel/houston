@@ -62,7 +62,7 @@ function PopoverPopup({
   ...props
 }: PopoverPrimitive.Popup.Props & {
   padding?: keyof typeof popoverViewportPaddingClassName;
-  variant?: "default" | "panel" | "dialog";
+  variant?: "default" | "panel" | "dialog" | "picker";
   side?: PopoverPrimitive.Positioner.Props["side"];
   align?: PopoverPrimitive.Positioner.Props["align"];
   sideOffset?: PopoverPrimitive.Positioner.Props["sideOffset"];
@@ -114,8 +114,11 @@ function PopoverPopup({
             "relative flex h-(--popup-height,auto) w-(--popup-width,auto) rounded-[var(--r-group)] text-popover-foreground outline-none has-data-[slot=calendar]:rounded-[var(--r-dialog)]",
             variant === "default" && "dropdown-glass",
             variant === "dialog" && "dialog-glass",
+            variant === "picker" && "rounded-xl border border-border bg-(--surface-raised)",
             tooltipStyle && "w-fit text-balance rounded-[var(--r-selection)] text-xs",
-            !tooltipStyle && variant === "default" && "shadow-[var(--shadow-1)]",
+            !tooltipStyle &&
+              (variant === "default" || variant === "picker") &&
+              "shadow-[var(--shadow-1)]",
             width !== "auto" && ["max-w-[calc(100vw-2rem)]", popoverPopupWidthClassName[width]],
             variant === "panel" &&
               "w-full overflow-visible rounded-none border-0 bg-transparent shadow-none before:hidden [backdrop-filter:none] [-webkit-backdrop-filter:none]",

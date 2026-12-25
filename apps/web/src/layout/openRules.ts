@@ -1,20 +1,17 @@
 /** Surface toggles reuse saved placement and hide tabs without ending resources; ordinary opens
  * create tabs. */
-import { scopeThreadRef, scopedThreadKey } from "@houston-app/client-runtime/environment";
 import type { ScopedThreadRef } from "@houston-app/contracts";
 
 import { useComposerDraftStore } from "../composerDraftStore";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { readThreadShell } from "../state/entities";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
+import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import {
   createLayoutLauncherContent,
   findLayoutLauncherFor,
   findLayoutPane,
   findLayoutSurfaceTabs,
-  layoutChatSwaps,
-  selectFocusedTab,
   selectFocusedWorkspace,
   THREAD_TERMINAL_SURFACE_ID,
   type LayoutState,
@@ -23,41 +20,19 @@ import {
 } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
 import {
+  atDestination,
   findThreadChat,
   hideThreadTerminalPane,
   layoutSurfaceDestination,
   layoutSurfacePlacement,
+  openLayoutSurfaceAt,
   placeMissingSurfaceTabs,
-  requestLayoutSurfacePlacement,
   shareWithChat,
 } from "./surfaceSync";
 
 /** Hides a thread's side panes; their surfaces and resources stay, and show again when asked. */
 function hideThreadSurfaces(threadRef: ScopedThreadRef): void {
   useRightPanelStore.getState().syncFromLayout(threadRef, { open: false });
-}
-
-/** Hides a thread's side panes and terminal pane without ending shells or browsers. */
-function hideThreadSurfaceTabs(threadRef: ScopedThreadRef): void {
-  hideThreadSurfaces(threadRef);
-  useTerminalUiStateStore.getState().setTerminalOpen(threadRef, false);
-}
-
-function atDestination(tab: LayoutTabLocation, chat: LayoutTabLocation, terminal: boolean) {
-  const destination = layoutSurfaceDestination(chat, terminal);
-  if (destination.kind === "pane") return tab.pane.id === chat.pane.id;
-  if (tab.workspace.id !== chat.workspace.id) return false;
-  if (destination.kind === "column") {
-    return (
-      tab.column.id !== chat.column.id &&
-      chat.workspace.columns[terminal ? destination.index : destination.index - 1]?.id ===
-        tab.column.id
-    );
-  }
-  return terminal
-    ? tab.column.id === chat.column.id &&
-        chat.column.panes[chat.column.panes.indexOf(chat.pane) + 1]?.id === tab.pane.id
-    : chat.workspace.columns[chat.workspace.columns.indexOf(chat.column) + 1]?.id === tab.column.id;
 }
 
 function onScreen(layout: LayoutState, location: LayoutTabLocation): boolean {
@@ -135,14 +110,16 @@ export function toggleThreadSidePane(threadRef: ScopedThreadRef, openDefault: ()
     return;
   }
   const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, threadRef);
-  if (chat) requestLayoutSurfacePlacement(threadRef, layoutSurfacePlacement(chat, false));
-  if (state.surfaces.length > 0) {
+  const open = (): boolean => {
+    if (state.surfaces.length === 0) return openDefault();
     // Open in the store with no tab shown: showing again would change nothing.
     if (state.isOpen) placeMissingSurfaceTabs(threadRef, true);
     else useRightPanelStore.getState().show(threadRef);
+    return true;
+  };
+  if (chat ? openLayoutSurfaceAt(threadRef, layoutSurfacePlacement(chat, false), open) : open()) {
     return;
   }
-  if (openDefault()) return;
   if (!chat || chat.tab.content.kind !== "chat") return;
   store.placeContent(
     createLayoutLauncherContent(chat.tab.content.target),
@@ -181,8 +158,8 @@ export function toggleThreadTerminalPane(threadRef: ScopedThreadRef, open: () =>
       location.tab.content.surfaceId === THREAD_TERMINAL_SURFACE_ID,
   );
   if (!tab) {
-    if (chat) requestLayoutSurfacePlacement(threadRef, layoutSurfacePlacement(chat, true));
-    open();
+    if (chat) openLayoutSurfaceAt(threadRef, layoutSurfacePlacement(chat, true), open);
+    else open();
     return;
   }
   const placed = chat !== null && atDestination(tab, chat, true);
@@ -235,6 +212,7 @@ export function openPullRequestWorkspace(threadRef: ScopedThreadRef, number: num
   store.showChatInNewWorkspace({ kind: "server", threadRef }, `PR #${number}`);
   const layout = useLayoutStore.getState().layout;
   const chat = findThreadChat(layout, threadRef);
+  let terminalBelow = false;
   if (chat) {
     const tabs = findLayoutSurfaceTabs(layout, threadRef);
     const isTerminal = (location: LayoutTabLocation) =>
@@ -248,66 +226,10 @@ export function openPullRequestWorkspace(threadRef: ScopedThreadRef, number: num
     // An open terminal comes along below; opening it again would not move it.
     const terminal = tabs.find(isTerminal);
     if (terminal) gatherBeside([terminal], chat, "down");
-    else requestLayoutSurfacePlacement(threadRef, { kind: "below" });
+    else terminalBelow = true;
     store.focusTab(chat.tab.id);
   }
-  useTerminalUiStateStore.getState().setTerminalOpen(threadRef, true);
-}
-
-/** Threads whose surfaces an open hid, by thread key: they show again when an open brings it back. */
-const companionsHiddenByOpen = new Map<string, { panel: boolean; terminal: boolean }>();
-
-function chatThreadRef(target: ThreadRouteTarget): ScopedThreadRef | null {
-  if (target.kind === "server") return target.threadRef;
-  const draft = useComposerDraftStore.getState().getDraftSession(target.draftId);
-  return draft ? scopeThreadRef(draft.environmentId, draft.threadId) : null;
-}
-
-/**
- * Run an open (a sidebar click, a route) so a thread's terminal and side panes follow its chat:
- * a chat it swaps off a pane hides them, shells and browsers still running, and a chat it brings
- * back shows the ones an earlier open hid.
- */
-export function followLayoutCompanions(open: () => void): void {
-  const before = useLayoutStore.getState().layout;
-  open();
-  const after = useLayoutStore.getState().layout;
-  for (const swap of layoutChatSwaps(before, after)) {
-    const from = chatThreadRef(swap.from);
-    const to = chatThreadRef(swap.to);
-    if (from && to && scopedThreadKey(from) === scopedThreadKey(to)) continue;
-    if (from) hideCompanionsOf(from);
-    if (to) showCompanionsOf(to);
-  }
-}
-
-function hideCompanionsOf(threadRef: ScopedThreadRef) {
-  const panel = selectThreadRightPanelState(
-    useRightPanelStore.getState().byThreadKey,
-    threadRef,
-  ).isOpen;
-  const terminal = selectThreadTerminalUiState(
-    useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
-    threadRef,
-  ).terminalOpen;
-  if (!panel && !terminal) return;
-  companionsHiddenByOpen.set(scopedThreadKey(threadRef), { panel, terminal });
-  hideThreadSurfaceTabs(threadRef);
-}
-
-function showCompanionsOf(threadRef: ScopedThreadRef) {
-  const key = scopedThreadKey(threadRef);
-  const hidden = companionsHiddenByOpen.get(key);
-  if (!hidden) return;
-  companionsHiddenByOpen.delete(key);
-  const store = useLayoutStore.getState();
-  const chat = findThreadChat(store.layout, threadRef);
-  const focused = selectFocusedTab(store.layout);
-  if (!chat) return;
-  if (hidden.panel) useRightPanelStore.getState().syncFromLayout(threadRef, { open: true });
-  if (hidden.terminal) {
-    requestLayoutSurfacePlacement(threadRef, layoutSurfacePlacement(chat, true));
-    useTerminalUiStateStore.getState().setTerminalOpen(threadRef, true);
-  }
-  if (focused) useLayoutStore.getState().focusTab(focused.id);
+  const openTerminal = () => useTerminalUiStateStore.getState().setTerminalOpen(threadRef, true);
+  if (terminalBelow) openLayoutSurfaceAt(threadRef, { kind: "below" }, openTerminal);
+  else openTerminal();
 }

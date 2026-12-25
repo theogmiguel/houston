@@ -14,12 +14,12 @@ export function terminalTabTitle(terminalId: string, label: string | undefined):
 /** Active headers and parked tabs name the same resource, without its linked thread. */
 export function surfaceTabTitle(
   surface: RightPanelSurface,
-  snapshot: PreviewSessionSnapshot | null | undefined,
+  snapshot: Pick<PreviewSessionSnapshot, "navStatus"> | null | undefined,
   terminalLabel?: string,
 ): string {
   switch (surface.kind) {
     case "diff":
-      return "Diff";
+      return "Changes";
     case "files":
       return "Files";
     case "file":

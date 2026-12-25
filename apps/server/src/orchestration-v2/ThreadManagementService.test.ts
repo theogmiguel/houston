@@ -37,6 +37,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { RUN_OUTPUT_MAX_REJECTIONS } from "../houston/runOutput.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -1012,6 +1013,575 @@ it.effect("a send that cannot steer names the modes that deliver it in each thre
           [first.run.id, "starting"],
           [after.run.id, "queued"],
         ]);
+      }).pipe(Effect.provide(layerTest));
+    }),
+  ),
+);
+
+// A thread with one running run and its provider's declared steering support, answered by a
+// mock orchestrator that records the dispatch mode the send chose.
+const steerOrQueueLayer = (
+  scenario: { readonly running: boolean; readonly supportsActiveSteering: boolean },
+  dispatched: Array<Record<string, unknown>>,
+) => {
+  const projectId = ProjectId.make("project:thread-management:steer-or-queue");
+  const threadId = ThreadId.make("thread:thread-management:steer-or-queue");
+  const runId = RunId.make("run:thread-management:steer-or-queue");
+  const attemptId = "attempt:thread-management:steer-or-queue";
+  const messageId = MessageId.make("message:thread-management:steer-or-queue");
+  const providerThreadId = ProviderThreadId.make("provider-thread:steer-or-queue");
+  const providerSessionId = ProviderSessionId.make("session:steer-or-queue");
+  const projection = {
+    thread: {
+      id: threadId,
+      projectId,
+      deletedAt: null,
+      archivedAt: null,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex_work"), model: "test" },
+    },
+    runs: [
+      {
+        id: runId,
+        ordinal: 1,
+        // An idle thread has no run to join; the send's own run is the only one.
+        status: scenario.running ? "running" : "queued",
+        activeAttemptId: scenario.running ? attemptId : null,
+        providerInstanceId: ProviderInstanceId.make("codex_work"),
+        providerThreadId,
+      },
+    ],
+    providerTurns: scenario.running ? [{ runAttemptId: attemptId, status: "running" }] : [],
+    providerThreads: [{ id: providerThreadId, providerSessionId }],
+    providerSessions: [
+      {
+        id: providerSessionId,
+        capabilities: {
+          turns: {
+            supportsActiveSteering: scenario.supportsActiveSteering,
+            supportsInterrupt: true,
+            supportsSteeringByInterruptRestart: true,
+            supportsQueuedMessages: true,
+          },
+        },
+      },
+    ],
+    messages: [{ id: messageId, runId }],
+    turnItems: [
+      {
+        type: "user_message",
+        messageId,
+        inputIntent: scenario.running ? "steer" : "queued_turn",
+      },
+    ],
+  } as unknown as OrchestrationV2ThreadProjection;
+  return {
+    projectId,
+    threadId,
+    messageId,
+    runId,
+    layer: ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadRecords: () => Effect.succeed(projection),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command as unknown as Record<string, unknown>);
+              return { sequence: 1, storedEvents: [] } as never;
+            }),
+        }),
+      ),
+      Layer.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [ProviderInstanceId.make("codex_work")]: { driver: "codex", enabled: true },
+          },
+        }),
+      ),
+      Layer.provideMerge(layerReceiptsTest),
+    ),
+  };
+};
+
+it.effect.each([
+  {
+    name: "steers a running turn whose provider can steer",
+    scenario: { running: true, supportsActiveSteering: true },
+    dispatchMode: (runId: RunId) => ({ type: "steer_active", targetRunId: runId }),
+    steerUnsupported: undefined,
+  },
+  {
+    name: "queues behind a running turn whose provider cannot steer, naming the provider",
+    scenario: { running: true, supportsActiveSteering: false },
+    dispatchMode: () => ({ type: "queue_after_active" }),
+    steerUnsupported: { providerInstanceId: "codex_work" },
+  },
+  {
+    name: "queues, as a plain queue send does, on an idle thread",
+    scenario: { running: false, supportsActiveSteering: true },
+    dispatchMode: () => ({ type: "queue_after_active" }),
+    steerUnsupported: undefined,
+  },
+])("a steer_or_queue send $name", ({ scenario, dispatchMode, steerUnsupported }) => {
+  const dispatched: Array<Record<string, unknown>> = [];
+  const fixture = steerOrQueueLayer(scenario, dispatched);
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sent = yield* threads.sendToThread({
+      projectId: fixture.projectId,
+      threadId: fixture.threadId,
+      commandId: CommandId.make("command:thread-management:steer-or-queue"),
+      messageId: fixture.messageId,
+      text: "Scheduled prompt",
+      attachments: [],
+      mode: "steer_or_queue",
+      createdBy: "user",
+      creationSource: "server",
+    });
+    expect(dispatched.map((command) => command.dispatchMode)).toEqual([
+      dispatchMode(fixture.runId),
+    ]);
+    expect(sent.steerUnsupported).toEqual(steerUnsupported);
+  }).pipe(Effect.provide(fixture.layer));
+});
+
+it.effect("a steer_or_queue send that starts a fresh context queues without steering", () => {
+  const dispatched: Array<Record<string, unknown>> = [];
+  const fixture = steerOrQueueLayer({ running: true, supportsActiveSteering: true }, dispatched);
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* threads.sendToThread({
+      projectId: fixture.projectId,
+      threadId: fixture.threadId,
+      commandId: CommandId.make("command:thread-management:steer-or-queue-fresh"),
+      messageId: fixture.messageId,
+      text: "Scheduled prompt",
+      attachments: [],
+      mode: "steer_or_queue",
+      freshContext: true,
+      createdBy: "user",
+      creationSource: "server",
+    });
+    expect(dispatched.map((command) => command.dispatchMode)).toEqual([
+      { type: "queue_after_active" },
+    ]);
+  }).pipe(Effect.provide(fixture.layer));
+});
+
+const outputSchema = {
+  type: "object",
+  properties: { verdict: { type: "string" } },
+  required: ["verdict"],
+  additionalProperties: false,
+} as const;
+
+it.effect(
+  "a run asked for a result takes submissions that fit, counts the ones that do not, and gives up at the limit",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const name = "thread-management-run-output";
+        const cwd = yield* checkpointWorkspace(name);
+        const projectId = ProjectId.make(`project:${name}`);
+        const threadId = ThreadId.make(`thread:${name}`);
+        const instanceId = ProviderInstanceId.make("codex");
+        const modelSelection = { instanceId, model: "test-model" };
+        // The effect worker never runs, so the run stays active without a provider turn.
+        const adapter = {
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+          openSession: () => Effect.die("unused"),
+        } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+        const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+          { name },
+          ProviderAdapterRegistry.layerSingle(adapter),
+          { runEffectWorker: false },
+        );
+        const layerTest = Layer.merge(
+          layerOrchestrator,
+          ThreadManagementService.layer.pipe(
+            Layer.provide(layerOrchestrator),
+            Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(layerReceiptsTest),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`command:${name}:create`),
+            threadId,
+            projectId,
+            title: "Run output",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          const asked = yield* threads.sendToThread({
+            projectId,
+            threadId,
+            commandId: CommandId.make(`command:${name}:send`),
+            messageId: MessageId.make(`message:${name}:send`),
+            text: "Review the change",
+            attachments: [],
+            mode: "auto",
+            outputSchema,
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          expect(asked.run.outputSchema).toEqual(outputSchema);
+
+          let counter = 0;
+          const submit = (json: string) =>
+            threads.submitRunOutput({
+              threadId,
+              commandId: CommandId.make(`command:${name}:submit:${counter++}`),
+              json,
+            });
+          const runOf = () =>
+            orchestrator
+              .getThreadProjection(threadId)
+              .pipe(Effect.map((current) => current.runs[0]!));
+          const limit = RUN_OUTPUT_MAX_REJECTIONS;
+
+          // A value that does not fit is refused with what did not fit, and counted.
+          const first = yield* Effect.flip(submit('{"verdict":7}'));
+          expect(first).toBeInstanceOf(
+            ThreadManagementService.ThreadManagementRunOutputRejectedError,
+          );
+          expect(first.message).toContain(`rejection 1 of ${limit}`);
+          expect((yield* runOf()).outputRejections).toBe(1);
+
+          // Text that is not JSON is refused too, quoting what it got.
+          const notJson = yield* Effect.flip(submit("verdict: merge"));
+          expect(notJson.message).toContain("verdict: merge");
+
+          for (let rejected = 3; rejected < limit; rejected += 1) {
+            yield* Effect.flip(submit("{}"));
+          }
+          const counted = yield* runOf();
+          expect(counted.outputRejections).toBe(limit - 1);
+          expect(counted.outputError).toBeUndefined();
+
+          // The last attempt is refused, and the run records why it takes no more.
+          const last = yield* Effect.flip(submit("{}"));
+          expect(last.message).toContain(`rejection ${limit} of ${limit}`);
+          const exhausted = yield* runOf();
+          expect(exhausted.outputError).toMatchObject({ limit, rejections: limit });
+          expect(exhausted.outputError?.message).toContain(`limit of ${limit}`);
+
+          // A value that fits is no longer taken.
+          const late = yield* Effect.flip(submit('{"verdict":"merge"}'));
+          expect(late.message).toContain("takes no more submissions");
+          expect((yield* runOf()).output).toBeUndefined();
+        }).pipe(Effect.provide(layerTest));
+      }),
+    ),
+);
+
+it.effect(
+  "a thread takes a submission only for a run asked for one, and a send asking for a result queues",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const name = "thread-management-run-output-accepted";
+        const cwd = yield* checkpointWorkspace(name);
+        const projectId = ProjectId.make(`project:${name}`);
+        const threadId = ThreadId.make(`thread:${name}`);
+        const instanceId = ProviderInstanceId.make("codex");
+        const adapter = {
+          instanceId,
+          driver: ProviderDriverKind.make("codex"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+          openSession: () => Effect.die("unused"),
+        } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+        const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+          { name },
+          ProviderAdapterRegistry.layerSingle(adapter),
+          { runEffectWorker: false },
+        );
+        const layerTest = Layer.merge(
+          layerOrchestrator,
+          ThreadManagementService.layer.pipe(
+            Layer.provide(layerOrchestrator),
+            Layer.provide(ServerSettings.layerTest()),
+            Layer.provide(layerReceiptsTest),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`command:${name}:create`),
+            threadId,
+            projectId,
+            title: "Run output",
+            modelSelection: { instanceId, model: "test-model" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: cwd,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          // Without a schema a thread takes no submission.
+          yield* threads.sendToThread({
+            projectId,
+            threadId,
+            commandId: CommandId.make(`command:${name}:plain`),
+            messageId: MessageId.make(`message:${name}:plain`),
+            text: "Plain",
+            attachments: [],
+            mode: "auto",
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          const unasked = yield* Effect.flip(
+            threads.submitRunOutput({
+              threadId,
+              commandId: CommandId.make(`command:${name}:unasked`),
+              json: '{"verdict":"merge"}',
+            }),
+          );
+          expect(unasked.message).toBe(
+            "This turn was not asked for a result. Reply in your message instead.",
+          );
+
+          // A command cannot be asked for a result, and nothing is queued for it.
+          const refused = yield* Effect.flip(
+            threads.sendToThread({
+              projectId,
+              threadId,
+              commandId: CommandId.make(`command:${name}:compact`),
+              messageId: MessageId.make(`message:${name}:compact`),
+              text: "/compact",
+              attachments: [],
+              mode: "queue",
+              outputSchema,
+              createdBy: "agent",
+              creationSource: "mcp",
+            }),
+          );
+          expect(refused).toBeInstanceOf(
+            ThreadManagementService.ThreadManagementRunOutputRejectedError,
+          );
+          expect(refused.message).toContain("/compact");
+
+          // Asking for a result never steers a turn: it queues, whichever mode the send asked for.
+          const queued = yield* threads.sendToThread({
+            projectId,
+            threadId,
+            commandId: CommandId.make(`command:${name}:asked`),
+            messageId: MessageId.make(`message:${name}:asked`),
+            text: "Review the change",
+            attachments: [],
+            mode: "steer",
+            outputSchema,
+            createdBy: "agent",
+            creationSource: "mcp",
+          });
+          expect(queued).toMatchObject({ delivery: "queued", run: { status: "queued" } });
+          expect(queued.run.outputSchema).toEqual(outputSchema);
+        }).pipe(Effect.provide(layerTest));
+      }),
+    ),
+);
+
+const completedRun = (extra: Partial<OrchestrationV2Run> = {}) =>
+  ({
+    id: RunId.make("run:thread-management:wait-output"),
+    ordinal: 1,
+    status: "completed",
+    outputSchema,
+    ...extra,
+  }) as unknown as OrchestrationV2Run;
+
+it.effect.each([
+  ["no result yet", {}, true],
+  [
+    "a result",
+    { output: { value: { verdict: "merge" }, submittedAt: "2026-12-13T00:00:00.000Z" } },
+    false,
+  ],
+  [
+    "a run that used up its rejected submissions",
+    {
+      outputError: {
+        message: "The result was rejected 5 times",
+        rejections: 5,
+        limit: 5,
+        failedAt: "2026-12-13T00:00:00.000Z",
+      },
+    },
+    false,
+  ],
+] as const)("waitForThread untilOutput on a completed run with %s", ([, extra, timesOut]) =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:wait-output");
+    const threadId = ThreadId.make("thread:thread-management:wait-output");
+    const run = completedRun(extra as Partial<OrchestrationV2Run>);
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadEventSequence: () => Effect.succeed(0),
+          restartContinuationPending: () => Effect.succeed(false),
+          awaitRestartContinuation: () => Effect.never,
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: { id: threadId, projectId, deletedAt: null },
+              runs: [run],
+            } as unknown as OrchestrationV2ThreadProjection),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(layerTest),
+    );
+    // Without untilOutput the completed run settles at once, whatever it owes.
+    expect(yield* service.waitForThread({ projectId, threadId, timeoutMs: 1_000 })).toMatchObject({
+      timedOut: false,
+    });
+
+    const fiber = yield* service
+      .waitForThread({ projectId, threadId, timeoutMs: 1_000, untilOutput: true })
+      .pipe(Effect.forkChild);
+    yield* TestClock.adjust("2 seconds");
+    const waited = yield* Fiber.join(fiber);
+    expect(waited.timedOut).toBe(timesOut);
+    expect(waited.run?.output).toEqual((run as { output?: unknown }).output);
+  }),
+);
+
+it.effect("waitForThread untilOutput reports the result held by the run a restart cut short", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:thread-management:wait-output-restart");
+    const threadId = ThreadId.make("thread:thread-management:wait-output-restart");
+    const output = { value: { verdict: "merge" }, submittedAt: "2026-12-13T00:00:00.000Z" };
+    const cut = completedRun({
+      id: RunId.make("run:thread-management:wait-output-restart"),
+      status: "cancelled",
+      output,
+    });
+    const continuation = completedRun({
+      id: RunId.make("run:thread-management:wait-output-restart:2"),
+      ordinal: 2,
+      restartContinuationOfRunId: cut.id,
+      outputSchema: undefined,
+    });
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadEventSequence: () => Effect.succeed(0),
+          restartContinuationPending: () => Effect.succeed(false),
+          awaitRestartContinuation: () => Effect.never,
+          streamStoredEventsFrom: () => Stream.never,
+          getThreadRecords: () =>
+            Effect.succeed({
+              thread: { id: threadId, projectId, deletedAt: null },
+              runs: [cut, continuation],
+            } as unknown as OrchestrationV2ThreadProjection),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(layerTest),
+    );
+    const waited = yield* service.waitForThread({
+      projectId,
+      threadId,
+      runId: cut.id,
+      timeoutMs: 1_000,
+      untilOutput: true,
+    });
+    expect(waited.timedOut).toBe(false);
+    expect(waited.run?.id).toBe(continuation.id);
+    expect(waited.outputRun?.id).toBe(cut.id);
+    expect(waited.outputRun?.output).toEqual(output);
+  }),
+);
+
+it.effect("a submission that fits is stored as submitted on the run that was asked for it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const name = "thread-management-run-output-fits";
+      const cwd = yield* checkpointWorkspace(name);
+      const projectId = ProjectId.make(`project:${name}`);
+      const threadId = ThreadId.make(`thread:${name}`);
+      const instanceId = ProviderInstanceId.make("codex");
+      const adapter = {
+        instanceId,
+        driver: ProviderDriverKind.make("codex"),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+        openSession: () => Effect.die("unused"),
+      } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+      const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
+        { name },
+        ProviderAdapterRegistry.layerSingle(adapter),
+        { runEffectWorker: false },
+      );
+      const layerTest = Layer.merge(
+        layerOrchestrator,
+        ThreadManagementService.layer.pipe(
+          Layer.provide(layerOrchestrator),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(layerReceiptsTest),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`command:${name}:create`),
+          threadId,
+          projectId,
+          title: "Run output",
+          modelSelection: { instanceId, model: "test-model" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const asked = yield* threads.sendToThread({
+          projectId,
+          threadId,
+          commandId: CommandId.make(`command:${name}:send`),
+          messageId: MessageId.make(`message:${name}:send`),
+          text: "Review the change",
+          attachments: [],
+          mode: "auto",
+          outputSchema,
+          createdBy: "agent",
+          creationSource: "mcp",
+        });
+        const accepted = yield* threads.submitRunOutput({
+          threadId,
+          commandId: CommandId.make(`command:${name}:submit`),
+          json: '{"verdict":"merge"}',
+        });
+        expect(accepted).toEqual({ runId: asked.run.id });
+        const stored = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+        expect(stored.output?.value).toEqual({ verdict: "merge" });
+        expect(stored.outputRejections).toBeUndefined();
       }).pipe(Effect.provide(layerTest));
     }),
   ),

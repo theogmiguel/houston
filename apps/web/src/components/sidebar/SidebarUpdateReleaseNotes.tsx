@@ -7,6 +7,7 @@ import {
 } from "../desktopUpdate.logic";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { openDesktopUpdateReleaseNotes } from "../desktopUpdate.toast";
+import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 
 type DesktopUpdateShell = Pick<HostBridge, "openExternal">;
@@ -102,6 +103,12 @@ export function SidebarUpdateReleaseNotes({
   const releasedAt = offeredRelease?.releasedAt;
   const overview = [`You have ${state.currentVersion}`];
   if (releasedAt) overview.push(formatReleaseDate(releasedAt));
+  const errorMessage =
+    state.errorContext !== null &&
+    typeof state.message === "string" &&
+    state.message.trim().length > 0
+      ? state.message.trim()
+      : null;
   const actionLabel =
     action === "none"
       ? null
@@ -120,6 +127,11 @@ export function SidebarUpdateReleaseNotes({
         <p className="mt-0.5 text-headline leading-4 text-muted-foreground">
           {overview.join(" · ")}
         </p>
+        {errorMessage ? (
+          <Alert className="mt-2" variant="error">
+            <AlertDescription>{errorMessage}</AlertDescription>
+          </Alert>
+        ) : null}
       </div>
       <div className="min-h-0 max-h-[min(28rem,calc(100vh-6rem))] overflow-y-auto pt-3.5">
         {state.releaseNotes.map((releaseNote, index) => {

@@ -32,8 +32,9 @@ export type ThreadActionMenuId =
   | "project-settings"
   | "archive"
   | "delete"
-  | "more"
-  | `section:${string}`;
+  | "hand-off"
+  | "fork-thread"
+  | "organise";
 
 export type DraftActionMenuId =
   | "copy"
@@ -87,6 +88,8 @@ export interface ThreadActionMenuState {
   readonly canFind?: boolean;
   /** The surface owns thread creation, so it can start one on the thread's branch. */
   readonly canStartBranchThread?: boolean;
+  /** The thread has a run to fork from and the surface can open the fork. */
+  readonly canFork?: boolean;
   /** False when no thread is behind the surface yet (a draft), so thread actions are left out. */
   readonly hasThread?: boolean;
   readonly branch: string | null;
@@ -129,8 +132,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     action === "mark-unread" ||
     action === "copy" ||
     action.startsWith("copy-") ||
-    action === "more" ||
-    action.startsWith("section:")
+    action === "hand-off" ||
+    action === "organise"
   ) {
     return false;
   }
@@ -139,216 +142,193 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
 
 type ThreadActionMenuItem = ContextMenuItem<ThreadActionMenuId>;
 
-/** A labelled group; an empty group emits nothing, so no header or separator is left dangling. */
-function menuSection(
-  id: string,
-  label: string | null,
-  entries: ReadonlyArray<ThreadActionMenuItem | null>,
+/** The groups are separated by one rule each; an empty group leaves no dangling rule. */
+function joinGroups(
+  groups: ReadonlyArray<ReadonlyArray<ThreadActionMenuItem | null>>,
 ): ReadonlyArray<ThreadActionMenuItem> {
-  const present = entries.filter((entry): entry is ThreadActionMenuItem => entry !== null);
-  if (present.length === 0) return [];
-  return [
-    ...(label === null
-      ? []
-      : [
-          {
-            id: `section:${id}` as const,
-            label,
-            header: true,
-            separatorBefore: true,
-          },
-        ]),
-    ...present,
-  ];
+  return groups
+    .map((group) => group.filter((entry): entry is ThreadActionMenuItem => entry !== null))
+    .filter((group) => group.length > 0)
+    .flatMap((group, index) =>
+      group.map((item, position) =>
+        index > 0 && position === 0 ? { ...item, separatorBefore: true } : item,
+      ),
+    );
 }
 
+/** A submenu is left out when none of its entries apply, so no empty parent is offered. */
+function submenu(
+  item: Omit<ThreadActionMenuItem, "children">,
+  children: ReadonlyArray<ThreadActionMenuItem | null>,
+): ThreadActionMenuItem | null {
+  const present = children.filter((entry): entry is ThreadActionMenuItem => entry !== null);
+  return present.length === 0 ? null : { ...item, children: present };
+}
+
+/**
+ * Frequent actions first (hold, close, unread), then editing, then the related groups behind
+ * Hand off, Organise and Copy, and the removing actions last.
+ */
 export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   const t = state.translate ?? ((source: string) => source);
-  const hasThread = state.hasThread !== false;
-  const thread = hasThread
-    ? menuSection("thread", t("Thread"), [
-        { id: "rename", label: t("Rename thread"), icon: "pencil" },
-        { id: "mark-unread", label: t("Mark unread"), icon: "mail-open" },
-        state.canFind ? { id: "find", label: t("Find in thread"), icon: "text-search" } : null,
-        {
-          id: "copy",
-          label: t("Copy"),
-          icon: "copy",
+  if (state.hasThread === false) return [];
+  const status: ReadonlyArray<ThreadActionMenuItem | null> = [
+    state.supports.snooze
+      ? state.isSnoozed
+        ? { id: "unsnooze", label: t("Bring thread back"), icon: "clock" }
+        : {
+            id: "snooze",
+            label: t("Hold"),
+            icon: "clock",
+            disabled: !state.canSnoozeNow,
+            children: [
+              ...state.snoozePresets.map((preset) => ({
+                id: `snooze:${preset.id}` as const,
+                label: t("{label} ({when})", {
+                  label: preset.label,
+                  when: preset.whenLabel,
+                }),
+              })),
+              {
+                id: "snooze:custom" as const,
+                label: t("Custom…"),
+                separatorBefore: state.snoozePresets.length > 0,
+              },
+            ],
+          }
+      : null,
+    state.supports.settlement
+      ? state.isSettled
+        ? { id: "unsettle", label: t("Reopen thread"), icon: "circle-check" }
+        : { id: "settle", label: t("Close thread"), icon: "circle-check" }
+      : null,
+    { id: "mark-unread", label: t("Mark unread"), icon: "mail-open" },
+  ];
+  const edit: ReadonlyArray<ThreadActionMenuItem | null> = [
+    { id: "rename", label: t("Rename thread"), icon: "pencil" },
+    state.supports.titleRegeneration
+      ? {
+          id: "regenerate-title",
+          label: state.isRegeneratingTitle ? t("Regenerating…") : t("Regenerate title"),
+          icon: "refresh-cw",
+          disabled: state.isRegeneratingTitle,
+        }
+      : null,
+    state.supports.autoSettleOptOut
+      ? {
+          id: "auto-settle",
+          label: t("Auto-close behavior"),
+          icon: "timer",
           children: [
-            { id: "copy-path", label: t("Path"), icon: "folder" },
-            ...(state.branch
-              ? [{ id: "copy-branch" as const, label: t("Branch"), icon: "git-branch" }]
-              : []),
-            { id: "copy-thread", label: t("Thread"), icon: "message-square" },
-            { id: "copy-thread-id", label: t("Thread ID"), icon: "hash" },
-          ],
-        },
-      ])
-    : [];
-  const status = hasThread
-    ? menuSection("status", t("Status"), [
-        state.supports.settlement
-          ? state.isSettled
-            ? { id: "unsettle", label: t("Reopen thread"), icon: "circle-check" }
-            : { id: "settle", label: t("Close thread"), icon: "circle-check" }
-          : null,
-        state.supports.snooze
-          ? state.isSnoozed
-            ? { id: "unsnooze", label: t("Bring thread back"), icon: "clock" }
-            : {
-                id: "snooze",
-                label: t("Hold"),
-                icon: "clock",
-                disabled: !state.canSnoozeNow,
-                children: [
-                  ...state.snoozePresets.map((preset) => ({
-                    id: `snooze:${preset.id}` as const,
-                    label: t("{label} ({when})", {
-                      label: preset.label,
-                      when: preset.whenLabel,
-                    }),
-                  })),
-                  {
-                    id: "snooze:custom" as const,
-                    label: t("Custom…"),
-                    separatorBefore: state.snoozePresets.length > 0,
-                  },
-                ],
-              }
-          : null,
-      ])
-    : [];
-  const organise = hasThread
-    ? menuSection("organise", t("Organise"), [
-        state.workspace !== undefined
-          ? {
-              id: "move-to-workspace",
-              label: t("Move to workspace"),
-              icon: "layout-grid",
-              children: [
-                ...state.workspace.targets.map((target) => ({
-                  id: `move-to-workspace:${target.workspaceId}` as const,
-                  label: target.name,
-                })),
-                {
-                  id: "move-to-new-workspace" as const,
-                  label: t("New workspace"),
-                  separatorBefore: state.workspace.targets.length > 0,
-                },
-              ],
-            }
-          : null,
-        {
-          id: "tags",
-          label: t("Tags"),
-          icon: "tag",
-          children: [
-            ...state.tagSuggestions.map((tag) => ({
-              id: `tag-toggle:${tag}` as const,
-              label: tag,
-              checked: state.tags.includes(tag),
-            })),
             {
-              id: "tag-edit" as const,
-              label: t("Edit tags…"),
-              separatorBefore: state.tagSuggestions.length > 0,
+              id: "auto-settle:enabled" as const,
+              label: t("Enabled"),
+              checked: state.autoSettleEnabled,
+            },
+            {
+              id: "auto-settle:disabled" as const,
+              label: t("Disabled"),
+              checked: !state.autoSettleEnabled,
             },
           ],
-        },
-        state.projectFilter
-          ? {
-              id: "filter-by-project",
-              label: state.projectFilter.isActive
-                ? t("Show all projects")
-                : t("Filter by {project}", { project: state.projectFilter.label }),
-              icon: "folder-tree",
-            }
-          : null,
-        state.branch && state.canStartBranchThread === true
-          ? {
-              id: "new-thread-on-branch",
-              label: t("New thread on {branch}", { branch: state.branch }),
-              icon: "message-square-plus",
-            }
-          : null,
-        { id: "project-settings", label: t("Project settings"), icon: "settings" },
-        state.canTurnIntoProject
-          ? {
-              id: "turn-into-project",
-              label: t("Turn into project"),
-              icon: "folder-plus",
-              disabled: state.isRunning,
-            }
-          : null,
-      ])
-    : [];
-  const more = hasThread
-    ? menuSection("more", null, [
-        state.supports.titleRegeneration || state.supports.autoSettleOptOut
-          ? {
-              id: "more",
-              label: t("More"),
-              separatorBefore: true,
-              children: [
-                ...(state.supports.titleRegeneration
-                  ? [
-                      {
-                        id: "regenerate-title" as const,
-                        label: state.isRegeneratingTitle
-                          ? t("Regenerating…")
-                          : t("Regenerate title"),
-                        icon: "refresh-cw",
-                        disabled: state.isRegeneratingTitle,
-                      },
-                    ]
-                  : []),
-                ...(state.supports.autoSettleOptOut
-                  ? [
-                      {
-                        id: "auto-settle" as const,
-                        label: t("Auto-close behavior"),
-                        icon: "timer",
-                        children: [
-                          {
-                            id: "auto-settle:enabled" as const,
-                            label: t("Enabled"),
-                            checked: state.autoSettleEnabled,
-                          },
-                          {
-                            id: "auto-settle:disabled" as const,
-                            label: t("Disabled"),
-                            checked: !state.autoSettleEnabled,
-                          },
-                        ],
-                      },
-                    ]
-                  : []),
-              ],
-            }
-          : null,
-      ])
-    : [];
-  const danger = hasThread
-    ? [
-        {
-          id: "archive" as const,
-          label: t("Archive thread"),
-          icon: "archive",
-          disabled: state.isRunning,
-          separatorBefore: true,
-        },
-        { id: "delete" as const, label: t("Delete"), destructive: true, icon: "trash" },
-      ]
-    : [];
-  const items: ReadonlyArray<ThreadActionMenuItem> = [
-    ...thread,
-    ...status,
-    ...organise,
-    ...more,
-    ...danger,
-  ].map((item, index) => (index === 0 ? { ...item, separatorBefore: false } : item));
+        }
+      : null,
+    state.canFind ? { id: "find", label: t("Find in thread"), icon: "text-search" } : null,
+  ];
+  const related: ReadonlyArray<ThreadActionMenuItem | null> = [
+    submenu({ id: "hand-off", label: t("Hand off"), icon: "arrow-up-right" }, [
+      state.branch && state.canStartBranchThread === true
+        ? {
+            id: "new-thread-on-branch",
+            label: t("New thread on {branch}", { branch: state.branch }),
+            icon: "message-square-plus",
+          }
+        : null,
+      state.canFork === true
+        ? {
+            id: "fork-thread",
+            label: t("Fork thread"),
+            icon: "git-fork",
+            disabled: state.isRunning,
+          }
+        : null,
+    ]),
+    submenu({ id: "organise", label: t("Organise"), icon: "folder-tree" }, [
+      state.workspace !== undefined
+        ? {
+            id: "move-to-workspace",
+            label: t("Move to workspace"),
+            icon: "layout-grid",
+            children: [
+              ...state.workspace.targets.map((target) => ({
+                id: `move-to-workspace:${target.workspaceId}` as const,
+                label: target.name,
+              })),
+              {
+                id: "move-to-new-workspace" as const,
+                label: t("New workspace"),
+                separatorBefore: state.workspace.targets.length > 0,
+              },
+            ],
+          }
+        : null,
+      {
+        id: "tags",
+        label: t("Tags"),
+        icon: "tag",
+        children: [
+          ...state.tagSuggestions.map((tag) => ({
+            id: `tag-toggle:${tag}` as const,
+            label: tag,
+            checked: state.tags.includes(tag),
+          })),
+          {
+            id: "tag-edit" as const,
+            label: t("Edit tags…"),
+            separatorBefore: state.tagSuggestions.length > 0,
+          },
+        ],
+      },
+      state.projectFilter
+        ? {
+            id: "filter-by-project",
+            label: state.projectFilter.isActive
+              ? t("Show all projects")
+              : t("Filter by {project}", { project: state.projectFilter.label }),
+            icon: "folder-tree",
+          }
+        : null,
+      { id: "project-settings", label: t("Project settings"), icon: "settings" },
+      state.canTurnIntoProject
+        ? {
+            id: "turn-into-project",
+            label: t("Turn into project"),
+            icon: "folder-plus",
+            disabled: state.isRunning,
+          }
+        : null,
+    ]),
+    {
+      id: "copy",
+      label: t("Copy"),
+      icon: "copy",
+      children: [
+        { id: "copy-path", label: t("Path"), icon: "folder" },
+        ...(state.branch
+          ? [{ id: "copy-branch" as const, label: t("Branch"), icon: "git-branch" }]
+          : []),
+        { id: "copy-thread", label: t("Thread"), icon: "message-square" },
+        { id: "copy-thread-id", label: t("Thread ID"), icon: "hash" },
+      ],
+    },
+  ];
+  const danger: ReadonlyArray<ThreadActionMenuItem | null> = [
+    { id: "archive", label: t("Archive thread"), icon: "archive", disabled: state.isRunning },
+    { id: "delete", label: t("Delete"), destructive: true, icon: "trash" },
+  ];
+  const items = joinGroups([status, edit, related, danger]);
   return state.canOperate ? items : items.map(disableOperateActions);
 }
 

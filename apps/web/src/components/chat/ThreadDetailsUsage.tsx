@@ -13,8 +13,9 @@ import {
   limitsNotice,
   paceOf,
   remainingPercent,
+  sortUsageWindows,
 } from "@houston-app/shared/usageLimits";
-import { CalendarIcon, GaugeIcon, MemoryStickIcon, TimerIcon } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { usePrimarySettings } from "../../hooks/useSettings";
@@ -22,8 +23,10 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { type ContextWindowSnapshot, formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
-import { usageRemainingTone } from "../usage/usageRemaining";
+import { providerClients } from "../settings/providerDriverMeta";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { UsageLimitValue } from "../ui/usage-limit-value";
+import { usageRemainingTone } from "../usage/usageRemaining";
 import { useThreadMemoryRow } from "./ThreadDetailsMemory";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { useT } from "~/i18n/useT";
@@ -33,17 +36,6 @@ const PACE_LABEL: Record<LimitPace, string> = {
   on: "On pace",
   under: "Under pace",
 };
-
-const LONG_SPAN = /week|month|day/i;
-const SHORT_SPAN = /session|hour|minute/i;
-
-/** A limit window's glyph, from the span its label names; other windows read as a gauge. */
-function UsageGlyph({ label }: { readonly label: string }) {
-  const className = "size-4 shrink-0";
-  if (LONG_SPAN.test(label)) return <CalendarIcon aria-hidden className={className} />;
-  if (SHORT_SPAN.test(label)) return <TimerIcon aria-hidden className={className} />;
-  return <GaugeIcon aria-hidden className={className} />;
-}
 
 export interface ThreadDetailsUsageInput {
   readonly providerInstanceId: ProviderInstanceId | null;
@@ -79,51 +71,68 @@ export function ThreadDetailsUsage({
       : null;
   // Only this instance's data: the report keeps one instance per login, and any other entry may be
   // a different login or workspace, so fall back to the instance's own snapshot.
+  const matchedProvider = providers.find((provider) => provider.instanceId === providerInstanceId);
+  const fallbackOwn = matchedProvider?.usageLimits;
+  const fallbackWindows =
+    fallbackOwn && matchedProvider
+      ? sortUsageWindows(matchedProvider.driver, fallbackOwn.windows)
+      : undefined;
   const limits = showLimits
     ? (report?.accounts.find((entry) => entry.instanceId === providerInstanceId)?.limits ??
-      providers.find((provider) => provider.instanceId === providerInstanceId)?.usageLimits)
+      (fallbackOwn && fallbackWindows !== fallbackOwn.windows
+        ? { ...fallbackOwn, windows: fallbackWindows! }
+        : fallbackOwn))
     : undefined;
   const contextWindow = showContext ? contextWindowSnapshot : null;
   const notice = limits ? limitsNotice(limits) : null;
+  const providerName =
+    matchedProvider?.displayName?.trim() ||
+    (matchedProvider
+      ? (providerClients.get(matchedProvider.driver)?.label ?? matchedProvider.driver)
+      : "");
   if (!limits && !contextWindow && !memory) return null;
+  const windows = limits && matchedProvider && !notice ? limits.windows : [];
+  const bars = windows.length + [contextWindow, notice, memory].filter(Boolean).length;
 
   return (
-    <ThreadDetailsSection
-      headingId="thread-details-usage-heading"
-      title={t("Usage")}
-      showHeading={false}
-    >
-      <div className="grid grid-cols-[minmax(0,auto)_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
+    <ThreadDetailsSection title={t("Usage")}>
+      <div
+        className={cn(
+          "gap-x-4 gap-y-2 px-2 py-1 empty:hidden max-phone:px-4",
+          // Three names and figures do not fit one line of the card, so they pair up instead, and
+          // one left over takes the whole line.
+          bars > 2 ? "grid grid-cols-2 *:last:odd:col-span-2" : "flex",
+        )}
+      >
+        {contextWindow ? <ContextBar usage={contextWindow} /> : null}
+        {windows.map((window) => (
+          <LimitBar key={window.id} window={window} now={now} providerName={providerName} />
+        ))}
         {notice ? (
-          <UsageRow
+          <UsageBar
             label={t("Limits")}
             left={null}
             value={t("Unavailable")}
             tooltip={<span className="text-foreground">{notice}</span>}
+            opensUsage
           />
         ) : null}
-        {limits && !notice
-          ? limits.windows.map((window) => <LimitRow key={window.id} window={window} now={now} />)
-          : null}
-        {contextWindow ? <ContextRow usage={contextWindow} spaced={limits !== undefined} /> : null}
         {memory ? (
-          <MemoryRow
-            environmentId={memory.environmentId}
-            threadId={memory.threadId}
-            spaced={limits !== undefined || contextWindow !== null || notice !== null}
-          />
+          <MemoryBar environmentId={memory.environmentId} threadId={memory.threadId} />
         ) : null}
       </div>
     </ThreadDetailsSection>
   );
 }
 
-function LimitRow({
+function LimitBar({
   window,
   now,
+  providerName,
 }: {
   readonly window: ServerProviderUsageWindow;
   readonly now: number;
+  readonly providerName: string;
 }) {
   const t = useT();
   const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
@@ -131,13 +140,14 @@ function LimitRow({
   const pace = paceOf(window, now);
   const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
   return (
-    <UsageRow
+    <UsageBar
       label={window.label}
       left={left}
+      opensUsage
       tooltip={
         <>
           <span className="text-foreground">
-            {t("{label}: {percent}% left", { label: window.label, percent: left })}
+            {providerName} · {t("{label}: {percent}% left", { label: window.label, percent: left })}
           </span>
           {window.resetsAt && resetsAt > now ? (
             <span className="text-muted-foreground">
@@ -148,41 +158,14 @@ function LimitRow({
             </span>
           ) : null}
           {pace ? <span className="text-muted-foreground">{t(PACE_LABEL[pace])}</span> : null}
+          <span className="text-muted-foreground">{t("Open usage")}</span>
         </>
       }
     />
   );
 }
 
-function MemoryRow({
-  environmentId,
-  threadId,
-  spaced,
-}: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-  readonly spaced: boolean;
-}) {
-  const row = useThreadMemoryRow(environmentId, threadId);
-  return (
-    <UsageRow
-      label={row.label}
-      left={row.left}
-      className={cn(spaced && "mt-1")}
-      icon={<MemoryStickIcon aria-hidden className="size-4 shrink-0" />}
-      value={row.value}
-      tooltip={row.tooltip}
-    />
-  );
-}
-
-function ContextRow({
-  usage,
-  spaced,
-}: {
-  readonly usage: ContextWindowSnapshot;
-  readonly spaced: boolean;
-}) {
+function ContextBar({ usage }: { readonly usage: ContextWindowSnapshot }) {
   const t = useT();
   const maxTokens = usage.maxTokens ?? null;
   const left =
@@ -191,10 +174,10 @@ function ContextRow({
       : null;
   const used = formatContextWindowTokens(usage.usedTokens);
   return (
-    <UsageRow
+    <UsageBar
       label={t("Context")}
       left={left}
-      className={cn(spaced && "mt-1")}
+      value={left === null ? used : undefined}
       tooltip={
         <>
           {left !== null ? (
@@ -212,85 +195,74 @@ function ContextRow({
           </span>
         </>
       }
-      value={left === null ? used : undefined}
     />
   );
 }
 
-/** One label, hairline, and value row; the whole row opens the details tooltip. */
-function UsageRow({
+/** A label and figure over a thin bar of the room left; the whole column opens the tooltip. */
+function UsageBar({
   label,
   left,
-  tooltip,
   value,
-  className,
-  icon,
+  tooltip,
+  opensUsage = false,
 }: {
   readonly label: string;
   readonly left: number | null;
-  readonly tooltip: ReactNode;
   /** Replaces the percentage when there is none. */
   readonly value?: string | undefined;
-  readonly className?: string | undefined;
-  /** Replaces the glyph chosen from the label. */
-  readonly icon?: ReactNode | undefined;
+  readonly tooltip: ReactNode;
+  /** Makes the column a link to the Usage page's Limits view. */
+  readonly opensUsage?: boolean;
 }) {
   const t = useT();
   const tone = left === null ? null : usageRemainingTone(left);
+  const props = {
+    "aria-label":
+      left !== null
+        ? t("{label}: {percent}% left", { label, percent: left })
+        : t("{label}: {value}", { label, value: value ?? "" }),
+    className: cn(
+      "flex min-w-0 flex-1 flex-col gap-1.5 rounded-sm py-0.5 text-2xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-phone:min-h-11 max-phone:justify-center",
+      opensUsage ? "cursor-pointer" : "cursor-default",
+    ),
+  };
   return (
     <Tooltip>
       <TooltipTrigger
-        render={
-          <div
-            tabIndex={0}
-            aria-label={
-              value !== undefined
-                ? t("{label}: {value}", { label, value })
-                : left !== null
-                  ? t("{label}: {percent}% left", { label, percent: left })
-                  : label
-            }
-            className={cn(
-              "col-span-3 grid min-h-7 max-phone:min-h-11 max-phone:px-4 cursor-default grid-cols-subgrid items-center rounded-md px-2 py-0.5 outline-none hover:bg-[var(--hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-[var(--hover)]",
-              className,
-            )}
-          />
-        }
+        render={opensUsage ? <Link to="/usage" {...props} /> : <div tabIndex={0} {...props} />}
       >
-        <span className="flex min-w-0 max-w-32 items-center gap-1.5 text-muted-foreground">
-          {icon ?? <UsageGlyph label={label} />}
-          <span className="truncate">{label}</span>
+        <span className="flex items-baseline justify-between gap-2">
+          <span className="min-w-0 truncate text-muted-foreground">{label}</span>
+          <UsageLimitValue emphasized={tone === "low" || tone === "empty"}>
+            {value ?? `${left}%`}
+          </UsageLimitValue>
         </span>
-        {left !== null ? (
-          <span className="relative h-1 rounded-full bg-muted-foreground/25">
-            {left > 0 ? (
-              <span
-                className={cn(
-                  "absolute inset-y-0 left-0 rounded-full",
-                  tone === "empty" ? "bg-error" : "bg-muted-foreground",
-                )}
-                style={{ width: `max(${left}%, 6px)` }}
-              />
-            ) : null}
-          </span>
-        ) : null}
-        <span
-          className={cn(
-            // Text-only rows span the bar column so they never widen the shared value column.
-            "text-end tabular-nums",
-            left === null && "col-span-2",
-            tone === "low" || tone === "empty"
-              ? "font-emphasis text-foreground"
-              : "font-medium text-muted-foreground",
-          )}
-        >
-          {value ?? `${left}%`}
+        <span className="h-0.5 overflow-hidden rounded-full bg-(--line-strong)">
+          <span
+            data-usage-fill={tone ?? undefined}
+            className={cn(
+              "block h-full rounded-full",
+              tone === "low" ? "bg-warning" : tone === "empty" ? "bg-error" : "bg-(--t2)",
+            )}
+            style={{ width: `${tone === "empty" ? 100 : (left ?? 0)}%` }}
+          />
         </span>
       </TooltipTrigger>
-      {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
-      <TooltipPopup side="left" sideOffset={16}>
+      <TooltipPopup side="top">
         <div className="flex flex-col gap-0.5">{tooltip}</div>
       </TooltipPopup>
     </Tooltip>
   );
+}
+
+function MemoryBar({
+  environmentId,
+  threadId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const row = useThreadMemoryRow(environmentId, threadId);
+  return <UsageBar label={row.label} left={row.left} value={row.value} tooltip={row.tooltip} />;
 }

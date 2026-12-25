@@ -119,7 +119,11 @@ const DEFAULT_HISTORY_BYTE_LIMIT = 8 * 1024 * 1024;
 // eCryptfs permits 143-byte names.
 const MAX_HISTORY_FILENAME_BYTES = 143;
 const MAX_HISTORY_CHUNK_LENGTH = 16 * 1024;
+// Lets a burst of output land before the first write.
 const DEFAULT_PERSIST_DEBOUNCE_MS = 250;
+// Each write rewrites the whole history, so continuous output is saved this often.
+// It bounds the output a crash or forced kill loses.
+const PERSIST_INTERVAL_MS = 5_000;
 const DEFAULT_SUBPROCESS_POLL_INTERVAL_MS = 1_000;
 const MAX_SUBPROCESS_POLL_INTERVAL_MS = 60_000;
 // `ps` and WMI can take seconds on a loaded host and their tables are still
@@ -343,11 +347,6 @@ interface TerminalGrid {
 interface TerminalViewer {
   streams: number;
   grid: TerminalGrid | null;
-}
-
-interface PersistHistoryRequest {
-  history: BoundedTerminalHistory;
-  immediate: boolean;
 }
 
 type PendingProcessEvent =
@@ -1940,65 +1939,96 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const persistWorker = yield* makeKeyedCoalescingWorker<
     string,
-    PersistHistoryRequest,
+    BoundedTerminalHistory,
     never,
     never
   >({
-    merge: (current, next) => ({
-      history: next.history,
-      immediate: current.immediate || next.immediate,
-    }),
-    process: Effect.fn("terminal.persistHistoryWorker")(function* (sessionKey, request) {
-      if (!request.immediate) {
-        yield* Effect.sleep(DEFAULT_PERSIST_DEBOUNCE_MS);
-      }
-
+    merge: (_current, next) => next,
+    process: Effect.fn("terminal.persistHistoryWorker")(function* (sessionKey, history) {
       const [threadId, terminalId] = sessionKey.split("\u0000");
       if (!threadId || !terminalId) {
         return;
       }
 
-      yield* fileSystem
-        .writeFileString(historyPath(threadId, terminalId), request.history.value())
-        .pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("failed to persist terminal history", {
-              threadId,
-              terminalId,
-              error,
-            }),
-          ),
-        );
+      yield* fileSystem.writeFileString(historyPath(threadId, terminalId), history.value()).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("failed to persist terminal history", {
+            threadId,
+            terminalId,
+            error,
+          }),
+        ),
+      );
     }),
   });
+
+  const unsavedHistories = new Map<string, BoundedTerminalHistory>();
+  // A key's timer lives while output keeps arriving, and spaces out its writes.
+  const persistTimers = new Map<string, Fiber.Fiber<void>>();
+
+  // Uninterruptible so that stopping a timer cannot drop the history it just took.
+  const writeUnsaved = (sessionKey: string) =>
+    Effect.suspend(() => {
+      const history = unsavedHistories.get(sessionKey);
+      if (!history) return Effect.void;
+      unsavedHistories.delete(sessionKey);
+      return persistWorker.enqueue(sessionKey, history);
+    }).pipe(Effect.uninterruptible);
+
+  const persistWhileUnsaved = (sessionKey: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (!unsavedHistories.has(sessionKey)) {
+        persistTimers.delete(sessionKey);
+        return Effect.void;
+      }
+      return writeUnsaved(sessionKey).pipe(
+        Effect.andThen(Effect.sleep(PERSIST_INTERVAL_MS)),
+        Effect.andThen(persistWhileUnsaved(sessionKey)),
+      );
+    });
 
   const queuePersist = Effect.fn("terminal.queuePersist")(function* (
     threadId: string,
     terminalId: string,
     history: BoundedTerminalHistory,
   ) {
-    yield* persistWorker.enqueue(toSessionKey(threadId, terminalId), {
-      history,
-      immediate: false,
-    });
+    const sessionKey = toSessionKey(threadId, terminalId);
+    unsavedHistories.set(sessionKey, history);
+    if (persistTimers.has(sessionKey)) return;
+    const timer = yield* Effect.sleep(DEFAULT_PERSIST_DEBOUNCE_MS).pipe(
+      Effect.andThen(persistWhileUnsaved(sessionKey)),
+      Effect.forkIn(workerScope),
+    );
+    persistTimers.set(sessionKey, timer);
   });
 
-  const flushPersist = Effect.fn("terminal.flushPersist")(function* (
-    threadId: string,
-    terminalId: string,
-  ) {
-    yield* persistWorker.drainKey(toSessionKey(threadId, terminalId));
+  const flushPersistKey = Effect.fnUntraced(function* (sessionKey: string) {
+    const timer = persistTimers.get(sessionKey);
+    if (timer) {
+      persistTimers.delete(sessionKey);
+      yield* Fiber.interrupt(timer);
+    }
+    yield* writeUnsaved(sessionKey);
+    yield* persistWorker.drainKey(sessionKey);
   });
+
+  const flushPersist = (threadId: string, terminalId: string) =>
+    flushPersistKey(toSessionKey(threadId, terminalId));
+
+  const flushAllPersists = Effect.suspend(() =>
+    Effect.forEach(
+      new Set([...unsavedHistories.keys(), ...persistTimers.keys()]),
+      flushPersistKey,
+      { discard: true },
+    ),
+  );
 
   const persistHistory = Effect.fn("terminal.persistHistory")(function* (
     threadId: string,
     terminalId: string,
     history: BoundedTerminalHistory,
   ) {
-    yield* persistWorker.enqueue(toSessionKey(threadId, terminalId), {
-      history,
-      immediate: true,
-    });
+    unsavedHistories.set(toSessionKey(threadId, terminalId), history);
     yield* flushPersist(threadId, terminalId);
   });
 
@@ -2315,6 +2345,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         threadId: action.threadId,
         terminalId: action.terminalId,
       });
+      yield* flushPersist(action.threadId, action.terminalId);
       yield* publishEvent({
         type: "exited",
         threadId: action.threadId,
@@ -2856,12 +2887,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       const cleanupSession = Effect.fn("terminal.cleanupSession")(function* (
         session: TerminalSessionState,
       ) {
-        cleanupProcessHandles(session);
         if (!session.process) return;
         yield* clearKillFiber(session.process);
         yield* runKillEscalation(session.process, session.threadId, session.terminalId);
       });
 
+      // Save before the kill grace period, which a supervisor may not wait out.
+      for (const session of sessions) cleanupProcessHandles(session);
+      yield* flushAllPersists;
       yield* Effect.forEach(sessions, cleanupSession, {
         concurrency: "unbounded",
         discard: true,

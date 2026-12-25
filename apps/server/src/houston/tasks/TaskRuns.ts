@@ -8,6 +8,7 @@ import {
   OrchestratorMcpFailure,
   PROVIDER_DISPLAY_NAMES,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2Run,
   type ProjectId,
   type ProviderInteractionMode,
@@ -77,6 +78,7 @@ import {
   taskRunStateOf,
 } from "./rules.ts";
 import { slackBriefOf } from "../slack/Brief.ts";
+import { WORKFLOW_THREAD_PREFIX } from "../workflows/readOnlyThreads.ts";
 import * as TaskGit from "./TaskGit.ts";
 import { ThreadRepositoryResolver } from "../../project/threadRepositories.ts";
 import { HoustonTaskService, USER_ACTOR } from "./TaskService.ts";
@@ -105,20 +107,37 @@ const LIVE_THREAD_RUN: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "waiting",
 ]);
 
-/** Whether a thread is recorded as a task's planner or reviewer. */
+/** Whether a thread is recorded as a task's planner or reviewer, or as a workflow agent started read-only. */
 const readOnlyThreadsOf = (sql: SqlClient.SqlClient) => ({
-  isReadOnly: Effect.fn("HoustonReadOnlyThreads.isReadOnly")(
-    (threadId: ThreadId) =>
-      sql<{ readonly one: number }>`
-        SELECT 1 AS one FROM houston_task_planning WHERE thread_id = ${threadId}
-        UNION ALL
-        SELECT 1 AS one FROM houston_task_runs WHERE thread_id = ${threadId} AND kind = 'review'
-        LIMIT 1
-      `,
-    Effect.map((rows) => rows.length > 0),
-    // A thread whose record cannot be read is not given write access.
-    Effect.orElseSucceed(() => true),
-  ),
+  isReadOnly: Effect.fn("HoustonReadOnlyThreads.isReadOnly")(function* (threadId: ThreadId) {
+    const ofTask = yield* sql<{ readonly one: number }>`
+      SELECT 1 AS one FROM houston_task_planning WHERE thread_id = ${threadId}
+      UNION ALL
+      SELECT 1 AS one FROM houston_task_runs WHERE thread_id = ${threadId} AND kind = 'review'
+      LIMIT 1
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      // A thread whose record cannot be read is not given write access.
+      Effect.orElseSucceed(() => true),
+    );
+    if (ofTask) return true;
+    return yield* sql<{ readonly one: number }>`
+      SELECT 1 AS one FROM workflow_read_only_threads WHERE thread_id = ${threadId} LIMIT 1
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      // The record that a workflow's agent is read-only could not be read. Only a thread an agent
+      // step started can be in it, and those are told by their id, so only they are refused write
+      // access; any other thread's access does not depend on a table it is not in.
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logWarning(
+            `Could not read whether thread ${threadId} is a read-only workflow agent: ${String(error)}`,
+          ),
+          threadId.startsWith(WORKFLOW_THREAD_PREFIX),
+        ),
+      ),
+    );
+  }),
   submitToolOf: Effect.fn("HoustonReadOnlyThreads.submitToolOf")(
     (threadId: ThreadId) =>
       sql<{ readonly tool: HoustonTaskSubmitTool }>`
@@ -267,6 +286,11 @@ const decodeDecisions = Schema.decodeUnknownSync(
 const encodePlan = Schema.encodeSync(Schema.fromJsonString(HoustonTaskPlan));
 
 const runningAfterUserStatus = (row: TaskRow) => row.status === "todo" || row.status === "backlog";
+
+// A streaming thread stores several events a second that task runs do not follow. Saving after each
+// would double its writes, so those move the saved cursor only once this many have passed: the most
+// a restart reads again for nothing.
+const UNFOLLOWED_EVENTS_PER_SAVE = 1_000;
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -2043,7 +2067,8 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const apply = (event: OrchestrationV2DomainEvent): Effect.Effect<void> => {
+  /** What an event asks of task runs; undefined for the types they do not follow. */
+  const reactionTo = (event: OrchestrationV2DomainEvent): Effect.Effect<void> | undefined => {
     switch (event.type) {
       case "run.created":
       case "run.updated":
@@ -2062,7 +2087,7 @@ const make = Effect.gen(function* () {
       case "thread.pull-request-synced":
         return watchLinkedPullRequests(event.threadId, event.payload.pullRequests ?? []);
       default:
-        return Effect.void;
+        return undefined;
     }
   };
 
@@ -2072,14 +2097,38 @@ const make = Effect.gen(function* () {
     sql<{ readonly sequence: number }>`SELECT sequence FROM houston_task_runs_cursor WHERE id = 1`,
   );
   let cursor = storedCursor?.sequence ?? (yield* eventSink.latestSequence().pipe(Effect.orDie));
-  const saveCursor = (sequence: number) =>
-    run(sql`
-      INSERT INTO houston_task_runs_cursor (id, sequence) VALUES (1, ${sequence})
+  let savedCursor = cursor;
+  const saveCursor = Effect.suspend(() => {
+    savedCursor = cursor;
+    return run(sql`
+      INSERT INTO houston_task_runs_cursor (id, sequence)
+      VALUES (1, MIN(${cursor}, (SELECT COALESCE(MAX(sequence), 0) FROM orchestration_events)))
       ON CONFLICT (id) DO UPDATE SET sequence = excluded.sequence
     `);
-  if (storedCursor === undefined) yield* saveCursor(cursor);
-  const catchUpLock = yield* Semaphore.make(1);
-  const catchUp: HoustonTaskRuns["Service"]["catchUp"] = catchUpLock.withPermits(1)(
+  });
+  if (storedCursor === undefined) yield* saveCursor;
+  const follow = (stored: OrchestrationV2StoredEvent) => {
+    const reaction = reactionTo(stored.event);
+    return (reaction ?? Effect.void).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Houston task runs could not follow a thread event", {
+          sequence: stored.sequence,
+          type: stored.event.type,
+          cause,
+        }),
+      ),
+      Effect.andThen(
+        Effect.suspend(() => {
+          cursor = stored.sequence;
+          return reaction !== undefined || cursor - savedCursor >= UNFOLLOWED_EVENTS_PER_SAVE
+            ? saveCursor
+            : Effect.void;
+        }),
+      ),
+    );
+  };
+  const followLock = yield* Semaphore.make(1);
+  const catchUp: HoustonTaskRuns["Service"]["catchUp"] = followLock.withPermits(1)(
     Effect.gen(function* () {
       const latest = yield* eventSink.latestSequence().pipe(Effect.orDie);
       if (latest <= cursor) return;
@@ -2088,19 +2137,7 @@ const make = Effect.gen(function* () {
         Stream.runCollect,
         Effect.orDie,
       );
-      for (const stored of events) {
-        yield* apply(stored.event).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Houston task runs could not follow a thread event", {
-              sequence: stored.sequence,
-              type: stored.event.type,
-              cause,
-            }),
-          ),
-        );
-        cursor = stored.sequence;
-        yield* saveCursor(cursor);
-      }
+      for (const stored of events) yield* follow(stored);
     }),
   );
 
@@ -2134,8 +2171,21 @@ const make = Effect.gen(function* () {
   // Then replay what was stored but not applied: a thread deleted in that gap closes its run.
   yield* catchUp;
 
-  yield* orchestrator.streamDomainEvents.pipe(
-    Stream.runForEach(() => catchUp),
+  // Events arrive in sequence order, first any stored since the catch-up above. One that catchUp
+  // has applied meanwhile is skipped.
+  let newestLive = cursor;
+  yield* eventSink.stream({ afterSequence: cursor }).pipe(
+    Stream.runForEach((stored) =>
+      followLock.withPermits(1)(
+        Effect.suspend(() => {
+          // A write inside a caller's transaction publishes before that transaction commits. A
+          // sequence seen twice means it rolled back, so what the cursor passed was never stored.
+          if (stored.sequence <= newestLive) cursor = Math.min(cursor, stored.sequence - 1);
+          newestLive = stored.sequence;
+          return stored.sequence <= cursor ? Effect.void : follow(stored);
+        }),
+      ),
+    ),
     Effect.catchCause((cause) =>
       Effect.logWarning("Houston task runs stopped following threads", { cause }),
     ),

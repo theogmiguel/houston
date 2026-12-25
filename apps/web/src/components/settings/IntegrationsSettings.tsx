@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+import { useT } from "../../i18n/useT";
 import { DeviceHostUpdates } from "../device/DeviceHostUpdates";
 import { DeviceToolVersions } from "../device/DeviceToolVersions";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
@@ -22,7 +24,6 @@ import {
   DEFAULT_BROWSER_VIEWPORT,
   DEFAULT_PREVIEW_APPEARANCE,
   DEFAULT_PREVIEW_ZOOM_FACTOR,
-  DEFAULT_SERVER_SETTINGS,
   FILL_PREVIEW_VIEWPORT,
   PREVIEW_VIEWPORT_MAX_AREA,
   PREVIEW_VIEWPORT_MAX_DIMENSION,
@@ -317,7 +318,7 @@ const rotateViewport = (
   height: viewport.width,
 });
 
-function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
+export function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
   const viewport = useClientSettings((settings) => settings.browserDefaultViewport);
   const updateSettings = useUpdatePrimarySettings();
 
@@ -467,7 +468,7 @@ function BrowserViewportSetting({ disabled }: { readonly disabled: boolean }) {
   );
 }
 
-function BrowserZoomSetting({ disabled }: { readonly disabled: boolean }) {
+export function BrowserZoomSetting({ disabled }: { readonly disabled: boolean }) {
   const zoomFactor = useClientSettings((settings) => settings.browserDefaultZoomFactor);
   const updateSettings = useUpdatePrimarySettings();
 
@@ -510,7 +511,7 @@ function BrowserZoomSetting({ disabled }: { readonly disabled: boolean }) {
   );
 }
 
-function BrowserAppearanceSetting({ disabled }: { readonly disabled: boolean }) {
+export function BrowserAppearanceSetting({ disabled }: { readonly disabled: boolean }) {
   const appearance = useClientSettings((settings) => settings.browserDefaultAppearance);
   const updateSettings = useUpdatePrimarySettings();
 
@@ -550,7 +551,7 @@ function BrowserAppearanceSetting({ disabled }: { readonly disabled: boolean }) 
   );
 }
 
-function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolean }) {
+export function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolean }) {
   const showKeys = useClientSettings((settings) => settings.browserRecordingShowKeyPresses);
   const showMouse = useClientSettings((settings) => settings.browserRecordingShowMousePresses);
   const updateSettings = useUpdatePrimarySettings();
@@ -588,7 +589,7 @@ function BrowserRecordingInputSettings({ disabled }: { readonly disabled: boolea
   );
 }
 
-function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boolean }) {
+export function BrowserRecordingFrameRateSetting({ disabled }: { readonly disabled: boolean }) {
   const frameRate = useClientSettings((settings) => settings.browserRecordingFrameRate);
   const updateSettings = useUpdatePrimarySettings();
 
@@ -635,7 +636,8 @@ const LINK_TARGET_LABELS: Readonly<Record<BrowserLinkTarget, string>> = {
   system: "Default browser",
 };
 
-function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) {
+export function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) {
+  const t = useT();
   const linkTarget = useClientSettings((settings) => settings.browserLinkTarget);
   const updateSettings = useUpdatePrimarySettings();
 
@@ -652,24 +654,26 @@ function BrowserLinkTargetSetting({ disabled }: { readonly disabled: boolean }) 
         ) : null
       }
       control={
-        <ToggleGroup
-          aria-label="Open links in"
-          variant="segmented"
-          value={[linkTarget]}
+        <Select
+          value={linkTarget}
           disabled={disabled}
-          onValueChange={(next) => {
-            const value = next[0];
+          onValueChange={(value) => {
             if (value === "system" || value === "app") {
               updateSettings({ browserLinkTarget: value });
             }
           }}
         >
-          {(Object.keys(LINK_TARGET_LABELS) as ReadonlyArray<BrowserLinkTarget>).map((target) => (
-            <Toggle key={target} value={target}>
-              {LINK_TARGET_LABELS[target]}
-            </Toggle>
-          ))}
-        </ToggleGroup>
+          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label="Open links in">
+            <SelectValue>{t(LINK_TARGET_LABELS[linkTarget])}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {(Object.keys(LINK_TARGET_LABELS) as ReadonlyArray<BrowserLinkTarget>).map((target) => (
+              <SelectItem hideIndicator key={target} value={target}>
+                {t(LINK_TARGET_LABELS[target])}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
       }
     />
   );
@@ -685,7 +689,8 @@ const SEARCH_ENGINE_LABELS: Readonly<Record<BrowserSearchEngine, string>> = {
   custom: "Custom",
 };
 
-function BrowserSearchEngineSetting() {
+export function BrowserSearchEngineSetting() {
+  const t = useT();
   const engine = useClientSettings((settings) => settings.browserSearchEngine);
   const customUrl = useClientSettings((settings) => settings.browserCustomSearchUrl);
   const updateSettings = useUpdatePrimarySettings();
@@ -719,12 +724,12 @@ function BrowserSearchEngineSetting() {
             }}
           >
             <SelectTrigger size="sm" className="w-full sm:w-40" aria-label="Search engine">
-              <SelectValue>{SEARCH_ENGINE_LABELS[engine]}</SelectValue>
+              <SelectValue>{t(SEARCH_ENGINE_LABELS[engine])}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {BrowserSearchEngine.literals.map((literal) => (
                 <SelectItem hideIndicator key={literal} value={literal}>
-                  {SEARCH_ENGINE_LABELS[literal]}
+                  {t(SEARCH_ENGINE_LABELS[literal])}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -789,6 +794,38 @@ export function PullRequestLinksOpenInAppSetting() {
   );
 }
 
+/**
+ * The switch that lets agents drive devices, with the install state the first switch-on needs.
+ * `render` places it in a row.
+ */
+export interface AgentDeviceAccessControl {
+  readonly checked: boolean;
+  readonly disabled: boolean;
+  /** Set while the device tools are being set up. */
+  readonly status: ReactNode;
+  readonly onChange: (checked: boolean) => void;
+}
+
+export function AgentDeviceAccess({
+  render,
+}: {
+  render: (control: AgentDeviceAccessControl) => ReactNode;
+}) {
+  const { search, environment: selected } = useSettingsScope();
+  const settings = useScopedSettings();
+  const connected = selected?.connection.phase === "connected" && selected.serverConfig !== null;
+  const environmentId = connected ? selected.environmentId : null;
+  return (
+    <DeviceIntegrationControls
+      key={`${environmentId}:${JSON.stringify(search)}`}
+      environmentId={environmentId}
+      enabled={settings.enableDeviceSupport}
+      agentAccessEnabled={settings.enableAgentDeviceAccess}
+      renderAgentAccess={render}
+    />
+  );
+}
+
 function DeviceIntegrationSettings() {
   const { search, environment: selected } = useSettingsScope();
   const settings = useScopedSettings();
@@ -819,7 +856,10 @@ function DeviceIntegrationControls({
   environmentId,
   enabled,
   agentAccessEnabled,
+  renderAgentAccess,
 }: {
+  /** Given the agent access state, renders it instead of the device hub row. */
+  renderAgentAccess?: ((control: AgentDeviceAccessControl) => ReactNode) | undefined;
   environmentId: EnvironmentId | null;
   enabled: boolean;
   agentAccessEnabled: boolean;
@@ -928,35 +968,25 @@ function DeviceIntegrationControls({
     );
   };
 
+  const agentDisabled =
+    !canConfigure ||
+    connectedEnvironments.length === 0 ||
+    (!projectScope && (!loaded || !anyHubEnabled || busy)) ||
+    pending !== null;
+  const setAgentAccess = (checked: boolean) =>
+    projectScope
+      ? updateSettings({ enableAgentDeviceAccess: checked })
+      : void update("agent", { agentAccessEnabled: checked });
+  if (renderAgentAccess)
+    return renderAgentAccess({
+      checked: agentAccessEnabled,
+      disabled: agentDisabled,
+      status: pending === "agent" ? <AgentDeviceSetupStatus state={state} pending compact /> : null,
+      onChange: setAgentAccess,
+    });
+
   return (
     <>
-      <SettingsRow
-        {...searchableSetting("agent-device-access")}
-        serverScoped
-        settingKeys={["enableAgentDeviceAccess"]}
-        description="Let agents install builds on and drive the devices below."
-        control={
-          <>
-            {pending === "agent" ? <AgentDeviceSetupStatus state={state} pending compact /> : null}
-            <ScopedSwitch
-              settingKeys={["enableAgentDeviceAccess"]}
-              checked={agentAccessEnabled}
-              disabled={
-                !canConfigure ||
-                connectedEnvironments.length === 0 ||
-                (!projectScope && (!loaded || !anyHubEnabled || busy)) ||
-                pending !== null
-              }
-              aria-label="Agent device access"
-              onCheckedChange={(checked) =>
-                projectScope
-                  ? updateSettings({ enableAgentDeviceAccess: Boolean(checked) })
-                  : void update("agent", { agentAccessEnabled: Boolean(checked) })
-              }
-            />
-          </>
-        }
-      />
       <SettingsRow
         {...searchableSetting("device-hub")}
         serverScoped
@@ -1006,47 +1036,11 @@ function DeviceIntegrationControls({
   );
 }
 
-function AgentBrowserAccessSetting() {
-  const { scope } = useSettingsScope();
-  const settings = useScopedSettings();
-  const updateSettings = useUpdateScopedSettings();
-  const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
-
-  return (
-    <SettingsRow
-      serverScoped
-      settingKeys={["enableAgentBrowserAccess"]}
-      {...searchableSetting("agent-browser-access")}
-      description={
-        isProjectScope
-          ? "Allow agents in this project to use the shared browser. Applies when the agent session next starts."
-          : "Allow agents to use the shared browser. Projects can override it."
-      }
-      resetAction={
-        settings.enableAgentBrowserAccess !== DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess ? (
-          <SettingResetButton
-            label="default browser access"
-            onClick={() =>
-              updateSettings({
-                enableAgentBrowserAccess: DEFAULT_SERVER_SETTINGS.enableAgentBrowserAccess,
-              })
-            }
-          />
-        ) : null
-      }
-      control={
-        <ScopedSwitch
-          settingKeys={["enableAgentBrowserAccess"]}
-          aria-label="Agent browser access"
-          checked={settings.enableAgentBrowserAccess}
-          onCheckedChange={(enabled) => updateSettings({ enableAgentBrowserAccess: enabled })}
-        />
-      }
-    />
-  );
-}
-
-function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled: boolean }) {
+export function BrowserAutoShowFloatingPreviewSetting({
+  disabled,
+}: {
+  readonly disabled: boolean;
+}) {
   const autoShow = useClientSettings((settings) => settings.browserAutoShowFloatingPreview);
   const updateSettings = useUpdatePrimarySettings();
 
@@ -1080,7 +1074,7 @@ function BrowserAutoShowFloatingPreviewSetting({ disabled }: { readonly disabled
   );
 }
 
-function BrowserDefaultProfileSetting({ disabled }: { readonly disabled: boolean }) {
+export function BrowserDefaultProfileSetting({ disabled }: { readonly disabled: boolean }) {
   const userProfiles = useClientSettings((settings) => settings.browserProfiles);
   const defaultProfileId = useClientSettings((settings) => settings.browserDefaultProfileId);
   const settingsHydrated = useClientSettingsHydrated();
@@ -1600,44 +1594,17 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
 export function BrowserSettingsPanel() {
   const { environment } = useSettingsScope();
   const desktopOnly = !isDesktopHost;
-  const desktopOnlyMessage = desktopOnly ? "Only available in the desktop app." : undefined;
 
   return (
     <SettingsPageContainer>
       <BrowserHostSetupNotice environmentId={environment?.environmentId ?? null} />
-      <SettingsSection id="browser-links" title="Links">
-        <SettingsUnavailableGroup message={desktopOnlyMessage}>
-          <BrowserLinkTargetSetting disabled={desktopOnly} />
-        </SettingsUnavailableGroup>
-        {/* Not desktop-only: web clients search from server-run browser tabs too. */}
-        <BrowserSearchEngineSetting />
-      </SettingsSection>
-
-      <SettingsSection id="browser-agent-access" title="Agents">
-        <AgentBrowserAccessSetting />
-        <SettingsUnavailableGroup message={desktopOnlyMessage}>
-          <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
-        </SettingsUnavailableGroup>
-      </SettingsSection>
-
-      <SettingsSection id="browser" title="New tabs">
-        <SettingsUnavailableGroup message={desktopOnlyMessage}>
-          <BrowserDefaultProfileSetting disabled={desktopOnly} />
-          <BrowserViewportSetting disabled={desktopOnly} />
-          <BrowserZoomSetting disabled={desktopOnly} />
-          <BrowserAppearanceSetting disabled={desktopOnly} />
+      <SettingsSection id="browser" title="Browser profiles" hideTitle>
+        <SettingsUnavailableGroup
+          message={desktopOnly ? "Only available in the desktop app." : undefined}
+        >
           <BrowserProfilesSetting disabled={desktopOnly} />
         </SettingsUnavailableGroup>
       </SettingsSection>
-
-      {previewBridge ? (
-        <SettingsSection id="browser-recordings" title="Recordings">
-          <SettingsUnavailableGroup message={desktopOnlyMessage}>
-            <BrowserRecordingFrameRateSetting disabled={desktopOnly} />
-            <BrowserRecordingInputSettings disabled={desktopOnly} />
-          </SettingsUnavailableGroup>
-        </SettingsSection>
-      ) : null}
     </SettingsPageContainer>
   );
 }

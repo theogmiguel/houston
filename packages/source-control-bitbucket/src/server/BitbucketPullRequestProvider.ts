@@ -38,9 +38,10 @@ const CAPABILITIES: PullRequestCapabilities = {
 };
 
 const UNAVAILABLE_REQUIREMENT = {
-  missing: "Bitbucket needs API credentials on the server. Add them in Settings → Source Control.",
+  missing:
+    "Bitbucket needs API credentials on the server. Add them in Settings → Connections → Source control and issue trackers.",
   unauthenticated:
-    "Bitbucket rejected the configured credentials. Check them in Settings → Source Control.",
+    "Bitbucket rejected the configured credentials. Check them in Settings → Connections → Source control and issue trackers.",
 };
 
 /**
@@ -65,6 +66,16 @@ export function bitbucketProviderFailure(
 ): PullRequestProviderFailure {
   // Without credentials a private repository answers 404, which is a setup gap, not a missing PR.
   if (error._tag === "BitbucketResponseError" && error.status === 404 && error.anonymous === true) {
+    return { reason: "missing-tool" };
+  }
+  // An anonymous 429 is the same setup gap: its requirement says to add API credentials,
+  // while the `unauthenticated` one says configured credentials were rejected. Without a
+  // credential the limit never resolves, so it is not reported as a pause that will end.
+  if (
+    (error._tag === "BitbucketResponseError" || error._tag === "BitbucketResponseBodyReadError") &&
+    error.status === 429 &&
+    error.anonymous === true
+  ) {
     return { reason: "missing-tool" };
   }
   if (
