@@ -560,7 +560,8 @@ export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitC
 }) {
   override get message(): string {
     const reason = this.reason === undefined ? "" : ` (${this.reason})`;
-    return `Git command failed in ${this.operation} (${this.cwd}): ${this.detail}${reason}`;
+    // The reason leads: a notice cuts the end of a long message.
+    return `${this.detail}${reason} (Git command failed in ${this.operation}, ${this.cwd})`;
   }
 }
 
