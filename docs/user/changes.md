@@ -53,7 +53,8 @@ and stashes:
 - **Worktrees** lists the checkout's worktrees and prunes registrations whose directory is
   already gone.
 - **Stashes** saves tracked changes with an optional message, restores one with **Pop**, or
-  drops one after confirmation.
+  drops one after confirmation. Both act on the entry you see, even if stashes were added or
+  removed elsewhere since; if it is gone, nothing changes and the list reloads.
 
 A new worktree copies the ignored files listed in `.worktreeinclude` and initialises its
 submodules according to **Settings ▸ Threads ▸ New threads ▸ Submodules**.

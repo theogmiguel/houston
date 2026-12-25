@@ -7833,6 +7833,39 @@ describe("worktree and stash reads", () => {
     ).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("pops and drops the listed stash after its position has moved", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const stash = (message: string) =>
+          writeTextFile(cwd, "README.md", `${message}\n`).pipe(
+            Effect.andThen(driver.pushStash(cwd, message)),
+          );
+        const messages = driver
+          .listStashes(cwd)
+          .pipe(Effect.map(({ stashes }) => stashes.map((s) => s.message.split(": ")[1])));
+
+        yield* stash("first");
+        yield* stash("second");
+        const [second, first] = (yield* driver.listStashes(cwd)).stashes;
+        yield* stash("third");
+
+        yield* driver.dropStash(cwd, first!.ref, first!.commit);
+        assert.deepEqual(yield* messages, ["third", "second"]);
+        const gone = yield* driver.dropStash(cwd, first!.ref, first!.commit).pipe(Effect.flip);
+        assert.include(gone.detail, "no longer there");
+
+        yield* driver.popStash(cwd, second!.ref, second!.commit);
+        assert.equal(yield* fileSystem.readFileString(path.join(cwd, "README.md")), "second\n");
+        assert.deepEqual(yield* messages, ["third"]);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("refuses a stash ref that is not stash@{N}", () =>
     Effect.scoped(
       Effect.gen(function* () {
