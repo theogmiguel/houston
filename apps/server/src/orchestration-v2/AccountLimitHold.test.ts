@@ -83,7 +83,7 @@ const createThread = (threadId: ThreadId) =>
   });
 
 /** A running user turn with two messages typed behind it. */
-const queueBehindTurn = (threadId: ThreadId) =>
+const queueBehindTurn = (threadId: ThreadId, firstAuthor: "user" | "agent" = "user") =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     yield* createThread(threadId);
@@ -96,7 +96,7 @@ const queueBehindTurn = (threadId: ThreadId) =>
         text: key,
         attachments: [],
         dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
-        createdBy: "user",
+        createdBy: key === "first" ? firstAuthor : "user",
         creationSource: "web",
       });
     }
@@ -771,7 +771,17 @@ it.layer(layerTest)("account limit hold", (it) => {
           },
         ],
       });
-      yield* releaseAtReset(threadId, "pending");
+      const [first] = yield* queuedRuns(threadId);
+      const refused = yield* Effect.flip(
+        (yield* Orchestrator.OrchestratorV2).dispatch({
+          type: "queued-run.release",
+          commandId: CommandId.make(`release:pending:${first!.id}`),
+          threadId,
+          runId: first!.id,
+          resetReached: true,
+        }),
+      );
+      assert.equal(refused._tag, "OrchestratorDispatchError");
       assert.deepEqual(
         (yield* queuedRuns(threadId)).map((run) => run.queueHeld),
         [true, true],
@@ -801,7 +811,8 @@ it.layer(layerTest)("account limit hold", (it) => {
     Effect.gen(function* () {
       const eventSink = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make("thread:limit-queue-failed");
-      yield* queueBehindTurn(threadId);
+      // Held agent work is released as before, and starting it must not hide the failure.
+      yield* queueBehindTurn(threadId, "agent");
       yield* hitLimit(threadId, 1);
       yield* TestClock.adjust("2 hours");
       const run = yield* startContinuation(threadId, "resume");
@@ -854,10 +865,7 @@ it.layer(layerTest)("account limit hold", (it) => {
           queued.queueHeld,
           queued.queueHeldReason?.kind,
         ]),
-        [
-          [true, "provider_switch_failed"],
-          [true, "provider_switch_failed"],
-        ],
+        [[true, "provider_switch_failed"]],
       );
     }),
   );

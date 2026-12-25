@@ -16255,23 +16255,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.resetReached === true &&
           selectedRun !== undefined
         ) {
-          const latest = latestExecutedRun(projection.runs);
-          // Work a restart interrupted goes first. Starting a held run ahead of it would make
-          // its continuation refuse, so the hold stays for the next sweep.
+          // The latest ended turn, so a held run released just ahead does not hide it.
+          const latest = latestExecutedRun(projection.runs.filter((run) => !isActiveRun(run)));
+          // Work a restart interrupted goes first. Refusing also keeps the later held runs
+          // behind this one, so the whole queue waits for the next sweep.
           if (
             latest !== null &&
             (yield* awaitsRestartContinuation(latest).pipe(mapDispatchError(command)))
           ) {
-            yield* emit(
-              events,
-              command,
-            )({
-              type: "thread.metadata-updated",
-              threadId: command.threadId,
-              occurredAt: yield* DateTime.now,
-              payload: projection.thread,
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: "The turn a server restart interrupted resumes before held messages.",
             });
-            break;
           }
           // A typed message waits for the user, as after any failed turn.
           const failureClass =

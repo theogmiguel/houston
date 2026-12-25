@@ -179,3 +179,69 @@ it.effect.each([
     }).pipe(Effect.provide(layer));
   }),
 );
+
+it.effect("a refused release holds back the thread's later messages", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(nowMs);
+    const attempted: string[] = [];
+    const sweeps = new Map<string, Effect.Effect<void>>();
+    const layer = UsageLimitRecoveryWorker.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(Scheduler.Scheduler, {
+            register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+              Effect.gen(function* () {
+                const context = yield* Effect.context<R>();
+                sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+              }),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getLimitRecoveryCandidates: () => Effect.succeed([]),
+            getRecoveryThreadIds: () => Effect.succeed([threadId]),
+            getHeldQueuedRuns: () =>
+              Effect.succeed(
+                [1, 2].map((queuePosition) => ({
+                  id: RunId.make(`${runId}:${queuePosition}`),
+                  threadId,
+                  ordinal: queuePosition + 1,
+                  queuePosition,
+                  status: "queued",
+                  queueHeld: true,
+                  queueHeldReason: {
+                    kind: "usage_limit",
+                    message: "held",
+                    providerInstanceId: "codex",
+                    releaseAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - 1_000)),
+                  },
+                  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                })) as never,
+              ),
+            getThreadShell: () => Effect.succeed({ lastErrorClass: null } as never),
+            getLimitRecoveryWakeAt: () => Effect.succeed(null),
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            dispatch: (command: OrchestrationV2ServerCommand) =>
+              Effect.suspend(() => {
+                attempted.push((command as { runId: RunId }).runId);
+                return Effect.die("refused");
+              }),
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              autoResumeLimitedThreads: true,
+              snoozeLimitedThreads: true,
+              holdUnlimitedThreads: false,
+            } as never),
+            streamChanges: Stream.never,
+          }),
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      yield* sweeps.get("usage-limit-recovery")!;
+      assert.deepEqual(attempted, [`${runId}:1`]);
+    }).pipe(Effect.provide(layer));
+  }),
+);

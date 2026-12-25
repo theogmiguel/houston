@@ -109,13 +109,13 @@ const makeSweep = Effect.gen(function* () {
         )
           continue;
         acted = true;
-        // Each release can start its run, so they go out in queue order.
+        // Each release can start its run, so they go out in queue order and stop at a refusal.
         for (const run of due.toSorted(
           (left, right) =>
             (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
             left.ordinal - right.ordinal,
         )) {
-          yield* threads
+          const sent = yield* threads
             .dispatch({
               type: "queued-run.release",
               commandId: limitReleaseCommandId({
@@ -129,13 +129,15 @@ const makeSweep = Effect.gen(function* () {
               resetReached: true,
             })
             .pipe(
+              Effect.as(true),
               Effect.catchCause((cause) =>
                 Effect.logWarning("orchestration-v2.limit-recovery.release-held-failed", {
                   threadId,
                   cause,
-                }),
+                }).pipe(Effect.as(false)),
               ),
             );
+          if (!sent) break;
         }
       }
     }
