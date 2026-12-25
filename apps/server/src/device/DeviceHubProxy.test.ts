@@ -55,6 +55,7 @@ const fixture = (
                   method: "bearer-access-token",
                   scopes,
                 }),
+          awaitSessionEnd: () => Effect.never,
         } as unknown as EnvironmentAuth.EnvironmentAuth["Service"]),
       ),
       Layer.provideMerge(

@@ -13,7 +13,7 @@ import * as Ref from "effect/Ref";
 import * as Socket from "effect/socket/Socket";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
-import { authenticateMediaRequest } from "../../auth/http.ts";
+import { authenticateMediaRequest, endWithSession } from "../../auth/http.ts";
 import { requestUrl } from "../../requestUrl.ts";
 
 const TUNNEL_OPEN_TIMEOUT = "10 seconds";
@@ -78,7 +78,7 @@ const makeHandler = (input: {
     if (Option.isNone(port)) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
-    yield* authenticateMediaRequest(AuthPreviewOperateScope);
+    const session = yield* authenticateMediaRequest(AuthPreviewOperateScope);
     const admitted = yield* Ref.modify(input.openTunnels, (open) =>
       open >= input.maxTunnels ? [false, open] : [true, open + 1],
     );
@@ -88,7 +88,7 @@ const makeHandler = (input: {
         { status: 429 },
       );
     }
-    return yield* Effect.scoped(
+    const tunnel = Effect.scoped(
       Effect.gen(function* () {
         yield* Effect.acquireRelease(Effect.void, () =>
           Ref.update(input.openTunnels, (open) => Math.max(0, open - 1)),
@@ -98,6 +98,7 @@ const makeHandler = (input: {
         return HttpServerResponse.empty();
       }),
     );
+    return yield* endWithSession(session, tunnel);
   });
 
 export const makeRouteLayer = (options: { readonly maxTunnels?: number } = {}) =>

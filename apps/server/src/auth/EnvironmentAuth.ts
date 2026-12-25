@@ -583,6 +583,10 @@ export class EnvironmentAuth extends Context.Service<
       request: HttpServerRequest.HttpServerRequest,
       use: AuthWebSocketTicketUse,
     ) => Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError>;
+    /** Returns once the session is revoked, denied or expired; a socket it opened ends then. */
+    readonly awaitSessionEnd: (
+      session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint">,
+    ) => Effect.Effect<void>;
     readonly issueWebSocketTicket: (
       session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint">,
       input?: { readonly use?: AuthWebSocketTicketUse },
@@ -1502,6 +1506,14 @@ export const make = Effect.gen(function* () {
     );
   };
 
+  const awaitSessionEnd: EnvironmentAuth["Service"]["awaitSessionEnd"] = (session) =>
+    sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
+      // A session that cannot be read again is not kept open.
+      Effect.catch((cause) =>
+        Effect.logWarning("Ended a connection whose session could not be read.", { cause }),
+      ),
+    );
+
   const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) =>
     sessions
       .issue({
@@ -1589,6 +1601,7 @@ export const make = Effect.gen(function* () {
     revokeOtherClientSessions,
     authenticateHttpRequest,
     authenticateWebSocketUpgrade,
+    awaitSessionEnd,
     issueWebSocketTicket,
     issueStartupPairingUrl,
     authenticateMcpClient,

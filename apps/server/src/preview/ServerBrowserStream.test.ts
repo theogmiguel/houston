@@ -13,6 +13,7 @@ import {
   type AuthEnvironmentScope,
 } from "@houston-app/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -34,6 +35,7 @@ const platformLayer = NodeHttpPlatform.layer.pipe(
 const makeAuth = (
   scopes: ReadonlyArray<AuthEnvironmentScope>,
   error?: EnvironmentAuth.ServerAuthCredentialError,
+  sessionEnd: Effect.Effect<void> = Effect.never,
 ) => {
   const requests: string[] = [];
   const layer = Layer.mock(EnvironmentAuth.EnvironmentAuth, {
@@ -48,6 +50,7 @@ const makeAuth = (
             scopes,
           });
     },
+    awaitSessionEnd: () => sessionEnd,
   });
   return { layer, requests };
 };
@@ -67,6 +70,45 @@ const mutations = [
   { type: "dialog", accept: true },
   { type: "viewport", setting: { _tag: "fill" } },
 ];
+
+it.live("closes the stream when its client is removed", () =>
+  Effect.gen(function* () {
+    const removed = yield* Deferred.make<void>();
+    const auth = makeAuth([AuthOrchestrationReadScope], undefined, Deferred.await(removed));
+    const output = yield* Queue.make<ServerBrowser.ServerBrowserViewerOutput>();
+    yield* Queue.offer(output, { _tag: "viewport", width: 1280, height: 800 });
+    const browser = ServerBrowser.ServerBrowser.of({
+      clearProfile: () => Effect.void,
+      profileReporter: Effect.succeed(() => Effect.void),
+      openDownload: () => Effect.succeedNone,
+      answerFileChooser: () => Effect.succeed(false),
+      attachViewer: () => Effect.succeed({ output, input: () => Effect.void }),
+    });
+    const services = yield* Layer.build(
+      HttpRouter.serve(
+        routeLayer.pipe(
+          Layer.provide(Layer.succeed(ServerBrowser.ServerBrowser, browser)),
+          Layer.provide(platformLayer),
+        ),
+        { disableListenLog: true },
+      ).pipe(Layer.provideMerge(NodeHttpServer.layerTest), Layer.provide(auth.layer)),
+    );
+    const server = Context.get(services, HttpServer.HttpServer);
+    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+    const socket = yield* Effect.acquireRelease(
+      Effect.sync(() => new WebSocket(`${origin}/api/preview-stream/ws?threadId=thread&tabId=tab`)),
+      (socket) => Effect.sync(() => socket.close()),
+    );
+    const closed = new Promise<void>((resolve) =>
+      socket.addEventListener("close", () => resolve(), { once: true }),
+    );
+    yield* Effect.promise(
+      () => new Promise((resolve) => socket.addEventListener("message", resolve, { once: true })),
+    );
+    yield* Deferred.succeed(removed, undefined);
+    yield* Effect.promise(() => closed);
+  }).pipe(Effect.scoped, Effect.timeout("10 seconds")),
+);
 
 it.effect.each([
   { hasOperateScope: false, interactive: true },
