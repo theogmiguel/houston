@@ -139,7 +139,9 @@ A thread whose working directory is not itself a repository has no rewind points
 
 **Revert files too** also undoes your own edits made since that point. Files and folders Git
 ignored just before the rewind are left in place, even when the older `.gitignore` no longer
-ignores them; what sits inside a folder created since that point is removed with it.
+ignores them; what sits inside a folder created since that point is removed with it, unless the
+older `.gitignore` ignores it too. A second rewind, or a retry after one that failed part-way, no
+longer knows what the first one kept, so copy a file such as `.env` elsewhere before you repeat it.
 
 In a thread that covers several repositories, Changes groups each repository's files under its
 own heading and offers a repository picker. The first view lists every repository; commits need

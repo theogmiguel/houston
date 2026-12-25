@@ -1293,6 +1293,66 @@ it.effect("restoring a checkpoint keeps files that were ignored just before", ()
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("restoring a checkpoint keeps globally ignored files past the command line budget", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const home = yield* fileSystem.makeTempDirectoryScoped({ prefix: "houston-rewind-home-" });
+    yield* fileSystem.makeDirectory(path.join(home, ".config", "git"), { recursive: true });
+    yield* fileSystem.writeFileString(path.join(home, ".config", "git", "ignore"), "*.local\n");
+    // Windows has no HOME by default: Git finds the global ignore file through USERPROFILE.
+    const names = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME"] as const;
+    const windows = process.platform === "win32";
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const saved = names.map((name) => [name, process.env[name]] as const);
+        for (const name of names) delete process.env[name];
+        process.env[windows ? "USERPROFILE" : "HOME"] = home;
+        if (windows) {
+          process.env.HOMEDRIVE = home.slice(0, 2);
+          process.env.HOMEPATH = home.slice(2);
+        }
+        return saved;
+      }),
+      (saved) =>
+        Effect.sync(() => {
+          for (const [name, value] of saved) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+          }
+        }),
+    );
+    const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "houston-global-ignore-" });
+    yield* runGit(cwd, ["init"]);
+    yield* runGit(cwd, ["config", "user.email", "test@test.com"]);
+    yield* runGit(cwd, ["config", "user.name", "Test"]);
+    yield* fileSystem.writeFileString(path.join(cwd, "a.txt"), "a\n");
+    yield* runGit(cwd, ["add", "."]);
+    yield* runGit(cwd, ["commit", "-m", "initial"]);
+    const checkpointRef = CheckpointRef.make("refs/houston/checkpoints/global-ignore");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+    yield* fileSystem.writeFileString(path.join(cwd, ".gitignore"), "*.secret\n");
+    for (let index = 0; index < 200; index++) {
+      yield* fileSystem.writeFileString(
+        path.join(cwd, `${"long".repeat(25)}-${index}.secret`),
+        "keep\n",
+      );
+    }
+    yield* fileSystem.makeDirectory(path.join(cwd, "created"));
+    yield* fileSystem.writeFileString(path.join(cwd, "created", "dev.local"), "keep\n");
+    yield* fileSystem.writeFileString(path.join(cwd, "created", "plain.txt"), "remove\n");
+
+    assert.isTrue(
+      yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false }),
+    );
+    assert.isTrue(yield* fileSystem.exists(path.join(cwd, "created", "dev.local")));
+    assert.isFalse(yield* fileSystem.exists(path.join(cwd, "created", "plain.txt")));
+    assert.isTrue(yield* fileSystem.exists(path.join(cwd, `${"long".repeat(25)}-199.secret`)));
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("restores a checkpoint before the first commit without staging its files", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;

@@ -1009,6 +1009,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         cwd,
         args: [...longPaths, ...args],
         maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+        // A cut listing would hand the files it leaves out to clean.
+        outputMode: "error",
       }).pipe(Effect.map((result) => result.stdout));
     const prefix = (yield* read(["rev-parse", "--show-prefix"])).replace(FINAL_NEWLINE, "");
     const status = yield* read([
@@ -1016,7 +1018,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       "status",
       "--porcelain",
       "-z",
-      "--untracked-files=all",
+      "--untracked-files=normal",
       "--ignored=matching",
       "--ignore-submodules=all",
       "--no-renames",
@@ -1063,7 +1065,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     const globalExcludes =
       configured ||
       path.join(
-        process.env.XDG_CONFIG_HOME || path.join(process.env.HOME ?? "", ".config"),
+        process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || process.env.USERPROFILE || "", ".config"),
         "git",
         "ignore",
       );
