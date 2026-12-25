@@ -209,72 +209,78 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }),
     );
 
-    it.effect("requires the npm prefix's bin to point to the running package", () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped();
-        const prefix = path.join(root, "bunx-tools");
-        const packageRoot = path.join(prefix, "lib/node_modules/houston-app");
-        const entry = path.join(packageRoot, "dist/bin.mjs");
-        const globalBin = path.join(prefix, "bin/houston");
-        yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
-        yield* fs.makeDirectory(path.dirname(globalBin), { recursive: true });
-        yield* fs.writeFileString(entry, "");
-        yield* fs.writeFileString(
-          path.join(packageRoot, "package.json"),
-          '{"name":"houston-app","version":"0.0.45","bin":{"houston":"./dist/bin.mjs"}}',
-        );
-        const resolve = resolveServerInstallation.pipe(
-          Effect.provideService(HostProcess.Arguments, ["node", entry]),
-          Effect.provideService(HostProcess.IsExecutable, false),
-          Effect.provideService(HostProcess.Platform, "linux"),
-        );
-        expect(yield* resolve).toBeNull();
-        yield* fs.symlink(entry, globalBin);
-        expect(yield* resolve).toEqual({ kind: "npm-global", prefix });
-        yield* fs.remove(globalBin);
-        yield* fs.writeFileString(globalBin, "an unrelated houston command");
-        expect(yield* resolve).toBeNull();
-        expect(
-          yield* resolve.pipe(Effect.provideService(HostProcess.Platform, "win32")),
-        ).toBeNull();
-      }),
-    );
-
-    it.effect("proves the downloaded executable was started by a global npm launcher", () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped();
-        const prefix = path.join(root, "bunx-tools");
-        const packageRoot = path.join(prefix, "lib/node_modules/houston-app");
-        const launcher = path.join(packageRoot, "bin/houston.mjs");
-        const executable = path.join(root, ".houston/runtime/versions/1.0.0/houston");
-        yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
-        yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
-        yield* fs.makeDirectory(path.join(prefix, "bin"));
-        yield* fs.writeFileString(launcher, "");
-        yield* fs.writeFileString(executable, "");
-        yield* fs.symlink(launcher, path.join(prefix, "bin/houston"));
-        const resolve = resolveServerInstallation.pipe(
-          Effect.provideService(HostProcess.ExecutablePath, executable),
-          Effect.provideService(HostProcess.Arguments, [executable, executable]),
-          Effect.provideService(HostProcess.IsExecutable, true),
-          Effect.provideService(HostProcess.Platform, "linux"),
-          Effect.provideService(HostProcess.Environment, { HOUSTON_NPM_LAUNCHER_PATH: launcher }),
-        );
-        for (const [version, expected] of [
-          ["0.0.1", null],
-          [packageJson.version, { kind: "npm-global", prefix }],
-        ] as const) {
+    // npm global ownership is POSIX only; the product reports none on Windows.
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "requires the npm prefix's bin to point to the running package",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped();
+          const prefix = path.join(root, "bunx-tools");
+          const packageRoot = path.join(prefix, "lib/node_modules/houston-app");
+          const entry = path.join(packageRoot, "dist/bin.mjs");
+          const globalBin = path.join(prefix, "bin/houston");
+          yield* fs.makeDirectory(path.dirname(entry), { recursive: true });
+          yield* fs.makeDirectory(path.dirname(globalBin), { recursive: true });
+          yield* fs.writeFileString(entry, "");
           yield* fs.writeFileString(
             path.join(packageRoot, "package.json"),
-            `{"name":"houston-app","version":"${version}","bin":{"houston":"./bin/houston.mjs"}}`,
+            '{"name":"houston-app","version":"0.0.45","bin":{"houston":"./dist/bin.mjs"}}',
           );
-          expect(yield* resolve).toEqual(expected);
-        }
-      }),
+          const resolve = resolveServerInstallation.pipe(
+            Effect.provideService(HostProcess.Arguments, ["node", entry]),
+            Effect.provideService(HostProcess.IsExecutable, false),
+            Effect.provideService(HostProcess.Platform, "linux"),
+          );
+          expect(yield* resolve).toBeNull();
+          yield* fs.symlink(entry, globalBin);
+          expect(yield* resolve).toEqual({ kind: "npm-global", prefix });
+          yield* fs.remove(globalBin);
+          yield* fs.writeFileString(globalBin, "an unrelated houston command");
+          expect(yield* resolve).toBeNull();
+          expect(
+            yield* resolve.pipe(Effect.provideService(HostProcess.Platform, "win32")),
+          ).toBeNull();
+        }),
+    );
+
+    // npm global ownership is POSIX only; the product reports none on Windows.
+    it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+      "proves the downloaded executable was started by a global npm launcher",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* fs.makeTempDirectoryScoped();
+          const prefix = path.join(root, "bunx-tools");
+          const packageRoot = path.join(prefix, "lib/node_modules/houston-app");
+          const launcher = path.join(packageRoot, "bin/houston.mjs");
+          const executable = path.join(root, ".houston/runtime/versions/1.0.0/houston");
+          yield* fs.makeDirectory(path.dirname(launcher), { recursive: true });
+          yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
+          yield* fs.makeDirectory(path.join(prefix, "bin"));
+          yield* fs.writeFileString(launcher, "");
+          yield* fs.writeFileString(executable, "");
+          yield* fs.symlink(launcher, path.join(prefix, "bin/houston"));
+          const resolve = resolveServerInstallation.pipe(
+            Effect.provideService(HostProcess.ExecutablePath, executable),
+            Effect.provideService(HostProcess.Arguments, [executable, executable]),
+            Effect.provideService(HostProcess.IsExecutable, true),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.Environment, { HOUSTON_NPM_LAUNCHER_PATH: launcher }),
+          );
+          for (const [version, expected] of [
+            ["0.0.1", null],
+            [packageJson.version, { kind: "npm-global", prefix }],
+          ] as const) {
+            yield* fs.writeFileString(
+              path.join(packageRoot, "package.json"),
+              `{"name":"houston-app","version":"${version}","bin":{"houston":"./bin/houston.mjs"}}`,
+            );
+            expect(yield* resolve).toEqual(expected);
+          }
+        }),
     );
 
     it.effect("leaves local, standalone, missing and unreadable installs unknown", () =>
