@@ -1242,6 +1242,10 @@ describe("deleted thread worktrees", () => {
       "nested repository with local commits",
       "Has a nested repository with commits on no remote (dist/lib)",
     ],
+    [
+      "nested repository with local commits under a tag",
+      "Has a nested repository with commits on no remote (dist/lib)",
+    ],
     ["clean clone of a remote", null],
     ["clone left at a release tag", null],
     [
@@ -1296,6 +1300,8 @@ describe("deleted thread worktrees", () => {
           yield* command(nested, ["tag", "v1"]);
           yield* command(nested, ["checkout", "-q", "--detach", "v1"]);
           yield* command(nested, ["branch", "-qD", "main"]);
+        } else if (scenario === "nested repository with local commits under a tag") {
+          yield* command(nested, ["tag", "v0"]);
         } else if (scenario !== "nested repository with local commits")
           yield* command(nested, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
         if (scenario === "nested repository with a stash") {

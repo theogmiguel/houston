@@ -841,17 +841,16 @@ const make = Effect.gen(function* () {
         });
       const status = yield* inspect(["status", "--porcelain=v1", "--untracked-files=normal"]);
       if (status.stdout !== "") return "with uncommitted changes";
-      // A tag is not work of its own: a clone checked out at a release holds only fetched commits.
-      const unpushed = yield* inspect([
-        "rev-list",
-        "--count",
-        "--exclude=refs/tags/*",
-        "--all",
-        "--not",
-        "--remotes",
-        "--tags",
-      ]);
-      return unpushed.stdout.trim() === "0" ? null : "with commits on no remote";
+      // A clone checked out at a release holds its fetched commits by tag alone, so a tag is not
+      // work of its own. Commits on a local branch are, tagged or not.
+      for (const refs of [
+        ["--branches", "--not", "--remotes"],
+        ["--exclude=refs/tags/*", "--all", "--not", "--remotes", "--tags"],
+      ]) {
+        const unpushed = yield* inspect(["rev-list", "--count", ...refs]);
+        if (unpushed.stdout.trim() !== "0") return "with commits on no remote";
+      }
+      return null;
     },
     Effect.orElseSucceed(() => "that could not be checked"),
   );
