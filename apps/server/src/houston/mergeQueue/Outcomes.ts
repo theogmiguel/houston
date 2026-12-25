@@ -125,7 +125,8 @@ const make = Effect.gen(function* () {
     "HoustonMergeQueueOutcomes.finishMerge",
   )(function* (target, row, merged) {
     const base = targetBase(row);
-    yield* store.removeEntry(target.projectId, row.number);
+    // A read and the landing can both see the one merge: the first to remove the entry records it.
+    if (!(yield* store.removeEntry(target.projectId, row.number))) return;
     yield* store.clearDependency(target.projectId, row.number, {
       number: row.number,
       headSha: merged.commit,

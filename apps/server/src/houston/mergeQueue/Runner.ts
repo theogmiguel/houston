@@ -1,6 +1,7 @@
 // One pass a minute, or on a wake: for each project with a queue, the entry that goes next moves
 // one step at a time (verify, fail, land), at most a few steps per project per pass.
 import type { ProjectId } from "@houston-app/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -273,6 +274,7 @@ export const makeRunner = Effect.fn("HoustonMergeQueueRunner.make")(function* (o
       if (next.status === "waitingForSlot") return yield* verifyHead(target, row);
       if (
         next.status === "ready" &&
+        !(Date.parse(row.facts?.mergeWait?.until ?? "") > (yield* Clock.currentTimeMillis)) &&
         settings.mergeWhenVerified &&
         settings.verificationCommand.trim().length > 0
       ) {

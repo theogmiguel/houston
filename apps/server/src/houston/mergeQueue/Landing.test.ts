@@ -17,6 +17,7 @@ import { pushWithLease } from "./Landing.ts";
 import {
   entryOf,
   git,
+  githubMerges,
   layerMergeQueueTest,
   makeGitHub,
   makeGitLog,
@@ -611,6 +612,62 @@ describe("the lease push sends only the branch whatever the user's git config sa
         assert.strictEqual(remoteHead(repos, "houston/7"), commit);
         assert.strictEqual(git(repos.bare, ["tag", "--list"]), "");
         assert.isFalse(NodeFS.existsSync(marker), "the checkout's pre-push hook ran");
+      }),
+    );
+  });
+});
+
+describe("a merge github did not answer is not a refusal", () => {
+  const without = (answer: () => Response) => {
+    const github = makeGitHub(makeRepos());
+    github.mergeAnswer = answer;
+    return github;
+  };
+
+  it.live("a rate limited merge keeps the entry its place", () => {
+    const github = without(
+      () =>
+        new Response(JSON.stringify({ message: "rate limit" }), {
+          status: 429,
+          headers: { "retry-after": "60" },
+        }),
+    );
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.strictEqual(result.outcome, "waiting", result.message);
+        const entry = entryOf(yield* queue.get({ projectId }), 7);
+        assert.isNull(entry.failure);
+        assert.strictEqual(entry.position, 1);
+        assert.include(entry.reason ?? "", "did not process");
+      }),
+    );
+  });
+
+  it.live("a merge whose answer was lost is finished once the request reads merged", () => {
+    const github = without(() => new Response("bad gateway", { status: 502 }));
+    github.mergeAnswer = (number) => {
+      githubMerges(github, number);
+      return new Response("bad gateway", { status: 502 });
+    };
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.strictEqual(result.outcome, "merged", result.message);
+        const snapshot = yield* queue.get({ projectId });
+        assert.deepEqual(snapshot.entries, []);
+        assert.deepEqual(
+          snapshot.log.filter((row) => row.kind === "merge").map((row) => row.headSha),
+          [head],
+        );
       }),
     );
   });

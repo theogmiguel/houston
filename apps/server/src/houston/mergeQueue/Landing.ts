@@ -7,7 +7,9 @@ import type {
   HoustonMergeQueueMergeHeadResult,
   HoustonMergeQueueVerification,
 } from "@houston-app/contracts/houston/mergeQueue";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -37,6 +39,7 @@ import {
   targetsDependency,
   unreportedChecks,
   verificationHolds,
+  type Facts,
   type QueueRow,
 } from "./rules.ts";
 import { HoustonMergeQueueStore, nowIso } from "./Store.ts";
@@ -48,6 +51,8 @@ const OPERATION = "houston.mergeQueue.mergeHead";
 /** After a push, GitHub is read this many times, this far apart, to see the pushed head. */
 const AFTER_PUSH_READS = 6;
 const AFTER_PUSH_WAIT = Duration.seconds(5);
+/** The least time between two tries of a merge GitHub did not answer. */
+const RETRY_AFTER_MS = 60_000;
 /** GitHub's refusal of a REST merge into a base that requires its merge queue. */
 const MERGE_QUEUE_REQUIRED = /merge queue/i;
 
@@ -342,6 +347,13 @@ const make = Effect.gen(function* () {
               `could not read PR #${number} to merge it: ${error}`,
             );
           }
+          const sent = row.facts?.sentMerge;
+          if (read.facts.state === "merged" && sent?.sha === read.facts.headSha) {
+            return {
+              outcome: "merged" as const,
+              message: `merged PR #${number} at ${sent.sha}; GitHub's answer to the merge had been lost`,
+            };
+          }
           if (read.facts.state !== "open") {
             return yield* refuse(
               "conflict",
@@ -501,14 +513,52 @@ const make = Effect.gen(function* () {
         }
 
         const baseBefore = base === null ? null : yield* baseSha(base);
+        /** Stores what the queue knows of its own merge beside the entry's facts. */
+        const remember = (patch: Pick<Facts, "sentMerge" | "mergeWait">) =>
+          store.setFacts(target.projectId, number, { ...row.facts!, ...patch }, true);
+        // Written before it is sent, so a server that stops here still knows the merge is its own.
+        const sentMerge = {
+          sha: commit,
+          method,
+          unattended,
+          baseBefore,
+          at: yield* nowIso,
+        };
+        yield* remember({ sentMerge, mergeWait: null });
         const merged = yield* Effect.result(github.merge(target, number, commit, method));
         if (merged._tag === "Failure") {
-          if (base !== null && MERGE_QUEUE_REQUIRED.test(merged.failure)) {
-            // The base requires GitHub's merge queue, which the read did not show.
-            yield* store.recordHandOff(target.projectId, base, "mergeQueue");
-            return yield* fail(merged.failure, true);
+          const { kind, message, retryAt } = merged.failure;
+          if (kind === "refused") {
+            yield* remember({ sentMerge: null, mergeWait: null });
+            if (base !== null && MERGE_QUEUE_REQUIRED.test(message)) {
+              // The base requires GitHub's merge queue, which the read did not show.
+              yield* store.recordHandOff(target.projectId, base, "mergeQueue");
+              return yield* fail(message, true);
+            }
+            return yield* fail(message);
           }
-          return yield* fail(merged.failure);
+          const now = yield* Clock.currentTimeMillis;
+          const until = DateTime.formatIso(
+            DateTime.makeUnsafe(Math.max(retryAt ?? 0, now + RETRY_AFTER_MS)),
+          );
+          const waiting =
+            kind === "notProcessed"
+              ? `${message}; it keeps its place and is tried again after ${until}`
+              : `${message}; the queue reads the request before it tries again`;
+          yield* remember({
+            sentMerge: kind === "unknown" ? sentMerge : null,
+            mergeWait: { message: waiting, until },
+          });
+          if (kind === "unknown") {
+            const { read } = yield* reader.readEntry(target, row);
+            if (read?.facts.state === "merged" && read.facts.headSha === commit) {
+              return {
+                outcome: "merged" as const,
+                message: `merged PR #${number} at ${commit} with a ${method} merge; GitHub's answer had been lost`,
+              };
+            }
+          }
+          return { outcome: "waiting" as const, message: waiting };
         }
         yield* outcomes.finishMerge(target, row, {
           commit,

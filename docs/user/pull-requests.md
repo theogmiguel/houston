@@ -162,6 +162,11 @@ reason. Pushing a new commit to the branch puts it back in line; **Retry** does 
 the same commit. **Hand to a new thread** opens a thread in the request's worktree with the
 failure as its first message.
 
+When a merge is not answered, the queue does not treat it as refused. If the host did not
+process it, as during a rate limit, the request keeps its place, says why and is tried again.
+If the answer was lost, or Houston stopped while waiting for it, Houston reads the request
+first: a merge that did land goes into Merge history with its **Revert**.
+
 **Pause** on the queue view or in **Settings ▸ Threads ▸ Project details**, or the command palette's pause command, stops
 pushes and merges at once; entries keep their place. Every push and merge the queue makes is
 logged under **Merge history** there. **Revert** on a merge opens a revert pull request
