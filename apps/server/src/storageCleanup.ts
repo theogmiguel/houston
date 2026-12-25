@@ -17,6 +17,7 @@ import type {
   ThreadId,
 } from "@houston-app/contracts";
 import { listTaskFolderFiles, removeEmptyFolders } from "./houston/worktrees/taskFolderFiles.ts";
+import { findHiddenEdits, findNestedRepositories } from "./houston/worktrees/unseenWork.ts";
 import { resolveWorktreeCleanup } from "@houston-app/shared/projectSettings";
 import { makeDrainableWorker } from "@houston-app/shared/DrainableWorker";
 import * as Context from "effect/Context";
@@ -76,6 +77,7 @@ const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
+const UNSEEN_LISTING_BYTES = 4 * 1024 * 1024;
 const isGitCommandError = Schema.is(GitCommandError);
 
 const LINE_BREAK = /\r?\n/;
@@ -800,6 +802,60 @@ const make = Effect.gen(function* () {
     return (name?.startsWith("(") ? null : name) !== branch;
   });
 
+  // Removing the worktree deletes these too, and `git status` names none of them.
+  const unseenWorkReason = Effect.fn("StorageCleanup.unseenWorkReason")(function* (cwd: string) {
+    const hidden = yield* findHiddenEdits(git.execute, cwd);
+    if (hidden.paths.length > 0) return `has edits hidden from git status (${hidden.paths[0]})`;
+    if (!hidden.complete) return "files hidden from git status exceed the inspection limit";
+    const folders: string[] = [];
+    for (const kind of [["--ignored"], []]) {
+      const listed = yield* git.execute({
+        operation: "StorageCleanup.unseenFolders",
+        cwd,
+        args: ["ls-files", "--others", ...kind, "--exclude-standard", "--directory", "-z"],
+        maxOutputBytes: UNSEEN_LISTING_BYTES,
+      });
+      if (listed.stdoutTruncated) return "ignored files exceed the inspection limit";
+      folders.push(...listed.stdout.split("\0").filter((entry) => entry.endsWith("/")));
+    }
+    const nested = yield* findNestedRepositories(cwd, folders);
+    for (const repository of nested.repositories) {
+      if (!repository.ownsHistory) continue;
+      const holds = yield* nestedRepositoryHolds(path.join(cwd, repository.path));
+      if (holds !== null) return `has a nested repository ${holds} (${repository.path})`;
+    }
+    return nested.complete ? null : "nested repositories could not all be checked";
+  });
+
+  // A clean clone whose commits are all on a remote can be fetched again, so it keeps nothing.
+  const nestedRepositoryHolds = Effect.fnUntraced(
+    function* (cwd: string) {
+      const inspect = (args: ReadonlyArray<string>) =>
+        git.execute({
+          operation: "StorageCleanup.nestedRepository",
+          cwd,
+          // Named so an invalid folder fails instead of answering for the worktree around it.
+          args: ["--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor=false", ...args],
+          maxOutputBytes: 64 * 1024,
+          appendTruncationMarker: true,
+        });
+      const status = yield* inspect(["status", "--porcelain=v1", "--untracked-files=normal"]);
+      if (status.stdout !== "") return "with uncommitted changes";
+      // A tag is not work of its own: a clone checked out at a release holds only fetched commits.
+      const unpushed = yield* inspect([
+        "rev-list",
+        "--count",
+        "--exclude=refs/tags/*",
+        "--all",
+        "--not",
+        "--remotes",
+        "--tags",
+      ]);
+      return unpushed.stdout.trim() === "0" ? null : "with commits on no remote";
+    },
+    Effect.orElseSucceed(() => "that could not be checked"),
+  );
+
   const localChangesReason = Effect.fn("StorageCleanup.localChangesReason")(function* (
     cwd: string,
     rules: WorktreeCleanupRules,
@@ -826,7 +882,7 @@ const make = Effect.gen(function* () {
       if (LOCAL_CHANGES_REASON_PATTERN.test(records[i]!)) i++;
     }
     if (count > 0) return `has uncommitted changes (${count} ${count === 1 ? "file" : "files"})`;
-    if (rules.worktreeKeepWhen !== "any-local-files") return null;
+    if (rules.worktreeKeepWhen !== "any-local-files") return yield* unseenWorkReason(cwd);
     const ignored = yield* git.execute({
       operation: "StorageCleanup.ignoredFiles",
       cwd,
@@ -837,7 +893,7 @@ const make = Effect.gen(function* () {
     const file = ignored.stdout
       .split("\0")
       .find((entry) => entry !== "" && !/(^|\/)node_modules\/$/.test(entry));
-    return file === undefined ? null : `has ignored files (${file})`;
+    return file === undefined ? yield* unseenWorkReason(cwd) : `has ignored files (${file})`;
   });
 
   const submoduleRemoval = Effect.fn("StorageCleanup.submoduleRemoval")(

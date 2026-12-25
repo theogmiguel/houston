@@ -1232,6 +1232,92 @@ describe("deleted thread worktrees", () => {
       }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   );
 
+  // Each case leaves something `git status` does not report, or something it only looks like.
+  it.effect.each([
+    ["skip-worktree", "Has edits hidden from git status (tracked.txt)"],
+    ["assume-unchanged", "Has edits hidden from git status (tracked.txt)"],
+    ["flag without an edit", null],
+    ["nested repository with work", "Has a nested repository with uncommitted changes (dist/lib)"],
+    [
+      "nested repository with local commits",
+      "Has a nested repository with commits on no remote (dist/lib)",
+    ],
+    ["clean clone of a remote", null],
+    ["clone left at a release tag", null],
+    [
+      "nested repository with a stash",
+      "Has a nested repository with commits on no remote (dist/lib)",
+    ],
+    ["flag without an edit, stored with CRLF", null],
+    ["repository inside node_modules", null],
+  ] as const)("accounts for unseen work: %s", ([scenario, keptBecause]) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: null,
+        worktreeOnDelete: true,
+      });
+      const { command, fs, worktree } = fixture;
+      const path = yield* Path.Path;
+      const identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+      const nested = path.join(
+        worktree,
+        scenario === "repository inside node_modules" ? "node_modules/lib" : "dist/lib",
+      );
+      const tracked = path.join(worktree, "tracked.txt");
+      if (scenario === "skip-worktree" || scenario === "assume-unchanged") {
+        yield* command(worktree, ["update-index", `--${scenario}`, "tracked.txt"]);
+        yield* fs.writeFileString(tracked, "local only\n");
+      } else if (scenario === "flag without an edit") {
+        yield* command(worktree, ["update-index", "--skip-worktree", "tracked.txt"]);
+      } else if (scenario === "flag without an edit, stored with CRLF") {
+        // Committed with CRLF, then declared text: Git reports it clean but hashes it as LF.
+        yield* fs.writeFileString(tracked, "a\r\nb\r\n");
+        const blob = yield* command(worktree, ["hash-object", "-w", "--no-filters", "tracked.txt"]);
+        yield* command(worktree, [
+          "update-index",
+          "--cacheinfo",
+          `100644,${blob.stdout.trim()},tracked.txt`,
+        ]);
+        yield* fs.writeFileString(path.join(worktree, ".gitattributes"), "* text=auto\n");
+        yield* command(worktree, ["add", ".gitattributes"]);
+        yield* command(worktree, [...identity, "commit", "-qm", "crlf"]);
+        yield* command(worktree, ["update-index", "--skip-worktree", "tracked.txt"]);
+      } else {
+        yield* fs.makeDirectory(nested, { recursive: true });
+        yield* command(nested, ["init", "-q", "-b", "main"]);
+        yield* fs.writeFileString(path.join(nested, "code.txt"), "code\n");
+        yield* command(nested, ["add", "."]);
+        yield* command(nested, [...identity, "commit", "-qm", "work"]);
+        // A remote-tracking ref is what a clone has for commits that can be fetched again.
+        if (scenario === "clone left at a release tag") {
+          // What `git clone --depth 1 --branch v1` leaves: a detached tag and no remote branch.
+          yield* command(nested, ["tag", "v1"]);
+          yield* command(nested, ["checkout", "-q", "--detach", "v1"]);
+          yield* command(nested, ["branch", "-qD", "main"]);
+        } else if (scenario !== "nested repository with local commits")
+          yield* command(nested, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        if (scenario === "nested repository with a stash") {
+          yield* fs.writeFileString(path.join(nested, "code.txt"), "shelved\n");
+          yield* command(nested, [...identity, "stash", "-q"]);
+        }
+        if (scenario === "nested repository with work")
+          yield* fs.writeFileString(path.join(nested, "uncommitted.txt"), "mine\n");
+        if (scenario === "repository inside node_modules")
+          yield* fs.writeFileString(path.join(nested, "uncommitted.txt"), "installed\n");
+      }
+      const owner = parent(worktree);
+      fixture.setDeletedThreads([owner]);
+      fixture.setThreads([]);
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]).toMatchObject(
+        keptBecause === null ? { outcome: "removed" } : { outcome: "kept", reason: keptBecause },
+      );
+      expect(yield* fs.exists(worktree)).toBe(keptBecause !== null);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
   it.effect(
     "removes every worktree of a deleted thread's task folder and keeps their branches",
     () =>

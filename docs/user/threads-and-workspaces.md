@@ -632,6 +632,12 @@ standing in it. Nothing is deleted, and the message asks you to close the progra
 again. A program started from inside the worktree may keep its own file from being deleted;
 the worktree is removed and that file stays in a sibling folder ending in `.removing`.
 
+Whatever **Keep worktrees with** says, automatic clean-up keeps a worktree that holds work Git
+does not list: an edit to a file marked `skip-worktree` or `assume-unchanged`, or a repository
+inside an untracked or ignored folder with uncommitted changes or commits on no remote. A clean
+clone whose commits are all on a remote does not keep it, and neither does anything inside
+`node_modules`. The clean-up report says which one it was.
+
 ## Agent-to-agent work
 
 An agent can delegate work to other threads through the server's orchestration tools. The
