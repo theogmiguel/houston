@@ -616,6 +616,11 @@ submodules are under
 **Settings ▸ Threads ▸ New threads**, and cleanup under **Settings ▸ Threads ▸ Cleanup**. Worktrees Houston created can be removed after
 their work is merged or closed, depending on those settings.
 
+On Windows, a worktree is not removed while a program has a file open in it or a terminal is
+standing in it. Nothing is deleted, and the message asks you to close the program and try
+again. A program started from inside the worktree may keep its own file from being deleted;
+the worktree is removed and that file stays in a sibling folder ending in `.removing`.
+
 ## Agent-to-agent work
 
 An agent can delegate work to other threads through the server's orchestration tools. The
