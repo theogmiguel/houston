@@ -12,7 +12,6 @@
     "src/cloud/pinnedRuntime.test.ts > prunePinnedRuntimes > remembers a launcher found on PATH after a record cut short after the read",
     "src/cloud/pinnedRuntime.test.ts > prunePinnedRuntimes > remembers a launcher found on PATH after an unterminated launcher record",
     "src/cloud/serviceProtection.test.ts > counts memory.min as protection and names the first cgroup that grants none",
-    "src/device/LocalDeviceHost.test.ts > keeps local Android and iOS available without ffmpeg",
     "src/environment/ServerEnvironment.test.ts > ServerEnvironmentLive > publishes proven install ownership only for manually updated servers",
     "src/orchestration-v2/ProviderTurnStartService.test.ts > coordinates provider startup with cleanup-first",
     "src/orchestration-v2/ProviderTurnStartService.test.ts > coordinates provider startup with startup-first",
