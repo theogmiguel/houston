@@ -8,16 +8,6 @@
     "src/cloud/bootService.test.ts > boot service install > puts the runtime an update installs on the launch agent PATH",
     "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts > Claude Agent SDK replay fixtures > runs command_output_streaming/claudeAgent through OrchestratorV2 using deterministic replay",
     "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts > Claude Agent SDK replay fixtures > streams a subagent's foreground Bash output live during the root turn",
-    "src/serviceLauncher.test.ts > service state persistence > a fresh launcher clears a restart deferred by houston update",
-    "src/serviceLauncher.test.ts > service state persistence > commits only after the trial reports prepared",
-    "src/serviceLauncher.test.ts > service state persistence > records no update when the server exits during the backup check",
-    "src/serviceLauncher.test.ts > service state persistence > refuses a backup that cannot fit and leaves the server running",
-    "src/serviceLauncher.test.ts > service state persistence > refuses the update when free space cannot be checked",
-    "src/serviceLauncher.test.ts > service state persistence > restores the database when a migrating trial exits, with the database a dangling symlink",
-    "src/serviceLauncher.test.ts > service state persistence > restores the database when a migrating trial exits, with the database a file",
-    "src/serviceLauncher.test.ts > service state persistence > restores the database when a migrating trial exits, with the database a symlink",
-    "src/serviceLauncher.test.ts > service state persistence > rolls back invalid trials with the startup environment",
-    "src/serviceLauncher.test.ts > service state persistence > stays idle instead of exiting when another server owns the Houston home",
     "src/vcs/GitVcsDriver.test.ts > restores empty checkpoints without changing paths outside the workspace"
   ],
   "flaky": [
