@@ -575,7 +575,7 @@ export const make = Effect.gen(function* () {
       return ensureKnownWorkspace("GitWorkflowService.popStash", input.cwd).pipe(
         Effect.andThen(
           ensureGitCommand("GitWorkflowService.popStash", input.cwd).pipe(
-            Effect.andThen(git.popStash(input.cwd, input.ref)),
+            Effect.andThen(git.popStash(input.cwd, input.ref, input.commit)),
             Effect.tap(() => gitManager.invalidateStatus(input.cwd)),
           ),
         ),
@@ -585,7 +585,7 @@ export const make = Effect.gen(function* () {
       return ensureKnownWorkspace("GitWorkflowService.dropStash", input.cwd).pipe(
         Effect.andThen(
           ensureGitCommand("GitWorkflowService.dropStash", input.cwd).pipe(
-            Effect.andThen(git.dropStash(input.cwd, input.ref)),
+            Effect.andThen(git.dropStash(input.cwd, input.ref, input.commit)),
             Effect.tap(() => gitManager.invalidateStatus(input.cwd)),
           ),
         ),
