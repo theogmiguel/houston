@@ -97,6 +97,53 @@ describe("evaluatePullRequestWatch", () => {
     assert.equal(evaluatePullRequestWatch(test.next, pushed, noRemarks).changes.length, 1);
   });
 
+  it("reports a failed check again when the same head reruns it and it fails", () => {
+    const firstRun = {
+      ...check("lint", "failure"),
+      startedAt: "2026-10-02T12:00:00.000Z",
+      completedAt: "2026-10-02T12:01:00.000Z",
+      url: "https://ci.example/runs/1",
+    };
+    const first = evaluatePullRequestWatch(watch(), detail({ checks: [firstRun] }), noRemarks);
+    assert.deepEqual(first.changes, [{ kind: "checks-failed", failed: [firstRun] }]);
+    assert.deepEqual(
+      evaluatePullRequestWatch(first.next, detail({ checks: [firstRun] }), noRemarks).changes,
+      [],
+    );
+
+    const rerun = {
+      ...firstRun,
+      startedAt: "2026-10-02T12:05:00.000Z",
+      completedAt: "2026-10-02T12:06:00.000Z",
+      url: "https://ci.example/runs/2",
+    };
+    const second = evaluatePullRequestWatch(first.next, detail({ checks: [rerun] }), noRemarks);
+    assert.deepEqual(second.changes, [{ kind: "checks-failed", failed: [rerun] }]);
+    assert.deepEqual(
+      evaluatePullRequestWatch(second.next, detail({ checks: [rerun] }), noRemarks).changes,
+      [],
+    );
+  });
+
+  it("keeps a legacy watch's failed check quiet until its next rerun", () => {
+    const legacy = watch({ headSha: "aaaaaaaaaa", failedChecks: ["lint"] });
+    const firstRun = {
+      ...check("lint", "failure"),
+      completedAt: "2026-10-02T12:01:00.000Z",
+      url: "https://ci.example/runs/1",
+    };
+    const current = evaluatePullRequestWatch(legacy, detail({ checks: [firstRun] }), noRemarks);
+    assert.deepEqual(current.changes, []);
+
+    const rerun = {
+      ...firstRun,
+      completedAt: "2026-10-02T12:06:00.000Z",
+      url: "https://ci.example/runs/2",
+    };
+    const reported = evaluatePullRequestWatch(current.next, detail({ checks: [rerun] }), noRemarks);
+    assert.deepEqual(reported.changes, [{ kind: "checks-failed", failed: [rerun] }]);
+  });
+
   it("reports passed once the required checks pass, whatever the others do", () => {
     const required = (name: string, status: PullRequestCheck["status"]) => ({
       ...check(name, status),
