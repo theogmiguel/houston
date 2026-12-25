@@ -9,7 +9,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, afterEach, describe, expect, it } from "vite-plus/test";
 
 // Every server here runs from source with a temp HOME and USERPROFILE, a PATH holding only
 // node and the OS tools, and sinks on 127.0.0.1 that this file owns.
@@ -22,6 +22,9 @@ const READY_TIMEOUT_MS = 90_000;
 const TEST_TIMEOUT_MS = 240_000;
 const POLL_MS = 250;
 const WINDOW_MS = 12 * 60 * 60 * 1000;
+// Shared by this run's servers: into an empty cache each would compile about 4,000 modules again.
+// Node rejects an entry whose source differs, so no server runs stale code.
+const COMPILE_CACHE = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-entry-cache-"));
 
 interface Server {
   readonly child: NodeChildProcess.ChildProcess;
@@ -82,6 +85,10 @@ afterEach(async () => {
   }
 });
 
+afterAll(() => {
+  NodeFS.rmSync(COMPILE_CACHE, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
 function makeSandbox(): string {
   const root = NodeFS.realpathSync(
     NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-entry-")),
@@ -107,6 +114,7 @@ function sandboxEnv(root: string, extra: Record<string, string> = {}): NodeJS.Pr
     XDG_DATA_HOME: NodePath.join(root, ".local", "share"),
     XDG_STATE_HOME: NodePath.join(root, ".local", "state"),
     XDG_CACHE_HOME: NodePath.join(root, ".cache"),
+    NODE_COMPILE_CACHE: COMPILE_CACHE,
     ...extra,
   };
   if (IS_WINDOWS) {

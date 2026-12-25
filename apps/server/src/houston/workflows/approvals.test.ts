@@ -3,7 +3,6 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@houston-app/shared/HostProcess";
-import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,6 +21,7 @@ import * as ServerConfig from "../../config.ts";
 import * as Approvals from "./approvals.ts";
 import { sourceOf } from "./bundleLoader.ts";
 import { createWorkflowTables } from "./migration.ts";
+import { databaseFileLayer } from "../../testUtils/databaseFile.ts";
 
 const memorySecretStore = Layer.sync(ServerSecretStore.ServerSecretStore, () => {
   const stored = new Map<string, Uint8Array>();
@@ -52,7 +52,7 @@ const setup = Effect.fn("setup")(function* (platform?: NodeJS.Platform) {
   const write = (name: string, source: string) =>
     fileSystem.writeFileString(path.join(directory, name), source);
   yield* write("flow.ts", flow);
-  const database = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
+  const database = databaseFileLayer(path.join(home, "state.sqlite"));
   yield* Effect.provide(createWorkflowTables, database);
   const built = Layer.build(
     Approvals.layer.pipe(
