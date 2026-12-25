@@ -1037,6 +1037,7 @@ const PATH_SEPARATOR = /[\\/]/;
 const COMMIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const DEFAULT_BRANCH_PATTERN = /^refs\/remotes\/origin\//;
 const DIRECTORY_NAME_PATTERN = /\//g;
+const CONFLICT_MARKER_LINE = /^(?:<{7}|>{7})(?: |\r?$)/m;
 const STASH_REFERENCE = /^stash@\{\d+\}$/;
 const CREATED_PATTERN = /no local changes to save/i;
 
@@ -3443,6 +3444,46 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       })),
     );
 
+  /**
+   * `add` marks a conflicted file resolved whatever it holds, so markers would be committed. A
+   * conflict edited but not staged still passes: the app has no way to stage a conflicted file.
+   */
+  const refuseConflictMarkers = Effect.fnUntraced(function* (cwd: string) {
+    const operation = "GitVcsDriver.commit.conflicts";
+    const unmerged = yield* runGitStdout(operation, cwd, [
+      "ls-files",
+      "--unmerged",
+      "--full-name",
+      "-z",
+      "--",
+      ":/",
+    ]);
+    if (unmerged.length === 0) return;
+    const root = yield* resolveWorktreeRoot(operation, cwd);
+    const paths = new Set(
+      unmerged
+        .split("\0")
+        .filter(Boolean)
+        .map((record) => record.slice(record.indexOf("\t") + 1)),
+    );
+    const marked: Array<string> = [];
+    for (const file of paths) {
+      // A file deleted to resolve the conflict, or a submodule, has nothing to read.
+      const content = yield* fileSystem
+        .readFileString(path.join(root, file))
+        .pipe(Effect.orElseSucceed(() => ""));
+      if (CONFLICT_MARKER_LINE.test(content)) marked.push(file);
+    }
+    if (marked.length === 0) return;
+    const more = marked.length > 10 ? ` and ${marked.length - 10} more` : "";
+    return yield* new GitCommandError({
+      operation,
+      command: "git commit",
+      cwd,
+      detail: `Nothing was committed. Resolve the conflict markers first in: ${marked.slice(0, 10).join(", ")}${more}.`,
+    });
+  });
+
   const stageCommitChanges = Effect.fnUntraced(function* (
     cwd: string,
     filePaths?: readonly string[],
@@ -3453,6 +3494,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       : [];
     if (filePaths && filePaths.length > 0) {
       if (env) {
+        yield* refuseConflictMarkers(cwd);
         const head = yield* executeGit(
           "GitVcsDriver.prepareCommitContext.head",
           cwd,
@@ -3494,6 +3536,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               "Cannot commit selected files during a merge. Commit all files to finish the merge.",
           });
         }
+        // Before the reset, which would forget which files are unmerged.
+        yield* refuseConflictMarkers(cwd);
         yield* runGit("GitVcsDriver.commit.reset", cwd, ["reset", "--quiet"]);
       }
       yield* runGit(
@@ -3504,6 +3548,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         env ? { env } : {},
       );
     } else {
+      yield* refuseConflictMarkers(cwd);
       yield* runGit(
         "GitVcsDriver.commit.addAll",
         cwd,
