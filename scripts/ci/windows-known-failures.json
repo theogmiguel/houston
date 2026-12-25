@@ -1,14 +1,11 @@
 {
   "failing": [
-    "src/cli/invocation.test.ts > root CLI commands > names this install's launcher when houston is not on PATH",
     "src/cloud/bootService.test.ts > boot service install > hands the whole install to systemd without changing the running service",
     "src/cloud/bootService.test.ts > boot service install > install with start=false keeps the marker when a later write fails",
     "src/cloud/bootService.test.ts > boot service install > install with start=false rewrites files, preserves service.env, and marks a restart pending on darwin",
     "src/cloud/bootService.test.ts > boot service install > install with start=false rewrites files, preserves service.env, and marks a restart pending on linux",
     "src/cloud/bootService.test.ts > boot service install > installs, reports current state, and uninstalls",
     "src/cloud/bootService.test.ts > boot service install > puts the runtime an update installs on the launch agent PATH",
-    "src/cloud/pinnedRuntime.test.ts > prunePinnedRuntimes > remembers a launcher found on PATH after a record cut short after the read",
-    "src/cloud/pinnedRuntime.test.ts > prunePinnedRuntimes > remembers a launcher found on PATH after an unterminated launcher record",
     "src/cloud/serviceProtection.test.ts > counts memory.min as protection and names the first cgroup that grants none",
     "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts > Claude Agent SDK replay fixtures > runs command_output_streaming/claudeAgent through OrchestratorV2 using deterministic replay",
     "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts > Claude Agent SDK replay fixtures > streams a subagent's foreground Bash output live during the root turn",

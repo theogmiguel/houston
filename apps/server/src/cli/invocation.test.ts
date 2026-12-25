@@ -80,46 +80,49 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("root CLI command
     }).pipe(Effect.scoped),
   );
 
-  it.effect("names this install's launcher when houston is not on PATH", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped();
-      const shim = path.join(home, ".local bin", "houston");
-      yield* fs.makeDirectory(path.dirname(shim), { recursive: true });
-      yield* fs.writeFileString(shim, "#!/bin/sh\n", { mode: 0o755 });
-      const desktop = {
-        node: "/tmp/.mount_T3abc/houston",
-        entry: "/tmp/.mount_T3abc/resources/app.asar/apps/server/dist/bin.mjs",
-        env: { HOUSTON_CLI_PATH: shim },
-      };
+  // Fakes Linux PATH parsing: a Windows drive letter splits the PATH at its colon.
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "names this install's launcher when houston is not on PATH",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const shim = path.join(home, ".local bin", "houston");
+        yield* fs.makeDirectory(path.dirname(shim), { recursive: true });
+        yield* fs.writeFileString(shim, "#!/bin/sh\n", { mode: 0o755 });
+        const desktop = {
+          node: "/tmp/.mount_T3abc/houston",
+          entry: "/tmp/.mount_T3abc/resources/app.asar/apps/server/dist/bin.mjs",
+          env: { HOUSTON_CLI_PATH: shim },
+        };
 
-      expect(yield* rootCommand(desktop)).toBe(`sudo '${shim}' browser setup`);
+        expect(yield* rootCommand(desktop)).toBe(`sudo '${shim}' browser setup`);
 
-      // An unrelated `houston` on PATH, such as an older npm global, is another install's CLI.
-      expect(yield* rootCommand({ ...desktop, path: yield* pathWithHouston })).toBe(
-        `sudo '${shim}' browser setup`,
-      );
+        // An unrelated `houston` on PATH, such as an older npm global, is another install's CLI.
+        expect(yield* rootCommand({ ...desktop, path: yield* pathWithHouston })).toBe(
+          `sudo '${shim}' browser setup`,
+        );
 
-      // The link the app installs onto PATH leads to its own launcher, so plain `houston` is right.
-      const linked = yield* fs.makeTempDirectoryScoped();
-      yield* fs.symlink(shim, path.join(linked, "houston"));
-      expect(yield* rootCommand({ ...desktop, path: linked })).toBe(
-        'sudo env "PATH=$PATH" houston browser setup',
-      );
+        // The link the app installs onto PATH leads to its own launcher, so plain `houston` is right.
+        const linked = yield* fs.makeTempDirectoryScoped();
+        yield* fs.symlink(shim, path.join(linked, "houston"));
+        expect(yield* rootCommand({ ...desktop, path: linked })).toBe(
+          'sudo env "PATH=$PATH" houston browser setup',
+        );
 
-      expect(
-        yield* rootCommand({
-          node: "/opt/houston/houston",
-          entry: "/opt/houston/houston",
-          executable: true,
-        }),
-      ).toBe("sudo /opt/houston/houston browser setup");
+        expect(
+          yield* rootCommand({
+            node: "/opt/houston/houston",
+            entry: "/opt/houston/houston",
+            executable: true,
+          }),
+        ).toBe("sudo /opt/houston/houston browser setup");
 
-      expect(
-        yield* rootCommand({ ...desktop, env: { HOUSTON_CLI_PATH: path.join(home, "gone") } }),
-      ).toBe('sudo env "PATH=$PATH" houston browser setup');
-    }).pipe(Effect.scoped),
+        expect(
+          yield* rootCommand({ ...desktop, env: { HOUSTON_CLI_PATH: path.join(home, "gone") } }),
+        ).toBe('sudo env "PATH=$PATH" houston browser setup');
+      }).pipe(Effect.scoped),
   );
 });
 
