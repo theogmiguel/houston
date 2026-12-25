@@ -308,7 +308,7 @@ describe("pull request toolkit handlers", () => {
       detail: "Bitbucket returned HTTP 404.",
     });
   const requirement =
-    "Bitbucket needs API credentials on the server. Add them in Settings → Source Control.";
+    "Bitbucket needs API credentials on the server. Add them in Settings → Connections → Source control and issue trackers.";
 
   it.effect.each(["link_pull_request", "watch_pull_request"] as const)(
     "%s records the pull request but reports that the host cannot read it",

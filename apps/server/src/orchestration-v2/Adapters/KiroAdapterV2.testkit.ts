@@ -16,10 +16,10 @@ import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import type { ProviderReplayGate } from "@houston-app/provider-testing/replayGate";
 import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
 import {
+  addAcpReplayCompletenessFinalizer,
   type AcpReplayTranscript,
   AcpReplayTranscriptDecodeError,
   decodeAcpReplayTranscript,
-  makeAcpReplayCompletenessAssertion,
   makeAcpReplayRuntime,
 } from "./AcpAdapterV2.testkit.ts";
 import { KIRO_PROVIDER, makeKiroAdapterV2 } from "@houston-app/provider-kiro/testing";
@@ -48,21 +48,31 @@ function layerKiroProviderAdapterRegistryReplay(
       const scriptPath = yield* path
         .fromFileUrl(new URL("../../../scripts/acp-replay-agent.ts", import.meta.url))
         .pipe(Effect.orDie);
+      let replayRuntimeStarted = false;
+      const makeReplayRuntime = makeAcpReplayRuntime({
+        transcript,
+        statusPath,
+        scriptPath,
+        childProcessSpawner,
+        fileSystem,
+        ...(options.replayGate === undefined ? {} : { replayGate: options.replayGate }),
+      });
       const adapter = yield* makeKiroAdapterV2({
         instanceId: ProviderInstanceId.make("kiro"),
         settings: KIRO_REPLAY_SETTINGS,
         environment: {},
         selfInvocation: yield* resolveSelfInvocation(),
-        makeRuntime: makeAcpReplayRuntime({
-          transcript,
-          statusPath,
-          scriptPath,
-          childProcessSpawner,
-          fileSystem,
-          ...(options.replayGate === undefined ? {} : { replayGate: options.replayGate }),
-        }),
-        assertComplete: makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript),
+        makeRuntime: (runtimeInput) => {
+          replayRuntimeStarted = true;
+          return makeReplayRuntime(runtimeInput);
+        },
       });
+      yield* addAcpReplayCompletenessFinalizer(
+        fileSystem,
+        statusPath,
+        transcript,
+        () => replayRuntimeStarted,
+      );
       return [adapter];
     }),
   ).pipe(

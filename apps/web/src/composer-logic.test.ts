@@ -1,3 +1,4 @@
+import { wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
 import { filterComposerPullRequestMatches } from "@houston-app/shared/composerPullRequestMatches";
 import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@houston-app/contracts";
 import {
@@ -324,6 +325,20 @@ describe("detectComposerTrigger", () => {
     expect(detectComposerTrigger(text, text.length)).toBeNull();
   });
 
+  it("detects a skill-expand trigger for a colon word and keeps its range", () => {
+    expect(detectComposerTrigger("Use :td", 7)).toEqual({
+      kind: "skill-expand",
+      query: "td",
+      rangeStart: 4,
+      rangeEnd: 7,
+    });
+  });
+
+  it.each(["at 10:30", "see https://x", "ratio 3:2", "party :tada:", "ok :)", "`:td"])(
+    "does not detect a skill-expand trigger in %j",
+    (text) => expect(detectComposerTrigger(text, text.length)).toBeNull(),
+  );
+
   it("detects a pull request number at a token boundary", () => {
     const text = "Compare this with #8737";
 
@@ -603,6 +618,13 @@ describe("parseSideChatCommand", () => {
       prompt: "why does this fail?\nline two",
     });
     expect(parseSideChatCommand("/btw check @src/a.ts")).toEqual({ prompt: "check @src/a.ts" });
+  });
+
+  it("hands the side chat an expanded skill as its text, not as the fenced block", () => {
+    const text = `/side \n${wrapSkillBlock("tdd", "# TDD\n\nTest first.")}\nwhy?`;
+    const parsed = parseSideChatCommand(text);
+    expect(parsed).toEqual({ prompt: "# TDD\n\nTest first.\nwhy?" });
+    expect(parsed?.prompt).not.toContain("```skill:");
   });
 
   it("ignores other commands and inline mentions, which the menu does not offer", () => {

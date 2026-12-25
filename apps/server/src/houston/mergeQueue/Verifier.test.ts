@@ -532,8 +532,10 @@ describe("a command past its limit times out and its children are gone", () => {
         branchBehindMain(repos);
         const shellPid = NodePath.join(repos.root, "shell.pid");
         const childPid = NodePath.join(repos.root, "child.pid");
+        // The line comes before the pid files: the limit expires once they exist, and a slow
+        // PowerShell must have printed by then.
         const command = WINDOWS
-          ? `powershell -NoProfile -Command "$c = Start-Process -PassThru -WindowStyle Hidden powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 600'; Set-Content -Path '${childPid}' -Value $c.Id; Set-Content -Path '${shellPid}' -Value $PID; Write-Output 'started the child'; Start-Sleep 600"`
+          ? `powershell -NoProfile -Command "$c = Start-Process -PassThru -WindowStyle Hidden powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 600'; Write-Output 'started the child'; Set-Content -Path '${childPid}' -Value $c.Id; Set-Content -Path '${shellPid}' -Value $PID; Start-Sleep 600"`
           : `echo started the child; sleep 600 & echo $! > ${quoted(childPid)}; echo $$ > ${quoted(shellPid)}; wait`;
         const slot = yield* HoustonBuildSlot;
         const fiber = yield* slot

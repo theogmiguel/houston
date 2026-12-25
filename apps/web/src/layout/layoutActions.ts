@@ -1,11 +1,14 @@
 /**
  * Layout actions shared by the keyboard, the tab menu and the notch buttons.
  */
+import { launcherDraftId } from "./launcherDraft";
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { useClosedViewStore } from "../closedViewStore";
 import { composerDraftHasUserContent, DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { requestReopenClosedView } from "../components/ReopenClosedViewShortcut";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { confirmTerminalClose } from "../lib/terminalCloseConfirm";
+import { readSurfaceTerminalLabels } from "./surfaceTerminalLabels";
 import { getLayoutBehavior } from "./layoutBehavior";
 import {
   createLayoutLauncherContent,
@@ -21,6 +24,11 @@ import {
 import { readThreadLineage } from "../state/entities";
 import type { ThreadRouteTarget } from "../threadRoutes";
 import { useLayoutStore } from "./layoutStore";
+import {
+  clearPaneTabSelection,
+  isLayoutTabSelected,
+  readSelectedLayoutTabIds,
+} from "./paneTabSelection";
 import type { ScopedProjectRef, ScopedThreadRef } from "@houston-app/contracts";
 
 /**
@@ -158,6 +166,68 @@ export function splitLayoutTab(tabId: string, side: "right" | "down"): void {
   openLayoutNewTab(side === "right" ? "new-column" : "split-down");
 }
 
+/** The chat a closing tab leaves behind: a chat's own, or a launcher's draft that holds text. */
+function closedChatTarget(content: LayoutTabContent): ThreadRouteTarget | null {
+  if (content.kind === "chat") return content.target;
+  if (content.kind !== "launcher") return null;
+  const draftId = launcherDraftId(content.id);
+  return composerDraftHasUserContent(useComposerDraftStore.getState().getComposerDraft(draftId))
+    ? { kind: "draft", draftId }
+    : null;
+}
+
+/**
+ * Remember a chat tab for the reopen shortcut. Closing an unsent draft keeps its text, so say
+ * where it went and offer it back.
+ */
+function rememberClosedChatTab(
+  target: ThreadRouteTarget,
+  location: { readonly pane: { readonly id: string }; readonly tabIndex: number },
+): { threadRef: ScopedThreadRef | null } {
+  const drafts = useComposerDraftStore.getState();
+  // A draft's tab can name its draft directly, or only carry the draft's thread ref.
+  const draftId =
+    target.kind === "draft"
+      ? target.draftId
+      : target.kind === "server"
+        ? drafts.getDraftIdByRef(target.threadRef)
+        : null;
+  const draft = draftId === null ? null : drafts.getDraftSession(draftId);
+  const threadRef =
+    target.kind === "server"
+      ? target.threadRef
+      : draft
+        ? (draft.promotedTo ?? scopeThreadRef(draft.environmentId, draft.threadId))
+        : null;
+  if (threadRef)
+    useClosedViewStore.getState().remember({
+      kind: "chat",
+      threadRef,
+      paneId: location.pane.id,
+      index: location.tabIndex,
+      ...(draftId === null ? {} : { draftId }),
+    });
+  // Closing an unsent draft keeps its text, so say where it went and offer it back.
+  if (
+    draftId !== null &&
+    draft?.promotedTo == null &&
+    composerDraftHasUserContent(drafts.getComposerDraft(draftId))
+  ) {
+    toastManager.add(
+      stackedThreadToast({
+        type: "info",
+        title: "Draft closed",
+        description: "Its unsent text is kept until you reopen it.",
+        actionProps: {
+          children: "Reopen",
+          onClick: () => void requestReopenClosedView(),
+        },
+      }),
+    );
+  }
+  return { threadRef };
+}
+
 /**
  * A user's close of any tab (its close button, middle click, its menu,
  * cmd+W). A surface asks first where it runs something (a terminal, a
@@ -174,49 +244,9 @@ export function closeLayoutTabByUser(tabId: string, options: { bulk?: boolean } 
     else store.closeTab(tab.id);
     return;
   }
-  if (location && tab?.content.kind === "chat") {
-    const target = tab.content.target;
-    const drafts = useComposerDraftStore.getState();
-    // A draft's tab can name its draft directly, or only carry the draft's thread ref.
-    const draftId =
-      target.kind === "draft"
-        ? target.draftId
-        : target.kind === "server"
-          ? drafts.getDraftIdByRef(target.threadRef)
-          : null;
-    const draft = draftId === null ? null : drafts.getDraftSession(draftId);
-    const threadRef =
-      target.kind === "server"
-        ? target.threadRef
-        : draft
-          ? (draft.promotedTo ?? scopeThreadRef(draft.environmentId, draft.threadId))
-          : null;
-    if (threadRef)
-      useClosedViewStore.getState().remember({
-        kind: "chat",
-        threadRef,
-        paneId: location.pane.id,
-        index: location.tabIndex,
-        ...(draftId === null ? {} : { draftId }),
-      });
-    // Closing an unsent draft keeps its text, so say where it went and offer it back.
-    if (
-      draftId !== null &&
-      draft?.promotedTo == null &&
-      composerDraftHasUserContent(drafts.getComposerDraft(draftId))
-    ) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title: "Draft closed",
-          description: "Its unsent text is kept until you reopen it.",
-          actionProps: {
-            children: "Reopen",
-            onClick: () => void requestReopenClosedView(),
-          },
-        }),
-      );
-    }
+  const closed = tab === undefined ? null : closedChatTarget(tab.content);
+  if (location && closed !== null) {
+    const { threadRef } = rememberClosedChatTab(closed, location);
     const lineage =
       threadRef && !options.bulk && selectFocusedTab(store.layout)?.id === tabId
         ? readThreadLineage(threadRef)
@@ -243,17 +273,78 @@ export function closeLayoutTabByUser(tabId: string, options: { bulk?: boolean } 
 }
 
 /**
- * Close every other tab of the tab's pane, each as its own close button would,
- * except terminals end without one confirm each (terminalCloseConfirm.ts).
+ * Close tabs of one pane together. Terminals among them ask once for the whole group, and
+ * declining closes nothing (the result is false). The tabs close in one layout update, and the
+ * active one is remembered last so the reopen shortcut brings it back first. A surface tab
+ * closes through its store, one after another, and a chat does not hand its place to a parent.
  */
-export function closeOtherLayoutTabsByUser(tabId: string): void {
-  const store = useLayoutStore.getState();
-  const location = findLayoutTab(store.layout, (candidate) => candidate.id === tabId);
-  if (!location) return;
-  for (const tab of location.pane.tabs) {
-    if (tab.id !== tabId) closeLayoutTabByUser(tab.id, { bulk: true });
+export async function closeLayoutTabsByUser(tabIds: readonly string[]): Promise<boolean> {
+  if (tabIds.length === 0) return true;
+  // With no terminal to confirm the close runs before this call returns.
+  const [firstLabel, ...otherLabels] = terminalLabelsOf(tabIds);
+  if (firstLabel !== undefined && !(await confirmTerminalClose([firstLabel, ...otherLabels]))) {
+    return false;
   }
-  store.focusTab(tabId);
+  // A confirmation takes time: close what is still there.
+  const store = useLayoutStore.getState();
+  const wanted = new Set(tabIds);
+  const first = findLayoutTab(store.layout, (tab) => wanted.has(tab.id));
+  if (!first) return true;
+  clearPaneTabSelection();
+  const closing = first.pane.tabs.filter((tab) => wanted.has(tab.id));
+  const ordered = closing.toSorted(
+    (left, right) =>
+      Number(left.id === first.pane.activeTabId) - Number(right.id === first.pane.activeTabId),
+  );
+  const plain: string[] = [];
+  for (const tab of ordered) {
+    if (tab.content.kind === "surface") {
+      if (surfaceCloser)
+        await surfaceCloser(tab.content.threadRef, tab.content.surfaceId, { bulk: true });
+      else plain.push(tab.id);
+      continue;
+    }
+    const closed = closedChatTarget(tab.content);
+    if (closed !== null) {
+      rememberClosedChatTab(closed, {
+        pane: first.pane,
+        tabIndex: first.pane.tabs.indexOf(tab),
+      });
+    }
+    plain.push(tab.id);
+  }
+  if (plain.length > 0) useLayoutStore.getState().closeTabsByUser(plain);
+  return true;
+}
+
+/** A close of the tab that applies to the whole selection when the tab is part of one. */
+export function closeLayoutTabOrSelectionByUser(tabId: string): void {
+  const selected = isLayoutTabSelected(tabId) ? readSelectedLayoutTabIds() : [];
+  if (selected.length >= 2) void closeLayoutTabsByUser(selected);
+  else closeLayoutTabByUser(tabId);
+}
+
+/**
+ * Close every other tab of the tab's pane, each as its own close button would, except the
+ * terminals among them ask once together instead of once per tab. Declining closes nothing.
+ */
+export async function closeOtherLayoutTabsByUser(tabId: string): Promise<void> {
+  const location = findLayoutTab(useLayoutStore.getState().layout, (tab) => tab.id === tabId);
+  if (!location) return;
+  const siblingIds = location.pane.tabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id);
+  if (!(await closeLayoutTabsByUser(siblingIds))) return;
+  useLayoutStore.getState().focusTab(tabId);
+}
+
+/** The labels of every terminal the surface tabs among `tabIds` end. */
+function terminalLabelsOf(tabIds: readonly string[]): readonly string[] {
+  const layout = useLayoutStore.getState().layout;
+  return tabIds.flatMap((id) => {
+    const content = findLayoutTab(layout, (tab) => tab.id === id)?.tab.content;
+    return content?.kind === "surface"
+      ? readSurfaceTerminalLabels(content.threadRef, content.surfaceId)
+      : [];
+  });
 }
 
 /** Fill the window with the focused pane, or bring the others back (alt+cmd+F). */

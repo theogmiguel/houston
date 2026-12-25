@@ -28,7 +28,7 @@ export function toolGroupSummaryIconName(
     case "read":
       return "eye";
     case "edit":
-      return "square-pen";
+      return "pencil";
     case "command":
       return "terminal";
     case "thread-create":

@@ -56,7 +56,7 @@ async function mountAppearance() {
 }
 
 describe("AppearanceSettingsPanel", () => {
-  it("starts every section label, the Color scheme label included, at the same left edge", async () => {
+  it("starts every section label at the same left edge", async () => {
     await page.viewport(1440, 900);
     await using screen = await mountAppearance();
 
@@ -74,7 +74,7 @@ describe("AppearanceSettingsPanel", () => {
       range.selectNodeContents(element);
       return range.getBoundingClientRect().left;
     };
-    const labels = ["Color scheme", "Theme", "Typography", "Chat"];
+    const labels = ["Colors", "Text", "Chat"];
     const edges = labels.map((name) => textLeft(heading(name)));
     expect(edges, `left edges of ${labels.join(", ")}`).toEqual(edges.map(() => edges[0]));
   });
@@ -133,8 +133,8 @@ describe("AppearanceSettingsPanel", () => {
       using _bridge = installBridge({ isCustomFrontend: () => false });
       await using screen = await mountAppearance();
 
-      // The Color scheme label proves the panel rendered before the row's absence means anything.
-      await expect.element(page.getByText("Color scheme").first()).toBeInTheDocument();
+      // The contrast row proves the screen rendered before the row's absence means anything.
+      await expect.element(page.getByText("Contrast").first()).toBeInTheDocument();
       expect(screen.container.textContent).not.toContain("Custom frontend");
       expect(buttonNamed(screen.container, "Choose…")).toBeUndefined();
     });

@@ -37,6 +37,7 @@ const clientLayer = (input: {
             Effect.succeed(
               owner === OWNER && server === SERVER ? { url: input.mcp.url } : undefined,
             ),
+          list: Effect.succeed([INPUT]),
         }),
       ),
     ),
@@ -279,6 +280,51 @@ describe("MCP OAuth refreshes", () => {
     ),
   );
 
+  it.effect("keeps the refresh token when the token endpoint is unavailable", () =>
+    runClient((client, fake) =>
+      Effect.gen(function* () {
+        fake.auth.state.accessExpiresIn = 1;
+        yield* signIn(client);
+        for (const reply of [
+          { status: 503, body: "upstream unavailable" },
+          { status: 429, body: JSON.stringify({ error: "slow_down" }) },
+          { status: 400, body: JSON.stringify({ error: "invalid_request" }) },
+          { status: 200, body: "not a token" },
+        ]) {
+          fake.auth.state.refreshReply = reply;
+          const token = yield* client.accessToken(INPUT);
+          expect(token._tag, `HTTP ${reply.status}`).toBe("None");
+          expect([...fake.store.stored.keys()].some((name) => name.endsWith("-refresh"))).toBe(
+            true,
+          );
+          expect((yield* client.status(INPUT)).state).toBe("signed-in");
+        }
+        fake.auth.state.refreshReply = null;
+        expect((yield* client.accessToken(INPUT))._tag).toBe("Some");
+      }),
+    ),
+  );
+
+  it.effect("deletes the tokens only when the server rejects the grant or the client", () =>
+    runClient((client, fake) =>
+      Effect.gen(function* () {
+        fake.auth.state.accessExpiresIn = 1;
+        for (const [status, error] of [
+          [400, "invalid_grant"],
+          [401, "invalid_client"],
+        ] as const) {
+          yield* signIn(client);
+          fake.auth.state.refreshReply = { status, body: JSON.stringify({ error }) };
+          expect((yield* client.accessToken(INPUT))._tag, error).toBe("None");
+          expect([...fake.store.stored.keys()].some((name) => name.endsWith("-refresh"))).toBe(
+            false,
+          );
+          expect((yield* client.status(INPUT)).state).toBe("needs-sign-in");
+        }
+      }),
+    ),
+  );
+
   it.effect("shares one refresh between concurrent callers", () =>
     runClient((client, fake) =>
       Effect.gen(function* () {
@@ -386,6 +432,7 @@ describe("MCP OAuth tokens are bound to their URL", () => {
                   Effect.succeed(
                     owner === OWNER && server === SERVER ? { url: current.url } : undefined,
                   ),
+                list: Effect.succeed([INPUT]),
               }),
             ),
           ),

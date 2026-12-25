@@ -9,6 +9,10 @@ import {
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@houston-app/shared/assistantCitations";
+import {
+  detectSkillExpandTrigger,
+  unwrapSkillBlocks,
+} from "@houston-app/shared/composerSkillBlock";
 import { isCurrencyAmountQuery, isPathWord } from "@houston-app/shared/composerTrigger";
 import {
   splitPromptIntoComposerSegments,
@@ -17,7 +21,12 @@ import {
 
 import { resolveShortcutCommand, type ShortcutEventLike } from "./keybindings";
 
-export type ComposerTriggerKind = "path" | "pull-request" | "slash-command" | "skill";
+export type ComposerTriggerKind =
+  | "path"
+  | "pull-request"
+  | "slash-command"
+  | "skill"
+  | "skill-expand";
 export type ComposerSlashCommand =
   | "model"
   | "plan"
@@ -271,6 +280,10 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
       rangeEnd: cursor,
     };
   }
+  if (token.startsWith(":")) {
+    const skillExpand = detectSkillExpandTrigger(text, cursor);
+    return skillExpand ? { kind: "skill-expand", ...skillExpand } : null;
+  }
   const pullRequestMatch = /^#([\p{L}\p{N}][\p{L}\p{N}_-]*)?$/u.exec(token);
   if (pullRequestMatch) {
     return {
@@ -328,10 +341,13 @@ export function composerStateAtPromptEnd(
   };
 }
 
-/** `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. */
+/**
+ * `/side [prompt]`, or its alias `/btw [prompt]`, as the whole message. The prompt is what the
+ * side chat receives, so an expanded skill in it is already unwrapped to its text.
+ */
 export function parseSideChatCommand(text: string): { prompt: string } | null {
   const match = /^\/(?:side|btw)(?:\s+([\s\S]*))?$/i.exec(text.trim());
-  return match ? { prompt: match[1]?.trim() ?? "" } : null;
+  return match ? { prompt: unwrapSkillBlocks(match[1] ?? "").trim() } : null;
 }
 
 /** `/chrome [prompt]` as the whole message: the prompt is what the user meant to send after it. */

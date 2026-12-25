@@ -8,7 +8,7 @@ import { ComposerControl } from "./chat/ComposerControl";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./chat/ComposerFooterControls";
 import { composerFloatingLayerProps, focusRequestedPermission } from "./chat/composerEventScope";
 import { runtimeModeConfig } from "./chat/runtimeModeConfig";
-import { ComposerContextLabel } from "./ComposerContextLabel";
+import { ComposerContextLabel, ContextChevron } from "./ComposerContextLabel";
 import { Menu, MenuPopup, MenuTrigger } from "./ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
@@ -50,6 +50,7 @@ export function ComposerContextPermissions(props: {
           <span className="min-w-0 group-data-[narrow]/composer-context:hidden">
             <ComposerContextLabel>{label}</ComposerContextLabel>
           </span>
+          <ContextChevron />
         </TooltipTrigger>
         <TooltipPopup>Permissions{shortcutLabel ? ` · ${shortcutLabel}` : null}</TooltipPopup>
       </Tooltip>

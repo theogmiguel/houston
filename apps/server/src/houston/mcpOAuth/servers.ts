@@ -43,6 +43,12 @@ export function mcpServerOwner(
     : `${MCP_UPSTREAM_PROJECT_OWNER_PREFIX}${projectId}`;
 }
 
+/** A remote server's owner and name, the key every stored sign-in is filed under. */
+export interface McpUpstreamServerKey {
+  readonly owner: string;
+  readonly server: string;
+}
+
 /** The URL of an http transport; a stdio server has none to proxy. */
 export function mcpUpstreamUrl(transport: McpServerTransport | undefined): string | undefined {
   return transport?.type === "http" ? transport.url : undefined;
@@ -72,6 +78,13 @@ export class McpUpstreamServers extends Context.Service<
       server: string,
       projectId?: ProjectId | null,
     ) => Effect.Effect<McpUpstreamServer | undefined>;
+    /**
+     * Every remote server Houston may contact and a sign-in can exist for: each http server
+     * that is on, on the machine or in a project override. A server that is off or removed is
+     * left alone. Stored secret names are sanitized and cannot be mapped back, so the settings
+     * are the only index of sign-ins.
+     */
+    readonly list: Effect.Effect<ReadonlyArray<McpUpstreamServerKey>>;
   }
 >()("@houston-app/cli/houston/mcpOAuth/servers/McpUpstreamServers") {}
 
@@ -117,6 +130,25 @@ export const makeFromSettings = (getSettings: Effect.Effect<ServerSettings, Serv
         ? undefined
         : { url, proxyable: isProxyable(entry as McpServerEntry | undefined) };
     }),
+    list: getSettings.pipe(
+      Effect.map((settings): ReadonlyArray<McpUpstreamServerKey> => {
+        const keys: Array<McpUpstreamServerKey> = [];
+        for (const [server, entry] of Object.entries(settings.mcpServers)) {
+          if (entry.enabled && mcpUpstreamUrl(entry.transport) !== undefined) {
+            keys.push({ owner: MCP_UPSTREAM_ENVIRONMENT_OWNER, server });
+          }
+        }
+        for (const [projectId, override] of Object.entries(settings.projectSettingsOverrides)) {
+          for (const [server, entry] of Object.entries(override.mcpServers ?? {})) {
+            if (entry.enabled && mcpUpstreamUrl(entry.transport) !== undefined) {
+              keys.push({ owner: `${MCP_UPSTREAM_PROJECT_OWNER_PREFIX}${projectId}`, server });
+            }
+          }
+        }
+        return keys;
+      }),
+      Effect.orElseSucceed((): ReadonlyArray<McpUpstreamServerKey> => []),
+    ),
   });
 
 export const layer = Layer.effect(
@@ -133,5 +165,6 @@ export const layerNone = Layer.succeed(
   McpUpstreamServers.of({
     // @effect-diagnostics-next-line effectSucceedWithVoid:off -- the resolver's miss is `undefined`.
     resolve: Effect.fn("McpUpstreamServers.resolve")(() => Effect.succeed(undefined)),
+    list: Effect.succeed([]),
   }),
 );

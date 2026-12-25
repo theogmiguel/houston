@@ -5,13 +5,12 @@ import {
   HOUSTON_ISSUE_TOOL_TEXT_BYTES,
   HOUSTON_ISSUE_UNTRUSTED_LABEL,
 } from "../../mcp/toolkits/issues/tools.ts";
+import { defangMarkers, foldAndDefangFences } from "../markers.ts";
 
 /** One piece of tracker text is kept to what an issue tool already allows, so a brief stays readable. */
 export const MAX_UNTRUSTED_TEXT_BYTES = HOUSTON_ISSUE_TOOL_TEXT_BYTES;
 
 const TRAILING_REPLACEMENT_CHARS = /�+$/;
-const FENCE_OPENING = /<{3,}\s*(HOUSTON-)/gi;
-const FENCE_CLOSING = /(HOUSTON-[A-Z0-9_ -]*)\s*>{3,}/gi;
 
 /** Cuts `text` at the byte cap, saying what the cap and the whole size were. */
 export const boundText = (text: string): string => {
@@ -36,10 +35,7 @@ export const boundDeep = <A>(value: A): A => {
   return value;
 };
 
-/** A fence marker inside the text would end the fence early, so it is shortened. */
-const LINE_BREAKS_AND_CLOSERS = /[\r\n>]+/g;
-const defang = (text: string): string =>
-  text.normalize("NFKC").replace(FENCE_OPENING, "<<$1").replace(FENCE_CLOSING, "$1>>");
+const LINE_BREAKS_AND_CLOSERS = /[\r\n\u0085\u2028\u2029>]+/g;
 
 /**
  * `text` as a brief carries tracker words: bounded, labelled as untrusted data, and fenced with
@@ -48,8 +44,9 @@ const defang = (text: string): string =>
 export const quoteUntrusted = (source: string, text: string): string =>
   [
     HOUSTON_ISSUE_UNTRUSTED_LABEL,
-    `<<<HOUSTON-UNTRUSTED from ${defang(source).replace(LINE_BREAKS_AND_CLOSERS, " ")}>>>`,
-    defang(boundText(text)),
+    `<<<HOUSTON-UNTRUSTED from ${foldAndDefangFences(source).replace(LINE_BREAKS_AND_CLOSERS, " ")}>>>`,
+    // A fence marker inside the text would end the fence early, so it is shortened.
+    defangMarkers(boundText(text)),
     "<<<HOUSTON-UNTRUSTED-END>>>",
   ].join("\n");
 

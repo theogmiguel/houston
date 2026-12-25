@@ -1,4 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - only node:perf_hooks exposes the event loop delay histogram, and node:os the load average.
+// @effect-diagnostics nodeBuiltinImport:off - only node:perf_hooks exposes the event loop delay histogram, node:os the load average, node:diagnostics_channel the spawn timings, and a sample must not yield between its readings.
+import * as NodeDiagnosticsChannel from "node:diagnostics_channel";
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePerfHooks from "node:perf_hooks";
 
@@ -23,8 +25,11 @@ import * as ServerConfig from "../config.ts";
 import * as Metrics from "./Metrics.ts";
 
 // Subtract the histogram's timer resolution; this can undercount stalls by up to RESOLUTION_MS.
-const RESOLUTION_MS = 1000;
+// The histogram also wakes an idle process this often, so finer costs every install.
+const RESOLUTION_MS = 250;
 const STALL_THRESHOLD_MS = 2000;
+// A late wake-up before a block counts as idle, so the idle part of a gap can exceed the resolution.
+const IDLE_ALLOWANCE_MS = 1000;
 const SAMPLE_INTERVAL = "30 seconds";
 const STALL_LOG_MAX_BYTES = 256 * 1024;
 // Long enough that users felt it. Shorter stalls stay in the log only.
@@ -58,6 +63,10 @@ export interface EventLoopReadings {
   >;
   readonly rssBytes: number;
   readonly heapUsedBytes: number;
+  /** CPU of the main thread alone in µs, undefined where the runtime cannot read it. */
+  readonly threadUsage?: NodeJS.CpuUsage | undefined;
+  /** Time in ms the main thread was ready to run but had no CPU. Linux only. */
+  readonly threadWaitMs?: number | undefined;
   /** Wall time the readings cover. */
   readonly elapsedMs: number;
   /** One-minute load average, undefined on Windows. */
@@ -65,7 +74,111 @@ export interface EventLoopReadings {
   readonly cpuCount: number;
   /** What the main SQLite connection ran in the same window. */
   readonly sqlite?: StatementTimings | undefined;
+  /** The child process whose launch held the main thread longest in the same window. */
+  readonly slowestSpawn?: SpawnTiming | undefined;
 }
+
+export type SpawnLabel = "claude" | "git" | "env" | "shell" | "other";
+
+export interface SpawnTiming {
+  readonly label: SpawnLabel;
+  readonly durationMs: number;
+}
+
+const SHELLS: ReadonlySet<string> = new Set([
+  "sh",
+  "bash",
+  "dash",
+  "zsh",
+  "fish",
+  "cmd",
+  "powershell",
+  "pwsh",
+]);
+const EXE_SUFFIX = /\.exe$/;
+
+/** A fixed word for the launched executable, so the log never holds a path. */
+export const spawnLabel = (file: string): SpawnLabel => {
+  const path = file.toLowerCase().replaceAll("\\", "/");
+  const name = path.slice(path.lastIndexOf("/") + 1).replace(EXE_SUFFIX, "");
+  // The native installer's executables are named after their version.
+  if (name === "claude" || path.includes("/claude/versions/")) return "claude";
+  if (name === "git" || name === "env") return name;
+  return SHELLS.has(name) ? "shell" : "other";
+};
+
+// Node publishes these around the synchronous part of `spawn`, `exec` and `execFile`; the
+// `*Sync` calls are not covered. Where a runtime has no such channels nothing is published.
+const watchSpawns = Effect.acquireRelease(
+  Effect.sync(() => {
+    let current: { readonly label: SpawnLabel; readonly startedAt: number } | undefined;
+    let slowest: SpawnTiming | undefined;
+    const onStart = (message: unknown) => {
+      const file = (message as { options?: { file?: unknown } }).options?.file;
+      current = {
+        label: typeof file === "string" ? spawnLabel(file) : "other",
+        startedAt: NodePerfHooks.performance.now(),
+      };
+    };
+    // A failed launch publishes `error` in place of `end`, after holding the thread as long.
+    const onDone = () => {
+      if (current === undefined) return;
+      const durationMs = NodePerfHooks.performance.now() - current.startedAt;
+      if (slowest === undefined || durationMs > slowest.durationMs) {
+        slowest = { label: current.label, durationMs };
+      }
+      current = undefined;
+    };
+    const subscriptions = [
+      ["tracing:child_process.spawn:start", onStart],
+      ["tracing:child_process.spawn:end", onDone],
+      ["tracing:child_process.spawn:error", onDone],
+    ] as const;
+    for (const [name, listener] of subscriptions) {
+      NodeDiagnosticsChannel.subscribe(name, listener);
+    }
+    return {
+      take: () => {
+        const taken = slowest;
+        slowest = undefined;
+        return taken;
+      },
+      unsubscribe: () => {
+        for (const [name, listener] of subscriptions) {
+          NodeDiagnosticsChannel.unsubscribe(name, listener);
+        }
+      },
+    };
+  }),
+  (watch) => Effect.sync(watch.unsubscribe),
+);
+
+// Missing before Node 22.19 and 23.9, and it throws on a platform libuv cannot read it on.
+const readThreadCpuUsage = (): NodeJS.CpuUsage | undefined => {
+  try {
+    return process.threadCpuUsage?.();
+  } catch {
+    return undefined;
+  }
+};
+
+// Time on CPU, time waiting for one, timeslices; the times in ns.
+const SCHEDSTAT_LINE = /^\d+ (\d+) \d+\s*$/;
+
+/** The run-queue wait in ns from a `schedstat` line. */
+export const parseSchedstatWaitNs = (line: string): number | undefined => {
+  const wait = SCHEDSTAT_LINE.exec(line)?.[1];
+  return wait === undefined ? undefined : Number(wait);
+};
+
+// Linux only. The file covers the main thread alone, and a kernel can be built without it.
+const readThreadWaitNs = (): number | undefined => {
+  try {
+    return parseSchedstatWaitNs(NodeFS.readFileSync("/proc/self/schedstat", "utf8"));
+  } catch {
+    return undefined;
+  }
+};
 
 // Node skips the first gap after a reset, so a stall right at a sample boundary can be missed.
 export const makeNodeSampler = Effect.gen(function* () {
@@ -77,13 +190,18 @@ export const makeNodeSampler = Effect.gen(function* () {
     }),
     (histogram) => Effect.sync(() => histogram.disable()),
   );
+  const spawns = yield* watchSpawns;
   let elu = NodePerfHooks.performance.eventLoopUtilization();
   let usage = process.resourceUsage();
+  let threadUsage = readThreadCpuUsage();
+  let threadWaitNs = readThreadWaitNs();
   let sampledAt = NodePerfHooks.performance.now();
 
   return Effect.sync(() => {
     const nextElu = NodePerfHooks.performance.eventLoopUtilization();
     const nextUsage = process.resourceUsage();
+    const nextThreadUsage = readThreadCpuUsage();
+    const nextThreadWaitNs = readThreadWaitNs();
     const nextSampledAt = NodePerfHooks.performance.now();
     const memory = process.memoryUsage();
     const loop = NodePerfHooks.performance.eventLoopUtilization(nextElu, elu);
@@ -99,6 +217,17 @@ export const makeNodeSampler = Effect.gen(function* () {
         involuntaryContextSwitches:
           nextUsage.involuntaryContextSwitches - usage.involuntaryContextSwitches,
       },
+      threadUsage:
+        threadUsage === undefined || nextThreadUsage === undefined
+          ? undefined
+          : {
+              user: nextThreadUsage.user - threadUsage.user,
+              system: nextThreadUsage.system - threadUsage.system,
+            },
+      threadWaitMs:
+        threadWaitNs === undefined || nextThreadWaitNs === undefined
+          ? undefined
+          : (nextThreadWaitNs - threadWaitNs) / 1e6,
       rssBytes: memory.rss,
       heapUsedBytes: memory.heapUsed,
       elapsedMs: nextSampledAt - sampledAt,
@@ -106,20 +235,24 @@ export const makeNodeSampler = Effect.gen(function* () {
       loadAverage: NodeOS.loadavg()[0] || undefined,
       cpuCount: NodeOS.availableParallelism(),
       sqlite: takeStatementTimings(),
+      slowestSpawn: spawns.take(),
     };
     histogram.reset();
     elu = nextElu;
     usage = nextUsage;
+    threadUsage = nextThreadUsage;
+    threadWaitNs = nextThreadWaitNs;
     sampledAt = nextSampledAt;
     return readings;
   });
 });
 
 export const stallMs = ({ delayMaxNs, activeMs }: EventLoopReadings) => {
-  const delayMs = Math.round(delayMaxNs / 1e6) - RESOLUTION_MS;
+  const gapMs = Math.round(delayMaxNs / 1e6);
   // libuv clocks run during macOS/Windows sleep; idle poll time distinguishes it from stalls.
-  if (delayMs <= STALL_THRESHOLD_MS || activeMs < delayMs) return undefined;
-  return delayMs;
+  // The whole gap meets the threshold, so the undercount does not hide a stall just over it.
+  if (gapMs <= STALL_THRESHOLD_MS || activeMs < gapMs - IDLE_ALLOWANCE_MS) return undefined;
+  return gapMs - RESOLUTION_MS;
 };
 
 // Untraced: it runs inside every 30-second tick, which already has the monitor's own span.
@@ -156,6 +289,11 @@ const sqliteFields = (window: StatementTimings | undefined) => {
         }),
   };
 };
+
+const spawnFields = (spawn: SpawnTiming | undefined) =>
+  spawn === undefined
+    ? {}
+    : { spawnSlowestMs: Math.round(spawn.durationMs), spawnSlowestLabel: spawn.label };
 
 const encodeStallLine = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -198,7 +336,8 @@ export const layerWith = (
         yield* recordGauges(readings);
         const delayMaxMs = stallMs(readings);
         if (delayMaxMs === undefined) return;
-        const { utilization, usage, rssBytes, loadAverage, cpuCount } = readings;
+        const { utilization, usage, threadUsage, threadWaitMs, rssBytes, loadAverage, cpuCount } =
+          readings;
         const now = yield* DateTime.now;
         const detectedAt = DateTime.formatIso(now);
         if (delayMaxMs >= NOTICEABLE_STALL_MS) {
@@ -219,6 +358,17 @@ export const layerWith = (
           utilization: Math.round(utilization * 100) / 100,
           cpuUserMs: Math.round(usage.userCPUTime / 1000),
           cpuSystemMs: Math.round(usage.systemCPUTime / 1000),
+          // The totals above count every thread; these say whether the loop's own was running.
+          ...(threadUsage === undefined
+            ? {}
+            : {
+                threadCpuUserMs: Math.round(threadUsage.user / 1000),
+                threadCpuSystemMs: Math.round(threadUsage.system / 1000),
+              }),
+          // Active time beyond CPU and this wait is time spent blocked, at least: the wait also
+          // counts late wake-ups from idle, which active time leaves out.
+          activeMs: Math.round(readings.activeMs),
+          ...(threadWaitMs === undefined ? {} : { threadWaitMs: Math.round(threadWaitMs) }),
           majorPageFaults: usage.majorPageFault,
           minorPageFaults: usage.minorPageFault,
           involuntaryContextSwitches: usage.involuntaryContextSwitches,
@@ -232,6 +382,7 @@ export const layerWith = (
             time: detectedAt,
             ...attributes,
             ...sqliteFields(readings.sqlite),
+            ...spawnFields(readings.slowestSpawn),
           }).pipe(
             Effect.flatMap((line) => Effect.try(() => stallSink.write(`${line}\n`))),
             Effect.catch(() =>

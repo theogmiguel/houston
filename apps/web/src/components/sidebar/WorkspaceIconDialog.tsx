@@ -1,6 +1,7 @@
 import { ProjectMonogramText, type ProjectIconColor } from "@houston-app/contracts";
 import type { HoustonLayoutWorkspaceIcon } from "@houston-app/contracts/houston/layoutWorkspaces";
 import * as Schema from "effect/Schema";
+import { ChevronRightIcon } from "lucide-react";
 import { createElement, type ReactNode, useState } from "react";
 
 import { useT } from "~/i18n/useT";
@@ -19,15 +20,19 @@ import {
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { WorkspaceMonogram } from "../ui/workspace-icon";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { WorkspaceIconGlyph, WorkspaceMonogram } from "../ui/workspace-icon";
 import {
   WORKSPACE_ICON_EMOJI_TILE_CLS,
   WORKSPACE_ICON_ERROR_HINT_CLS,
   WORKSPACE_ICON_HINT_CLS,
   WORKSPACE_ICON_NO_MATCH_CLS,
+  WORKSPACE_ICON_PREVIEW_CHEVRON_CLS,
+  WORKSPACE_ICON_PREVIEW_CLS,
+  WORKSPACE_ICON_PREVIEW_NAME_CLS,
   WORKSPACE_ICON_SWATCH_CLS,
   WORKSPACE_ICON_SWATCH_DOT_CLS,
-  WORKSPACE_ICON_TILE_CLS,
+  workspaceIconTileCls,
 } from "../ui/workspace-icon-picker-recipes";
 import type { WorkspaceIconChoice } from "./workspaceIconRequest";
 import { WORKSPACE_ICON_COLORS, workspaceIconColorClassName } from "../ui/workspace-icon-colors";
@@ -183,6 +188,11 @@ export default function WorkspaceIconDialog({
         : monogramValid
           ? { kind: "monogram", text: monogram, color }
           : null;
+  const previewIcon: HoustonLayoutWorkspaceIcon =
+    choice ??
+    (mode === "emoji"
+      ? { kind: "emoji", emoji }
+      : { kind: "monogram", text: defaultMonogram(workspaceName), color });
   return (
     <Dialog
       open
@@ -196,6 +206,11 @@ export default function WorkspaceIconDialog({
         </DialogHeader>
         <DialogPanel>
           <div className="flex min-h-0 flex-col gap-3">
+            <div data-workspace-icon-preview="" className={WORKSPACE_ICON_PREVIEW_CLS}>
+              <ChevronRightIcon aria-hidden className={WORKSPACE_ICON_PREVIEW_CHEVRON_CLS} />
+              <WorkspaceIconGlyph icon={previewIcon} className="size-4.5" />
+              <span className={WORKSPACE_ICON_PREVIEW_NAME_CLS}>{workspaceName}</span>
+            </div>
             <ToggleGroup
               aria-label={t("Icon type")}
               value={[mode]}
@@ -211,16 +226,22 @@ export default function WorkspaceIconDialog({
             {mode === "emoji" ? null : (
               <div className="flex flex-wrap gap-1.5" role="group" aria-label={t("Icon color")}>
                 {WORKSPACE_ICON_COLORS.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    aria-label={t(option.label)}
-                    aria-pressed={color === option.value}
-                    className={WORKSPACE_ICON_SWATCH_CLS}
-                    onClick={() => setColor(option.value)}
-                  >
-                    <span className={cn(WORKSPACE_ICON_SWATCH_DOT_CLS, option.className)} />
-                  </button>
+                  <Tooltip key={option.value}>
+                    <TooltipTrigger
+                      render={
+                        <button
+                          type="button"
+                          aria-label={t(option.label)}
+                          aria-pressed={color === option.value}
+                          className={WORKSPACE_ICON_SWATCH_CLS}
+                          onClick={() => setColor(option.value)}
+                        />
+                      }
+                    >
+                      <span className={cn(WORKSPACE_ICON_SWATCH_DOT_CLS, option.className)} />
+                    </TooltipTrigger>
+                    <TooltipPopup side="top">{t(option.label)}</TooltipPopup>
+                  </Tooltip>
                 ))}
               </div>
             )}
@@ -250,18 +271,29 @@ export default function WorkspaceIconDialog({
                       </p>
                     ) : (
                       <TileGrid>
-                        {icons.map((icon) => (
-                          <button
-                            key={icon}
-                            type="button"
-                            aria-label={icon}
-                            aria-pressed={name === icon}
-                            className={cn(WORKSPACE_ICON_TILE_CLS, colorClassName)}
-                            onClick={() => setName(icon)}
-                          >
-                            {createElement(lucideIconByName(icon)!, { className: "size-5" })}
-                          </button>
-                        ))}
+                        {icons.map((icon) => {
+                          const selected = name === icon;
+                          return (
+                            <button
+                              key={icon}
+                              type="button"
+                              aria-label={icon}
+                              aria-pressed={selected}
+                              className={workspaceIconTileCls(selected, colorClassName)}
+                              style={
+                                selected
+                                  ? {
+                                      backgroundColor:
+                                        "color-mix(in srgb, currentColor 13%, transparent)",
+                                    }
+                                  : undefined
+                              }
+                              onClick={() => setName(icon)}
+                            >
+                              {createElement(lucideIconByName(icon)!, { className: "size-5" })}
+                            </button>
+                          );
+                        })}
                       </TileGrid>
                     )}
                   </ScrollArea>

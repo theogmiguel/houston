@@ -61,7 +61,10 @@ export function resolveDesktopUpdateButtonAction(
     return state.availableVersion ? "download" : "none";
   }
   if (state.status === "error") {
-    if (state.errorContext === "download" && state.availableVersion) {
+    if (
+      (state.errorContext === "download" || state.errorContext === "check") &&
+      state.availableVersion
+    ) {
       return "download";
     }
   }

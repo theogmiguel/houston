@@ -10,6 +10,7 @@ import {
 } from "@houston-app/contracts/houston/layoutWorkspaces";
 
 import {
+  appendEmptyLayoutWorkspace,
   findLayoutPane,
   findLayoutTabByContent,
   focusLayoutPane,
@@ -89,14 +90,27 @@ export function nextDefaultWorkspaceName(state: LayoutState): string {
   return `Workspace ${number}`;
 }
 
-/** Go to the empty workspace at the bottom of the stack and name it. It stays after its last tab closes. */
+/**
+ * Go to a new workspace at the end of the list and name it. It stays after its last tab closes.
+ * Only the unused spare at the bottom is taken over, shown if it was hidden; a workspace the user
+ * made, empty or not, hidden or not, keeps its name, id and threads.
+ */
 export function createLayoutWorkspaceNamed(state: LayoutState, name: string): WorkspaceResult {
   const refusal = nameRefusal(name);
   if (refusal) return { state, refusal };
-  const trailing = state.workspaces.at(-1)!;
-  const focused = focusLayoutWorkspace(state, trailing.id);
-  const named = renameLayoutWorkspace(focused, trailing.id, name);
-  return { state: keepLayoutWorkspaceWhenEmpty(named, trailing.id), refusal: null };
+  const last = state.workspaces.at(-1)!;
+  let base = state;
+  let id = last.id;
+  if (!isTrailingBlankWorkspace(last)) {
+    const appended = appendEmptyLayoutWorkspace(state);
+    base = appended.state;
+    id = appended.workspaceId;
+  }
+  const focused = focusLayoutWorkspace(base, id);
+  const named = renameLayoutWorkspace(focused, id, name);
+  // The spare can be a hidden one; the workspace being named must be shown.
+  const shown = setLayoutWorkspaceHidden(named, id, false);
+  return { state: keepLayoutWorkspaceWhenEmpty(shown, id), refusal: null };
 }
 
 export function renameLayoutWorkspaceChecked(
@@ -115,6 +129,15 @@ export function renameLayoutWorkspaceChecked(
   return { state: renameLayoutWorkspace(state, workspaceId, name), refusal: null };
 }
 
+/** The unfocused placeholder workspace at the bottom of the stack, which is not a real workspace. */
+function isTrailingBlankWorkspace(workspace: LayoutWorkspace): boolean {
+  return (
+    isBlankLayoutWorkspace(workspace) &&
+    workspace.keepWhenEmpty !== true &&
+    !isEmptyWorkspaceRetained(workspace.id)
+  );
+}
+
 /**
  * Swap a workspace with the one below (1) or above (-1) without moving focus. The empty workspace
  * at the bottom stays there.
@@ -127,7 +150,12 @@ export function moveLayoutWorkspaceById(
   const index = state.workspaces.findIndex((workspace) => workspace.id === workspaceId);
   const workspace = state.workspaces[index];
   const other = state.workspaces[index + delta];
-  if (!workspace || !other || isBlankLayoutWorkspace(workspace) || isBlankLayoutWorkspace(other)) {
+  if (
+    !workspace ||
+    !other ||
+    isTrailingBlankWorkspace(workspace) ||
+    isTrailingBlankWorkspace(other)
+  ) {
     return state;
   }
   const workspaces = [...state.workspaces];
@@ -266,10 +294,10 @@ export function reorderLayoutWorkspace(
   if (workspaceId === targetId) return state;
   const moving = state.workspaces.find((workspace) => workspace.id === workspaceId);
   const target = state.workspaces.find((workspace) => workspace.id === targetId);
-  if (!moving || !target || isBlankLayoutWorkspace(moving)) return state;
+  if (!moving || !target || isTrailingBlankWorkspace(moving)) return state;
   const rest = state.workspaces.filter((workspace) => workspace.id !== workspaceId);
   let index = rest.indexOf(target) + (side === "after" ? 1 : 0);
-  if (isBlankLayoutWorkspace(rest.at(-1)!)) index = Math.min(index, rest.length - 1);
+  if (isTrailingBlankWorkspace(rest.at(-1)!)) index = Math.min(index, rest.length - 1);
   const workspaces = [...rest.slice(0, index), moving, ...rest.slice(index)];
   return workspaces.every((workspace, i) => workspace === state.workspaces[i])
     ? state

@@ -1,5 +1,5 @@
 // The turn-start context over a replayed two-turn conversation: its statements find /compact and
-// /goal turns through the user-message read model and read attempts and provider turns in index order.
+// /goal turns through the user-message read model and look up runs, attempts and provider turns.
 import { assert, describe, it } from "@effect/vitest";
 import { RunId } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
@@ -54,11 +54,10 @@ describe("the turn-start context", () => {
       const messages = yield* plan("FROM houston_user_messages");
       assert.include(messages.join("\n"), "houston_user_messages_command_idx");
       assert.notInclude(messages.join("\n"), "SCAN orchestration_v2_projection_messages");
-      for (const fragment of [
-        "FROM orchestration_v2_projection_run_attempts",
-        "FROM orchestration_v2_projection_provider_turns",
-      ]) {
-        assert.notInclude((yield* plan(fragment)).join("\n"), "TEMP B-TREE", fragment);
+      // Runs, attempts and provider turns are looked up, never scanned.
+      for (const table of ["runs", "run_attempts", "provider_turns"]) {
+        const lines = yield* plan(`SELECT payload_json FROM orchestration_v2_projection_${table}`);
+        assert.notInclude(lines.join("\n"), `SCAN orchestration_v2_projection_${table}`, table);
       }
       const subagents = (yield* plan("FROM orchestration_v2_projection_subagents")).join("\n");
       assert.include(subagents, "orchestration_v2_projection_subagents_settled_idx");

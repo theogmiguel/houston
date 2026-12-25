@@ -1018,6 +1018,156 @@ it.effect("a send that cannot steer names the modes that deliver it in each thre
   ),
 );
 
+// A thread with one running run and its provider's declared steering support, answered by a
+// mock orchestrator that records the dispatch mode the send chose.
+const steerOrQueueLayer = (
+  scenario: { readonly running: boolean; readonly supportsActiveSteering: boolean },
+  dispatched: Array<Record<string, unknown>>,
+) => {
+  const projectId = ProjectId.make("project:thread-management:steer-or-queue");
+  const threadId = ThreadId.make("thread:thread-management:steer-or-queue");
+  const runId = RunId.make("run:thread-management:steer-or-queue");
+  const attemptId = "attempt:thread-management:steer-or-queue";
+  const messageId = MessageId.make("message:thread-management:steer-or-queue");
+  const providerThreadId = ProviderThreadId.make("provider-thread:steer-or-queue");
+  const providerSessionId = ProviderSessionId.make("session:steer-or-queue");
+  const projection = {
+    thread: {
+      id: threadId,
+      projectId,
+      deletedAt: null,
+      archivedAt: null,
+      modelSelection: { instanceId: ProviderInstanceId.make("codex_work"), model: "test" },
+    },
+    runs: [
+      {
+        id: runId,
+        ordinal: 1,
+        // An idle thread has no run to join; the send's own run is the only one.
+        status: scenario.running ? "running" : "queued",
+        activeAttemptId: scenario.running ? attemptId : null,
+        providerInstanceId: ProviderInstanceId.make("codex_work"),
+        providerThreadId,
+      },
+    ],
+    providerTurns: scenario.running ? [{ runAttemptId: attemptId, status: "running" }] : [],
+    providerThreads: [{ id: providerThreadId, providerSessionId }],
+    providerSessions: [
+      {
+        id: providerSessionId,
+        capabilities: {
+          turns: {
+            supportsActiveSteering: scenario.supportsActiveSteering,
+            supportsInterrupt: true,
+            supportsSteeringByInterruptRestart: true,
+            supportsQueuedMessages: true,
+          },
+        },
+      },
+    ],
+    messages: [{ id: messageId, runId }],
+    turnItems: [
+      {
+        type: "user_message",
+        messageId,
+        inputIntent: scenario.running ? "steer" : "queued_turn",
+      },
+    ],
+  } as unknown as OrchestrationV2ThreadProjection;
+  return {
+    projectId,
+    threadId,
+    messageId,
+    runId,
+    layer: ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadRecords: () => Effect.succeed(projection),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command as unknown as Record<string, unknown>);
+              return { sequence: 1, storedEvents: [] } as never;
+            }),
+        }),
+      ),
+      Layer.provide(
+        ServerSettings.layerTest({
+          providerInstances: {
+            [ProviderInstanceId.make("codex_work")]: { driver: "codex", enabled: true },
+          },
+        }),
+      ),
+      Layer.provideMerge(layerReceiptsTest),
+    ),
+  };
+};
+
+it.effect.each([
+  {
+    name: "steers a running turn whose provider can steer",
+    scenario: { running: true, supportsActiveSteering: true },
+    dispatchMode: (runId: RunId) => ({ type: "steer_active", targetRunId: runId }),
+    steerUnsupported: undefined,
+  },
+  {
+    name: "queues behind a running turn whose provider cannot steer, naming the provider",
+    scenario: { running: true, supportsActiveSteering: false },
+    dispatchMode: () => ({ type: "queue_after_active" }),
+    steerUnsupported: { providerInstanceId: "codex_work" },
+  },
+  {
+    name: "queues, as a plain queue send does, on an idle thread",
+    scenario: { running: false, supportsActiveSteering: true },
+    dispatchMode: () => ({ type: "queue_after_active" }),
+    steerUnsupported: undefined,
+  },
+])("a steer_or_queue send $name", ({ scenario, dispatchMode, steerUnsupported }) => {
+  const dispatched: Array<Record<string, unknown>> = [];
+  const fixture = steerOrQueueLayer(scenario, dispatched);
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const sent = yield* threads.sendToThread({
+      projectId: fixture.projectId,
+      threadId: fixture.threadId,
+      commandId: CommandId.make("command:thread-management:steer-or-queue"),
+      messageId: fixture.messageId,
+      text: "Scheduled prompt",
+      attachments: [],
+      mode: "steer_or_queue",
+      createdBy: "user",
+      creationSource: "server",
+    });
+    expect(dispatched.map((command) => command.dispatchMode)).toEqual([
+      dispatchMode(fixture.runId),
+    ]);
+    expect(sent.steerUnsupported).toEqual(steerUnsupported);
+  }).pipe(Effect.provide(fixture.layer));
+});
+
+it.effect("a steer_or_queue send that starts a fresh context queues without steering", () => {
+  const dispatched: Array<Record<string, unknown>> = [];
+  const fixture = steerOrQueueLayer({ running: true, supportsActiveSteering: true }, dispatched);
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* threads.sendToThread({
+      projectId: fixture.projectId,
+      threadId: fixture.threadId,
+      commandId: CommandId.make("command:thread-management:steer-or-queue-fresh"),
+      messageId: fixture.messageId,
+      text: "Scheduled prompt",
+      attachments: [],
+      mode: "steer_or_queue",
+      freshContext: true,
+      createdBy: "user",
+      creationSource: "server",
+    });
+    expect(dispatched.map((command) => command.dispatchMode)).toEqual([
+      { type: "queue_after_active" },
+    ]);
+  }).pipe(Effect.provide(fixture.layer));
+});
+
 const outputSchema = {
   type: "object",
   properties: { verdict: { type: "string" } },

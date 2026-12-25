@@ -57,6 +57,8 @@ import { startDocumentLanguageSync } from "./i18n/documentLanguage";
 import { primaryServerConfigAtom } from "./state/server";
 import { environmentShell } from "./state/shell";
 import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
+import { installThreadFocusRecorder } from "./threads/recentThreads";
+import { installThreadSwitcher } from "./threads/threadSwitcher";
 import { startWorkspaceFocus } from "./lib/workspaceFocus";
 import { installCommandPaletteCommands } from "./shortcuts/commandPaletteCommands";
 import { registerOpenFavoriteEditorCommand } from "./components/chat/OpenInPickerShortcut";
@@ -204,6 +206,8 @@ export function startAppServices(): AppRouter {
   if (isDesktopHost) startElectronBrowserHost();
   startBrowserProfileReporting();
   installChatRouteCommands(router);
+  installThreadFocusRecorder();
+  installThreadSwitcher(router);
   installCommandPaletteCommands(router);
   registerOpenFavoriteEditorCommand();
   startThreadOverlayRetention(router);

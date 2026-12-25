@@ -17,6 +17,7 @@ import {
   type ThreadContextRecord,
   type ThreadId,
 } from "@houston-app/contracts";
+import { unwrapSkillBlocks } from "@houston-app/shared/composerSkillBlock";
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 import {
   restoreAttachmentOnlyBootstrapPrompt,
@@ -95,7 +96,8 @@ async function submitQueuedRunEdit(input: {
   readonly editQueuedRun: ReturnType<typeof useEditQueuedRunCommand>;
 }): Promise<string | null> {
   const { environmentId, draftTarget, editing, content } = input;
-  const editText = content.prompt.trim();
+  // An expanded skill is saved as its text, not as the fenced block that kept it editable.
+  const editText = unwrapSkillBlocks(content.prompt).trim();
   const newAttachments = [...content.images, ...content.files];
   const uploadFiles = async (files: ReadonlyArray<ComposerFileAttachment>) => {
     const validateFiles = () => {

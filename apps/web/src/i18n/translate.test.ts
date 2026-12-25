@@ -72,8 +72,8 @@ describe("catalogues", () => {
 
 describe("translate", () => {
   it("returns the Brazilian Portuguese string for a known key", () => {
-    expect(translate("pt-BR", "General")).toBe(CATALOGUES["pt-BR"].General);
-    expect(translate("pt-BR", "General")).not.toBe("General");
+    expect(translate("pt-BR", "Settings")).toBe(CATALOGUES["pt-BR"].Settings);
+    expect(translate("pt-BR", "Settings")).not.toBe("Settings");
   });
 
   it("returns the source text in English", () => {

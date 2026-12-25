@@ -98,21 +98,43 @@ const PKEXEC_AUTHORIZATION_EXIT_CODES: ReadonlySet<number> = new Set([126, 127])
 const isPkexecAuthorizationExit = (command: string, exitCode: number | null): boolean =>
   command === "pkexec" && exitCode !== null && PKEXEC_AUTHORIZATION_EXIT_CODES.has(exitCode);
 
+const summarizeDebStderr = (stderr: string): string | undefined => {
+  const line = stderr
+    .split(/[\r\n]+/)
+    .map((entry) => entry.trim())
+    .find((entry) => entry.length > 0);
+  return line ? line.slice(0, 240) : undefined;
+};
+
+// Only retry with `apt-get install -f -y` when dpkg actually reported unmet dependencies.
+// Otherwise a failed dpkg (e.g. dpkg lock held by unattended-upgrades) would trigger a second
+// password prompt and `apt-get install -f -y` would exit 0 with nothing upgraded.
+const DEB_DEPENDENCY_ERROR_PATTERN = /depend|abhängig|зависим/i;
+
 export class DebInstallCommandError extends Schema.TaggedError<DebInstallCommandError>()(
   "DebInstallCommandError",
   {
     command: Schema.String,
     exitCode: Schema.NullOr(Schema.Number),
+    stderr: Schema.optional(Schema.String),
   },
 ) {
   get authorizationDenied(): boolean {
     return isPkexecAuthorizationExit(this.command, this.exitCode);
   }
 
+  get hasDependencyError(): boolean {
+    return this.stderr !== undefined && DEB_DEPENDENCY_ERROR_PATTERN.test(this.stderr);
+  }
+
   override get message(): string {
-    return this.authorizationDenied
-      ? `pkexec exited with code ${this.exitCode} (expected 0): the authentication dialog was dismissed or authorization was refused, so the update was not installed.`
-      : `${this.command} exited with code ${this.exitCode ?? "null"} (expected 0) while installing the .deb update.`;
+    const detail = this.stderr ? summarizeDebStderr(this.stderr) : undefined;
+    if (this.authorizationDenied) {
+      return this.exitCode === 127
+        ? `pkexec exited with code 127 (expected 0): authorization was refused or no polkit authentication agent is running, so the update was not installed.${detail ? ` (${detail})` : ""}`
+        : `pkexec exited with code ${this.exitCode} (expected 0): the authentication dialog was dismissed or authorization was refused, so the update was not installed.`;
+    }
+    return `${this.command} exited with code ${this.exitCode ?? "null"} (expected 0) while installing the .deb update${detail ? `: ${detail}` : "."}`;
   }
 }
 
@@ -161,7 +183,14 @@ const runWithSudoInBackground = (
     child.once("close", (status) => {
       if (status === 0) return resolve();
       updater._logger.error(stderr);
-      reject(new DebInstallCommandError({ command: cmd, exitCode: status }));
+      const trimmedStderr = stderr.trim();
+      reject(
+        new DebInstallCommandError({
+          command: cmd,
+          exitCode: status,
+          ...(trimmedStderr.length > 0 ? { stderr: trimmedStderr.slice(0, 1024) } : {}),
+        }),
+      );
     });
   });
 };
@@ -201,7 +230,12 @@ const installDebInBackground = async (
   try {
     await runWithSudoInBackground(module, updater, installCommand).catch((error: unknown) => {
       if (installCommand[0] !== "dpkg") throw error;
-      if (isDebInstallCommandError(error) && error.authorizationDenied) throw error;
+      if (
+        isDebInstallCommandError(error) &&
+        (error.authorizationDenied || !error.hasDependencyError)
+      ) {
+        throw error;
+      }
       updater._logger.warn(String(error instanceof Error ? error.message : error));
       updater._logger.warn(
         "dpkg installation failed, trying to fix broken dependencies with apt-get",

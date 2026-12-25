@@ -21,7 +21,6 @@ import {
 import { Alert } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
-import { ThemeSearchSection } from "./ThemeSearchSection";
 
 /**
  * The guard runs on the size before the bytes are ever read: a large file
@@ -62,13 +61,14 @@ function escapeJsonHtml(value: string): string {
 
 const HIGHLIGHT_JSON_PATTERN = /^\s*:/;
 
+const JSON_TOKEN_PATTERN =
+  /"(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
+
 function highlightJson(value: string): string {
-  const tokenPattern =
-    /"(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g;
   let highlighted = "";
   let cursor = 0;
 
-  for (const match of value.matchAll(tokenPattern)) {
+  for (const match of value.matchAll(JSON_TOKEN_PATTERN)) {
     const token = match[0];
     const index = match.index ?? 0;
     highlighted += escapeJsonHtml(value.slice(cursor, index));
@@ -155,7 +155,7 @@ export function ThemeImportDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   // Each opening is a fresh session: its body remounts with clean state, and
-  // closing aborts every read, search, and install the session started.
+  // closing aborts every read the session started.
   const [session, setSession] = useState(() => ({
     open,
     id: 0,
@@ -179,9 +179,9 @@ export function ThemeImportDialog({
         else close();
       }}
     >
-      <DialogPopup className="max-w-3xl overflow-hidden">
+      <DialogPopup className="max-w-xl overflow-hidden">
         <DialogHeader>
-          <DialogTitle>Add a theme</DialogTitle>
+          <DialogTitle>Import a theme</DialogTitle>
         </DialogHeader>
         <ThemeImportBody
           key={session.id}
@@ -425,22 +425,6 @@ function ThemeImportBody({
 
   return (
     <DialogPanel>
-      <ThemeSearchSection
-        onInstalled={(themes, context) => {
-          onImportedMany(themes, context);
-          onClose();
-        }}
-        signal={signal}
-      />
-
-      <div className="flex items-center gap-3" aria-hidden>
-        <div className="h-px flex-1 bg-border" />
-        <span className="text-muted-foreground text-2xs uppercase tracking-wider">
-          or import a file
-        </span>
-        <div className="h-px flex-1 bg-border" />
-      </div>
-
       {(() => {
         const dropHandlers = {
           onDragEnter: (event: DragEvent<HTMLDivElement>) => {

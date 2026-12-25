@@ -143,6 +143,7 @@ const EMPTY_CAPABILITIES = createModelCapabilities({ optionDescriptors: [] });
 const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
   provider: DRIVER_KIND,
   packageName: null,
+  manualReason: "registry agents share no update command Houston can run",
 });
 
 function modelsFromDiscovery(

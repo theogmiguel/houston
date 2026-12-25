@@ -1,8 +1,8 @@
 # Pull requests
 
 Open **Pull requests** from the command palette (**Open pull requests**) or a new tab's
-**Open a page** list. In a thread, `Ctrl+Shift+K` copies the current request number. The page has
-two views: **Requests** and **Merge queue**.
+**Open a page** list. In a thread, `Ctrl+Shift+K` copies the current request number. The page
+lists the requests, and **Merge queue** at its right opens the queue.
 
 ## Issues
 
@@ -42,7 +42,7 @@ the issues they work on with the `link_issue` tool, and can list, read, file and
 and change their state through the other issue tools.
 
 To list a Linear team's or a Notion data source's issues beside a project's, connect the
-tracker under **Settings ? Source control**, then choose the team or data source for that
+tracker under **Settings ▸ Connections ▸ Source control and issue trackers**, then choose the team or data source for that
 project there. A Notion binding also maps the data source's title, status and optional
 description, assignee, labels and pull request URL properties; its status options are the
 issue states, in the data source's own order, and a status group named Complete closes one.
@@ -52,9 +52,19 @@ those project bindings.
 
 ## Requests
 
-Requests lists the pull requests of the projects in scope. Search by title, branch, author,
-number or `label:bug`; filter by state, involvement and draft; sort the result. A row shows
-its project, checks and review state.
+The page lists the pull requests of the projects in scope, grouped by who has to act:
+
+- **Your turn** — yours that can merge, or whose checks fail, conflict or got changes requested,
+  and others' that ask for your review. The row offers the step: **Merge**, **Fix** or
+  **Review**.
+- **Waiting on others** — waiting for a review, for checks or for their author.
+- **Drafts**, and **Merged and closed** when the state filter shows them.
+
+Search by title, branch, author, number or `label:bug`. State and project have their own menus;
+**Filter** holds involvement, author, label, checks, sorting, saved filters and the refresh. When
+no source can be read, the page gives each host's reason and opens the source control settings.
+
+Involvement narrows the list, and starts at **Everyone**:
 
 - **Mine** — pull requests you authored.
 - **Review requested** — pull requests that ask for your review.
@@ -67,19 +77,23 @@ A project cloned from a fork, with an `upstream` remote beside `origin`, lists e
 request of the `origin` repository and, from the `upstream` repository, only the ones you
 authored or were asked to review.
 
-Open a request to read it in the right panel:
+Open a request to read it in a tab of its own or beside the list. The card with the next step
+(merge, fix, resolve, mark ready) leads a narrow tab and sits at the right of a wide one, with the
+open comments, changed files, reviewers and labels:
 
-- **Summary** — description, branches, reviewers and merge readiness. Where you can edit the
-  description, you can also tick its checkboxes here.
-- **Guide** — appears when review guides are turned on in **Settings ▸ Source control**.
-- **Timeline** — comments and review activity.
-- **Files** — the diff; each file carries a **Viewed** toggle. A viewed file that changes
-  after a new push reads unviewed and shows **Changed since viewed**.
+- **Conversation** — the description, then commits, comments and reviews in the order they
+  happened. A review holds the line comments that came with it, and a resolved conversation folds
+  to one line. Older activity loads 50 items at a time. Where you can edit the description, you
+  can also tick its checkboxes here.
+- **Guide** — appears when review guides are turned on in **Settings ▸ Threads ▸ Commits and merging ▸ Review guides (beta)**.
+- **Files** — the diff; each file carries a **Viewed** toggle. Files start open, except viewed
+  and generated ones and those over 500 changed lines. A viewed file that changes after a new
+  push reads unviewed and shows **Changed since viewed**.
 - **Checks** — checks with their state; a failing check can show its available log.
 - **Queue** — appears when the request is in the merge queue; see below.
 
-The **Filter** menu on the Summary's comments shows or hides **Bot comments** and **Resolved or
-dismissed** items, both hidden by default; the button says how many items are hidden. A comment counts as a bot's when GitHub reports its author as an app. A discussion
+The request's **…** menu shows or hides **Bot comments** (hidden by default) and **Resolved or
+dismissed** items, and lists the conversation **Newest first**. A comment counts as a bot's when GitHub reports its author as an app. A discussion
 counts as a bot's until a person replies.
 
 The merge box offers the methods the repository allows: squash, merge commit or rebase. It
@@ -125,7 +139,7 @@ moved, the base moved or a gate fails, nothing merges. To merge another queued r
 
 ### Verification and automatic merging
 
-Set the queue up in **Settings ▸ Projects ▸ Merge queue**:
+Set the queue up in **Settings ▸ Threads ▸ Project details ▸ Merge queue**:
 
 - **Verification command** — the command that proves a request works, such as
   `cargo nextest run`. It is stored in Houston, never read from the repository, so a request
@@ -148,16 +162,16 @@ reason. Pushing a new commit to the branch puts it back in line; **Retry** does 
 the same commit. **Hand to a new thread** opens a thread in the request's worktree with the
 failure as its first message.
 
-**Pause** on the queue view or in Settings, or the command palette's pause command, stops
+**Pause** on the queue view or in **Settings ▸ Threads ▸ Project details**, or the command palette's pause command, stops
 pushes and merges at once; entries keep their place. Every push and merge the queue makes is
-logged under **Merge history** in Settings. **Revert** on a merge opens a revert pull request
+logged under **Merge history** there. **Revert** on a merge opens a revert pull request
 on GitHub; Houston never pushes to the base to undo a merge.
 
 When the queue merged or parked requests on its own, one notice at the top says how many,
 with **Acknowledge** to dismiss it.
 
 A pull request Houston cannot read from its host shows no state. A private Bitbucket
-repository without API credentials in **Settings ▸ Source control** is one example. An agent
+repository without API credentials in **Settings ▸ Connections ▸ Source control and issue trackers** is one example. An agent
 that links or watches such a request is told so, and a watch on it stops at once with a notice
 that names what the host needs.
 
@@ -168,5 +182,5 @@ read the request again.
 ## What leaves the machine
 
 Reads, merges, reviews and reverts use your Git credentials and the repository's host
-through the source control integration configured in **Settings ▸ Source control**. Nothing
+through the source control integration configured in **Settings ▸ Connections ▸ Source control and issue trackers**. Nothing
 is sent to Houston.

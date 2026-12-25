@@ -21,6 +21,7 @@ import {
 import { useEnvironment } from "../../state/environments";
 import { ChevronDownIcon, FolderClosedIcon, SquareArrowOutUpRightIcon } from "lucide-react";
 
+import { Button } from "../ui/button";
 import { Group, GroupSeparator } from "../ui/group";
 import {
   Menu,
@@ -213,13 +214,17 @@ export const OpenInPicker = memo(function OpenInPicker({
   enableShortcut = true,
   displayMode = "toolbar",
   revealFileManager = false,
+  omitPreferred = false,
 }: {
   environmentId: EnvironmentId;
   keybindings: ResolvedKeybindingsConfig;
   availableEditors: ReadonlyArray<EditorId>;
   openInCwd: string | null;
   openInCwdIsFile?: boolean;
-  presentation?: "toolbar" | "menu";
+  /** "bar" is the one-click text button of a surface bar, with the editor list elsewhere. */
+  presentation?: "toolbar" | "menu" | "bar";
+  /** Leaves the preferred editor out of the menu, when a button beside it already opens it. */
+  omitPreferred?: boolean;
   compact?: boolean;
   enableShortcut?: boolean;
   displayMode?: "toolbar" | "panel";
@@ -330,7 +335,7 @@ export const OpenInPicker = memo(function OpenInPicker({
   if (presentation === "menu") {
     return (
       <>
-        {primaryOption && (
+        {primaryOption && !omitPreferred && (
           <MenuItem
             density={presentation === "menu" ? "touch" : "default"}
 
@@ -355,6 +360,31 @@ export const OpenInPicker = memo(function OpenInPicker({
     );
   }
 
+  const openPreferred = () => {
+    if (!preferredEditor) return;
+    const label = editorLabelForPlatform(preferredEditor, navigator.platform);
+    void openInEditor(preferredEditor).then((opened) => {
+      announceOpenInEditor(label, opened);
+    });
+  };
+  const shortcutTarget =
+    enableShortcut && !backgroundThread ? { [OPEN_FAVORITE_EDITOR_ATTRIBUTE]: "" } : {};
+
+  if (presentation === "bar") {
+    return (
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost-muted"
+        disabled={!preferredEditor || !openInCwd || !canOpenEditor}
+        {...shortcutTarget}
+        onClick={openPreferred}
+      >
+        Open in editor
+      </Button>
+    );
+  }
+
   return (
     <ActionGroup
       aria-label="Open in editor"
@@ -370,14 +400,8 @@ export const OpenInPicker = memo(function OpenInPicker({
         part="primary"
         panel={isPanel}
         disabled={!preferredEditor || !openInCwd || !canOpenEditor}
-        {...(enableShortcut && !backgroundThread ? { [OPEN_FAVORITE_EDITOR_ATTRIBUTE]: "" } : {})}
-        onClick={() => {
-          if (!preferredEditor) return;
-          const label = editorLabelForPlatform(preferredEditor, navigator.platform);
-          void openInEditor(preferredEditor).then((opened) => {
-            announceOpenInEditor(label, opened);
-          });
-        }}
+        {...shortcutTarget}
+        onClick={openPreferred}
       >
         {primaryOption?.Icon ? (
           <primaryOption.Icon

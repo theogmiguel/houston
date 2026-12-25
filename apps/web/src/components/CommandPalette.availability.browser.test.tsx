@@ -13,7 +13,14 @@ import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import { act, render } from "../../test/render";
 import { openCommandPalette } from "../commandPaletteBus";
 import { useCommandPaletteStore } from "../commandPaletteStore";
-import { createLayoutState } from "../layout/layoutModel";
+import { DraftId } from "../composerDraftStore";
+import {
+  createLayoutState,
+  findLayoutTabByContent,
+  focusLayoutWorkspace,
+  openLayoutTab,
+} from "../layout/layoutModel";
+import { createLayoutWorkspaceNamed, listLayoutWorkspaces } from "../layout/layoutWorkspaces";
 import { useLayoutStore } from "../layout/layoutStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { CommandPalette } from "./CommandPaletteShell";
@@ -26,6 +33,7 @@ const state = vi.hoisted(() => ({
   providers: new Map() as ReadonlyMap<string, ReadonlyArray<unknown>>,
   activeDraftThread: null as unknown,
   queueSnapshot: null as unknown,
+  openedDraft: null as unknown,
 }));
 
 vi.mock("@effect/atom-react", async (original) => ({
@@ -47,7 +55,7 @@ vi.mock("../hooks/useScratchProject", () => ({
   useScratchProject: () => ({
     scratchEnvironmentId: () => "local",
     scratchWorkspaceRootFor: () => "/home/user/.houston/v2/scratch",
-    startScratchThread: async () => undefined,
+    startScratchThread: async () => state.openedDraft,
   }),
 }));
 const openAddProjectDialog = vi.hoisted(() => vi.fn());
@@ -61,7 +69,7 @@ vi.mock("../hooks/useHandleNewThread", () => ({
     activeDraftThread: state.activeDraftThread,
     activeThread: null,
     defaultProjectRef: null,
-    handleNewThread: async () => undefined,
+    handleNewThread: async () => state.openedDraft,
   }),
   useNewThreadHandler: () => async () => undefined,
 }));
@@ -391,6 +399,40 @@ describe("new-thread project picker", () => {
       .toMatch(/^No project/);
     await userEvent.keyboard("{ArrowUp}");
     await expect.poll(() => fixedRow("Add project…")).toBe(true);
+  });
+
+  it.each([
+    { choice: "atlas-api", rows: ["atlas-api"] },
+    { choice: "No project", rows: ["atlas-api", "Add project…", "No project"] },
+  ])("opens $choice in the workspace the picker was asked from", async ({ choice, rows }) => {
+    resetPalette();
+    activeUser();
+    state.projects = [realProject, scratchProject];
+    const draftId = DraftId.make("draft-picked");
+    state.openedDraft = { draftId };
+    const started = openLayoutTab(createLayoutState(), {
+      kind: "chat",
+      target: { kind: "draft", draftId: DraftId.make("draft-elsewhere") },
+    });
+    const layout = createLayoutWorkspaceNamed(started, "Docs").state;
+    const [other, docs] = listLayoutWorkspaces(layout);
+    useLayoutStore.setState({ layout: focusLayoutWorkspace(layout, other!.id) });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    await act(() => openCommandPalette({ open: "new-thread-in", workspaceId: docs!.id }));
+
+    await expect.element(page.getByText(choice, { exact: true })).toBeInTheDocument();
+    const active = () =>
+      document.querySelector('[data-slot="command-item"][data-active]')?.textContent ?? "";
+    for (const row of rows) {
+      await userEvent.keyboard("{ArrowDown}");
+      await expect.poll(active).toContain(row);
+    }
+    await userEvent.keyboard("{Enter}");
+
+    const draft = { kind: "chat", target: { kind: "draft", draftId } } as const;
+    await expect
+      .poll(() => findLayoutTabByContent(useLayoutStore.getState().layout, draft)?.workspace.name)
+      .toBe("Docs");
   });
 
   it("answers a search with no match by selecting Add project…", async () => {

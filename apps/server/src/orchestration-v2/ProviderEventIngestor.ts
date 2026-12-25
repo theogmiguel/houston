@@ -219,6 +219,11 @@ export interface ProviderEventIngestorV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2DomainEvent>, ProviderEventIngestorV2Error>;
   readonly ingestNormalized: (
     input: ProviderEventIngestInput & {
+      /**
+       * Houston: the earlier events of the same provider update, stored before `event` in its
+       * transaction. Items, their nodes and messages have no work after the write.
+       */
+      readonly precedingEvents?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>;
       readonly writeIfRunCurrent?: {
         readonly runId: RunId;
         readonly activeAttemptId: RunAttemptId;
@@ -843,7 +848,11 @@ export const layer: Layer.Layer<
           function* (input) {
             // Resolved once, so the failure item and the account window carry the same reset.
             const goLimitResetAt = yield* resolveGoLimitResetAt(input);
-            const events = yield* normalizeEvent(input, goLimitResetAt);
+            const events: Array<OrchestrationV2DomainEvent> = [];
+            for (const event of input.precedingEvents ?? []) {
+              events.push(...(yield* normalizeEvent({ ...input, event }, null)));
+            }
+            events.push(...(yield* normalizeEvent(input, goLimitResetAt)));
             if (events.length === 0) {
               return [];
             }

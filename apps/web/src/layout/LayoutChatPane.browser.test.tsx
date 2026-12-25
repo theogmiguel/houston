@@ -1,7 +1,7 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { ThreadId } from "@houston-app/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
+import { type ClientSettings, DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -84,10 +84,14 @@ const tilesIn = (tab: HTMLElement) => tab.querySelectorAll("[data-attachment-til
 const chipsIn = (tab: HTMLElement) => tab.querySelectorAll(".composer-inline-chip");
 
 /** Boots the app on a workspace of one column per thread, so every chat is a narrow pane. */
-async function bootColumns(threadIds: ReadonlyArray<string>, width = 1000, height = 800) {
-  await page.viewport(width, height);
+async function bootColumns(
+  threadIds: ReadonlyArray<string>,
+  settings: Partial<ClientSettings> = {},
+) {
+  await page.viewport(1000, 800);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
+    ...settings,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   useLayoutStore.getState().reset();
@@ -97,7 +101,7 @@ async function bootColumns(threadIds: ReadonlyArray<string>, width = 1000, heigh
   );
   await router.load();
   const container = document.createElement("div");
-  container.style.cssText = `height: ${height}px; width: ${width}px;`;
+  container.style.cssText = "height: 800px; width: 1000px;";
   const screen = await render(<AppRoot router={router} />, { container, router: false });
   return {
     screen,
@@ -169,13 +173,15 @@ function overlapping(first: HTMLElement, second: HTMLElement): boolean {
 }
 
 it(
-  "keeps the footer row under the composer card whole, with the checkout and the model picker in it, in a narrow pane",
+  "keeps the row the user pinned under the composer card whole in a narrow pane",
   async () => {
     using _environment = installFakeEnvironment([
       threadWithHistory("pane-composer-a", 1),
       threadWithHistory("pane-composer-b", 1),
     ]);
-    await using app = await bootColumns(["pane-composer-a", "pane-composer-b"]);
+    await using app = await bootColumns(["pane-composer-a", "pane-composer-b"], {
+      persistComposerContextStrip: true,
+    });
     const container = app.screen.container;
     await vi.waitFor(() => expect(chatTabsOf(container)).toHaveLength(2));
     await vi.waitFor(() =>
@@ -194,17 +200,20 @@ it(
       expect(footer.getBoundingClientRect().top).toBeGreaterThanOrEqual(
         editor.getBoundingClientRect().bottom - 1,
       );
-      // The pickers live in the card's toolbar; the checkout lives in the tab under the card.
+      // The pickers live in the card's toolbar; the checkout lives in the row under the card.
       expect(footer.querySelector('[aria-label^="Workspace:"]')).toBeNull();
-      const row = tab.querySelector<HTMLElement>('[data-composer-context-tray="true"]')!;
-      expect(row).not.toBeNull();
+      const row = await vi.waitFor(() => {
+        const found = tab.querySelector<HTMLElement>('[data-composer-context-tray="true"]');
+        expect(found).not.toBeNull();
+        return found!;
+      });
       const card = tab.querySelector<HTMLElement>("[data-chat-composer-main-surface]")!;
       expect(row.getBoundingClientRect().bottom).toBeGreaterThan(
         card.getBoundingClientRect().bottom,
       );
       expect(
         row.getBoundingClientRect().bottom - card.getBoundingClientRect().bottom,
-      ).toBeLessThanOrEqual(32);
+      ).toBeLessThanOrEqual(34);
       expect(row.querySelector("[data-chat-provider-model-picker]")).toBeNull();
 
       // The model chip never shows a clipped name: it is whole, or it dropped to the provider

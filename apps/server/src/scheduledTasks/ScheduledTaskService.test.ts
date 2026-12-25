@@ -566,6 +566,189 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
+const deliveryTestLayer = (options: {
+  readonly sends: Ref.Ref<Array<{ readonly mode: string; readonly freshContext?: boolean }>>;
+  readonly steerUnsupported: Ref.Ref<string | undefined>;
+}) =>
+  ScheduledTaskService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ManagedPolicy.layerTest(),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed({ deletedAt: null } as never),
+          sendToThread: (input) =>
+            Effect.gen(function* () {
+              yield* Ref.update(options.sends, (all) => [
+                ...all,
+                {
+                  mode: input.mode,
+                  ...(input.freshContext === undefined ? {} : { freshContext: input.freshContext }),
+                },
+              ]);
+              const unsupported = yield* Ref.get(options.steerUnsupported);
+              return (
+                unsupported === undefined
+                  ? {}
+                  : { steerUnsupported: { providerInstanceId: unsupported } }
+              ) as never;
+            }),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        NodeCrypto.layer,
+        Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+      ),
+    ),
+  );
+
+const deliveryTaskInput = {
+  id: ScheduledTaskId.make("task:delivery"),
+  title: "Nudge",
+  prompt: "Check progress",
+  enabled: true,
+  schedule: { type: "interval", everyMs: 60_000 },
+  projectId: ProjectId.make("project:test"),
+  threadId: ThreadId.make("thread:delivery"),
+  workspaceStrategy: { type: "root" },
+  modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+  runtimeMode: "full-access",
+  interactionMode: "default",
+} as const;
+
+it.effect("a steer task sends steer_or_queue; a queue task and a task without delivery queue", () =>
+  Effect.gen(function* () {
+    const sends = yield* Ref.make<Array<{ readonly mode: string }>>([]);
+    const steerUnsupported = yield* Ref.make<string | undefined>(undefined);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const sql = yield* SqlClient.SqlClient;
+      const modes = () => Ref.get(sends).pipe(Effect.map((all) => all.map((send) => send.mode)));
+
+      const created = yield* service.upsert({ ...deliveryTaskInput, delivery: "steer" });
+      assert.equal(created.task.delivery, "steer");
+      yield* service.runNow({ id: deliveryTaskInput.id });
+      assert.deepEqual(yield* modes(), ["steer_or_queue"]);
+
+      // An edit that sends no delivery keeps the stored one.
+      const kept = yield* service.upsert({ ...deliveryTaskInput, title: "Nudge again" });
+      assert.equal(kept.task.delivery, "steer");
+
+      const queued = yield* service.upsert({ ...deliveryTaskInput, delivery: "queue" });
+      assert.equal(queued.task.delivery, "queue");
+      yield* service.runNow({ id: deliveryTaskInput.id });
+      assert.deepEqual(yield* modes(), ["steer_or_queue", "queue"]);
+
+      // A row written without a delivery holds the column default and queues.
+      yield* insertRow(
+        sql,
+        { id: "task:legacy", next: null, enabled: 1, status: "never" },
+        "2026-09-09T12:00:00.000Z",
+      );
+      const legacy = (yield* service.list()).tasks.find((task) => task.id === "task:legacy");
+      assert.equal(legacy?.delivery, "queue");
+      assert.equal(legacy?.lastRunNote, null);
+      const created2 = yield* service.upsert({
+        ...deliveryTaskInput,
+        id: ScheduledTaskId.make("task:delivery:new"),
+      });
+      assert.equal(created2.task.delivery, "queue");
+      yield* service.runNow({ id: created2.task.id });
+      assert.deepEqual(yield* modes(), ["steer_or_queue", "queue", "queue"]);
+    }).pipe(Effect.provide(deliveryTestLayer({ sends, steerUnsupported })));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "a steer run queued for a provider that cannot steer records why, and the next run clears it",
+  () =>
+    Effect.gen(function* () {
+      const sends = yield* Ref.make<Array<{ readonly mode: string }>>([]);
+      const steerUnsupported = yield* Ref.make<string | undefined>("opencode_main");
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* service.upsert({ ...deliveryTaskInput, delivery: "steer" });
+
+        const first = yield* service.runNow({ id: deliveryTaskInput.id });
+        assert.equal(first.task.lastRunStatus, "succeeded");
+        assert.equal(first.task.lastRunError, null);
+        assert.equal(
+          first.task.lastRunNote,
+          "Queued behind the running turn: provider opencode_main cannot steer an active turn.",
+        );
+        const stored = (yield* service.list()).tasks.find((task) => task.id === first.task.id);
+        assert.equal(stored?.lastRunNote, first.task.lastRunNote);
+
+        // An edit leaves the last run's record alone.
+        const edited = yield* service.upsert({
+          ...deliveryTaskInput,
+          delivery: "steer",
+          title: "Renamed",
+        });
+        assert.equal(edited.task.lastRunNote, first.task.lastRunNote);
+
+        yield* Ref.set(steerUnsupported, undefined);
+        const second = yield* service.runNow({ id: deliveryTaskInput.id });
+        assert.equal(second.task.lastRunNote, null);
+      }).pipe(Effect.provide(deliveryTestLayer({ sends, steerUnsupported })));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("steer delivery is refused for a new-thread task, naming both values", () =>
+  Effect.gen(function* () {
+    const sends = yield* Ref.make<Array<{ readonly mode: string }>>([]);
+    const steerUnsupported = yield* Ref.make<string | undefined>(undefined);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const refused = yield* Effect.flip(
+        service.upsert({
+          ...deliveryTaskInput,
+          threadId: undefined,
+          threadMode: "new_thread",
+          delivery: "steer",
+        }),
+      );
+      assert.isTrue(isScheduledTaskError(refused));
+      assert.include(refused.message, 'Delivery "steer"');
+      assert.include(refused.message, 'thread mode "new_thread"');
+      assert.deepEqual((yield* service.list()).tasks, []);
+    }).pipe(Effect.provide(deliveryTestLayer({ sends, steerUnsupported })));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("steer delivery is refused for a fresh-session task, naming both values", () =>
+  Effect.gen(function* () {
+    const sends = yield* Ref.make<Array<{ readonly mode: string }>>([]);
+    const steerUnsupported = yield* Ref.make<string | undefined>(undefined);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const refused = yield* Effect.flip(
+        service.upsert({ ...deliveryTaskInput, threadMode: "fresh_session", delivery: "steer" }),
+      );
+      assert.isTrue(isScheduledTaskError(refused));
+      assert.include(refused.message, 'Delivery "steer"');
+      assert.include(refused.message, 'thread mode "fresh_session"');
+      assert.deepEqual((yield* service.list()).tasks, []);
+
+      // The stored mode counts when an edit changes only one side.
+      yield* service.upsert({ ...deliveryTaskInput, threadMode: "fresh_session" });
+      const steerEdit = yield* Effect.flip(
+        service.upsert({ ...deliveryTaskInput, delivery: "steer" }),
+      );
+      assert.include(steerEdit.message, 'thread mode "fresh_session"');
+      yield* service.upsert({ ...deliveryTaskInput, threadMode: "continue", delivery: "steer" });
+      const modeEdit = yield* Effect.flip(
+        service.upsert({ ...deliveryTaskInput, threadMode: "fresh_session" }),
+      );
+      assert.include(modeEdit.message, 'Delivery "steer"');
+      assert.equal((yield* service.list()).tasks[0]?.delivery, "steer");
+    }).pipe(Effect.provide(deliveryTestLayer({ sends, steerUnsupported })));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
 it.effect("a first run whose thread was deleted before it bound removes the task", () =>
   Effect.gen(function* () {
     const layer = ScheduledTaskService.layer.pipe(

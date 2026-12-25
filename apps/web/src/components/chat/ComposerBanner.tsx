@@ -140,7 +140,7 @@ function Root({
           ? [
               "[--composer-banner-icon-column:--spacing(5)] [--composer-banner-padding-block:--spacing(1.25)]",
               inCard === "drawer"
-                ? "bg-(--pane-head) px-0 py-0"
+                ? "px-0 py-0"
                 : "px-2.5 py-1.25 [&>[data-composer-banner-row]]:min-h-8.5 [&>[data-composer-banner-row]]:gap-x-2",
             ]
           : [

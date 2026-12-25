@@ -6,12 +6,13 @@ import {
   sourceControlClients,
 } from "@houston-app/client-runtime/source-control-clients";
 
+import { cn } from "~/lib/utils";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { PR_TITLE_CLS } from "../ui/pull-request-page-recipes";
 import { PullRequestDetailTitleRow } from "./PullRequestDetailLayout";
 import { PullRequestEditButton } from "./PullRequestEditButton";
 import { readableFailure } from "./pullRequestDetail.logic";
@@ -69,16 +70,7 @@ export function PullRequestTitleEditor({
   if (titleDraft === null) {
     return (
       <PullRequestDetailTitleRow className="group gap-1">
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <h1 className="min-w-0 flex-1 truncate text-title font-semibold max-phone:break-words max-phone:whitespace-normal">
-                {detail.title}
-              </h1>
-            }
-          />
-          <TooltipPopup side="top">{detail.title}</TooltipPopup>
-        </Tooltip>
+        <h1 className={cn("min-w-0", PR_TITLE_CLS)}>{detail.title}</h1>
         {canEditPullRequestChangeRequest(detail) ? (
           <PullRequestEditButton
             aria-label="Edit title"

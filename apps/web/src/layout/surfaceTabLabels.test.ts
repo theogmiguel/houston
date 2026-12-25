@@ -24,7 +24,7 @@ describe("terminalTabTitle", () => {
 
 describe("surfaceTabTitle", () => {
   it("names fixed surfaces", () => {
-    expect(surfaceTabTitle({ id: "diff", kind: "diff" }, null)).toBe("Diff");
+    expect(surfaceTabTitle({ id: "diff", kind: "diff" }, null)).toBe("Changes");
     expect(surfaceTabTitle({ id: "files", kind: "files" }, null)).toBe("Files");
     expect(surfaceTabTitle({ id: "pull-requests", kind: "pull-requests" }, null)).toBe(
       "Pull requests",

@@ -221,7 +221,7 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
           if (standing?.state === "approved" && standing.hash === hash) {
             if (!standing.enabled) {
               return yield* invalid(
-                `${file} is approved but switched off. A person switches it on in Settings → Automations.`,
+                `${file} is approved but switched off. A person switches it on in Settings → Threads → Automations.`,
               );
             }
             if (starting === undefined) {

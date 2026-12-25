@@ -1,4 +1,5 @@
 import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
+import { threadKey } from "@houston-app/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@houston-app/contracts";
 
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -29,4 +30,25 @@ export function threadKeysOfTabs(
     }
   }
   return keys;
+}
+
+/** The newline-joined `threadKey`s of the threads any tab names, open on screen or not. */
+export function layoutThreadKeys(layout: LayoutState): string {
+  const keys = new Set<string>();
+  for (const workspace of layout.workspaces) {
+    for (const column of workspace.columns) {
+      for (const pane of column.panes) {
+        for (const { content } of pane.tabs) {
+          const ref =
+            content.kind === "chat"
+              ? chatTargetThreadRef(content.target)
+              : content.kind === "surface"
+                ? content.threadRef
+                : null;
+          if (ref !== null) keys.add(threadKey(ref));
+        }
+      }
+    }
+  }
+  return [...keys].join("\n");
 }

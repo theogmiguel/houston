@@ -49,6 +49,7 @@ import { RunStartOrigin } from "./houston/runStart.ts";
 import { HoustonBlockingBackgroundWork } from "./houston/backgroundWork.ts";
 import { OrchestrationV2CompactionReason } from "./houston/compactionReason.ts";
 import { HoustonProviderTurnCompaction } from "./houston/contextWindow.ts";
+import { OrchestrationV2DelegatedConnectors } from "./houston/delegatedConnectors.ts";
 import { HoustonSideThread, makeHoustonSideThreadCommands } from "./houston/sideThreads.ts";
 import { HoustonMergeQueueNotifyCommand } from "./houston/mergeQueue.ts";
 import { RuntimeRequestAnsweredBy } from "./houston/runtimeRequestAuthor.ts";
@@ -510,6 +511,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** The claude.ai connectors a delegated Claude child keeps when children start leaner. */
+  delegatedConnectors: Schema.optionalKey(OrchestrationV2DelegatedConnectors),
   workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   // Houston: a read-only aside or second opinion beside another thread.
   side: Schema.optionalKey(HoustonSideThread),
@@ -3662,6 +3665,8 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    /** The claude.ai connectors the child keeps; set only for a Claude child. */
+    connectors: Schema.optionalKey(OrchestrationV2DelegatedConnectors),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),

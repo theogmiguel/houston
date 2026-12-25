@@ -9,10 +9,16 @@ import {
 const usage = THREAD_DETAILS_ITEMS.find((item) => item.id === "usage")!;
 const memory = THREAD_DETAILS_ITEMS.find((item) => item.id === "memory")!;
 const servers = THREAD_DETAILS_ITEMS.find((item) => item.id === "servers")!;
+const environment = THREAD_DETAILS_ITEMS.find((item) => item.id === "environment")!;
+const workspace = THREAD_DETAILS_ITEMS.find((item) => item.id === "workspace")!;
+const pick = (visibility: Record<string, boolean>) => [
+  visibility.environment,
+  visibility.workspace,
+];
 
 describe("thread details items", () => {
   it.each([
-    { legacy: false, items: {}, usage: false },
+    { legacy: false, items: {}, usage: true },
     { legacy: true, items: {}, usage: true },
     { legacy: true, items: { usage: false }, usage: false },
     { legacy: false, items: { usage: true, retired: false }, usage: true },
@@ -33,6 +39,7 @@ describe("thread details items", () => {
       threadDetailsItems: { usage: true, memory: true },
     });
     expect([visibility.usage, visibility.context, visibility.memory]).toEqual([true, false, true]);
+    expect(resolveThreadDetailsVisibility({ ...base, threadDetailsItems: {} }).context).toBe(false);
     const legacy = resolveThreadDetailsVisibility({
       threadDetailsItems: { context: false },
       threadDetailsUsageEnabled: true,
@@ -40,12 +47,13 @@ describe("thread details items", () => {
     expect([legacy.usage, legacy.context, legacy.memory]).toEqual([true, false, false]);
   });
 
-  it("lists Context and Memory after Usage, all off by default", () => {
+  it("lists Context and Memory after Usage, off by default while Usage is on", () => {
     const usageIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "usage");
     const memoryIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "memory");
     const contextIndex = THREAD_DETAILS_ITEMS.findIndex((item) => item.id === "context");
     expect([contextIndex, memoryIndex]).toEqual([usageIndex + 1, usageIndex + 2]);
     expect(memory.defaultVisible).toBe(false);
+    expect(usage.defaultVisible).toBe(true);
   });
 
   it("stores only choices that differ from the default", () => {
@@ -57,5 +65,34 @@ describe("thread details items", () => {
 
     const hidden = { threadDetailsItems: { servers: false }, threadDetailsUsageEnabled: false };
     expect(setThreadDetailsItem(hidden, servers, true)).toEqual({});
+  });
+
+  it("keeps the stored Machine choice working and starts Workspace from it", () => {
+    const base = { threadDetailsUsageEnabled: false };
+    const resolve = (threadDetailsItems: Record<string, boolean>) =>
+      resolveThreadDetailsVisibility({ ...base, threadDetailsItems });
+    expect(pick(resolve({}))).toEqual([true, true]);
+    expect(pick(resolve({ environment: false }))).toEqual([false, false]);
+    expect(pick(resolve({ environment: true }))).toEqual([true, true]);
+    expect(pick(resolve({ environment: false, workspace: true }))).toEqual([false, true]);
+    expect(pick(resolve({ workspace: false }))).toEqual([true, false]);
+  });
+
+  it("pins Workspace when Machine changes, so the older choice does not move it", () => {
+    const hiddenMachine = {
+      threadDetailsItems: { environment: false },
+      threadDetailsUsageEnabled: false,
+    };
+    expect(setThreadDetailsItem(hiddenMachine, environment, true)).toEqual({ workspace: false });
+    expect(setThreadDetailsItem(hiddenMachine, workspace, true)).toEqual({
+      environment: false,
+      workspace: true,
+    });
+
+    const untouched = { threadDetailsItems: {}, threadDetailsUsageEnabled: false };
+    expect(setThreadDetailsItem(untouched, environment, false)).toEqual({
+      environment: false,
+      workspace: true,
+    });
   });
 });

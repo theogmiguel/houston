@@ -122,6 +122,25 @@ function decodeReplayStatus(raw: string): ReplayStatus {
   return value as ReplayStatus;
 }
 
+/**
+ * Verifies replay consumption after the scenario's provider sessions have closed.
+ * Register this on the adapter registry layer rather than the provider session:
+ * session teardown runs first there, and session manager shutdown logs and
+ * swallows release failures from session scopes.
+ */
+export function addAcpReplayCompletenessFinalizer(
+  fileSystem: FileSystem.FileSystem,
+  statusPath: string,
+  transcript: AcpReplayTranscript,
+  wasRuntimeStarted: () => boolean = () => true,
+): Effect.Effect<void, never, Scope.Scope> {
+  return Effect.addFinalizer(() =>
+    wasRuntimeStarted()
+      ? makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript).pipe(Effect.orDie)
+      : Effect.void,
+  );
+}
+
 export function makeAcpReplayCompletenessAssertion(
   fileSystem: FileSystem.FileSystem,
   statusPath: string,

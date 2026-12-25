@@ -22,7 +22,7 @@ import {
 import { Popover, PopoverPopup } from "../components/ui/popover";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { isMacPlatform } from "../lib/utils";
-import { useAllEnvironmentShellsBootstrapped, useThreadShells } from "../state/entities";
+import { useAllEnvironmentShellsBootstrapped, useThreadRefs } from "../state/entities";
 import { LayoutTourDiagram, LayoutTourKeys, type LayoutTourLesson } from "./LayoutTourDiagram";
 import { useLayoutStore } from "./layoutStore";
 import { useLayoutOverlayStore } from "./layoutOverlayStore";
@@ -89,8 +89,8 @@ export function LayoutLearningTips() {
 export function LayoutOnboarding() {
   const [completed, setCompleted] = useLocalStorage(LAYOUT_TOUR_KEY, false, Schema.Boolean);
   const bootstrapped = useAllEnvironmentShellsBootstrapped();
-  const threads = useThreadShells();
   const [firstTime, setFirstTime] = useState<boolean | null>(null);
+  const threadRefs = useThreadRefs(firstTime === null);
   const [step, setStep] = useState<number | null>(null);
   const nextRef = useRef<HTMLButtonElement | null>(null);
   const [learnedBeforeTour, setLearnedBeforeTour] = useState<ReadonlyArray<string>>([]);
@@ -129,7 +129,7 @@ export function LayoutOnboarding() {
   ];
   // The tour speaks to people upgrading from the older layout. Someone with no threads yet never
   // saw that layout; decided once, when the shells prove the workspace is empty.
-  if (firstTime === null && bootstrapped) setFirstTime(threads.length === 0);
+  if (firstTime === null && bootstrapped) setFirstTime(threadRefs.length === 0);
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- records the skipped tour in this device's storage so it never opens for a first-time user
   useEffect(() => {
     if (firstTime === true && !completed) setCompleted(true);

@@ -23,6 +23,7 @@ import {
   resolveShortcutCommand,
   shouldShowModelPickerJumpHintsForModifiers,
   shouldShowThreadJumpHintsForModifiers,
+  shortcutContextForCommand,
   shortcutLabelForCommand,
   terminalNavigationShortcutData,
   type ShortcutEventLike,
@@ -402,6 +403,38 @@ describe("shortcutLabelForCommand", () => {
         context: { terminalFocus: true },
       }),
       "Ctrl+D",
+    );
+  });
+});
+
+describe("shortcutContextForCommand", () => {
+  it("names the focus state a context-only binding needs so its label resolves", () => {
+    const bindings = compile([
+      {
+        shortcut: modShortcut("d"),
+        command: "terminal.split",
+        whenAst: whenIdentifier("terminalFocus"),
+      },
+    ]);
+
+    assert.isNull(shortcutLabelForCommand(bindings, "terminal.split", { platform: "Linux" }));
+    const context = shortcutContextForCommand(bindings, "terminal.split", { platform: "Linux" });
+    assert.deepStrictEqual(context, { terminalFocus: true });
+    assert.strictEqual(
+      shortcutLabelForCommand(bindings, "terminal.split", { platform: "Linux", context }),
+      "Ctrl+D",
+    );
+  });
+
+  it("keeps the caller's context for a command with no when clause", () => {
+    const bindings = compile([{ shortcut: modShortcut("d"), command: "diff.toggle" }]);
+
+    assert.deepStrictEqual(
+      shortcutContextForCommand(bindings, "diff.toggle", {
+        platform: "Linux",
+        context: { composerRequiresModifier: true },
+      }),
+      { composerRequiresModifier: true },
     );
   });
 });
@@ -1118,6 +1151,42 @@ describe("Escape to stop", () => {
           DEFAULT_RESOLVED_KEYBINDINGS,
           { context },
         ),
+        null,
+      );
+    }
+  });
+});
+
+describe("thread switcher keybinding commands", () => {
+  it.each(["Linux x86_64", "Win32", "MacIntel"])("binds literal Ctrl+Tab on %s", (platform) => {
+    const forward = event({ key: "Tab", ctrlKey: true });
+    const backward = event({ key: "Tab", ctrlKey: true, shiftKey: true });
+    const options = { platform, context: { terminalFocus: false } };
+
+    assert.equal(
+      resolveShortcutCommand(forward, DEFAULT_RESOLVED_KEYBINDINGS, options),
+      "thread.switchRecent",
+    );
+    assert.equal(
+      resolveShortcutCommand(backward, DEFAULT_RESOLVED_KEYBINDINGS, options),
+      "thread.switchRecentPrevious",
+    );
+  });
+
+  it("does not take Cmd+Tab on macOS or Ctrl+Tab in a terminal or a preview", () => {
+    const cmdTab = event({ key: "Tab", metaKey: true });
+    const ctrlTab = event({ key: "Tab", ctrlKey: true });
+
+    assert.equal(
+      resolveShortcutCommand(cmdTab, DEFAULT_RESOLVED_KEYBINDINGS, { platform: "MacIntel" }),
+      null,
+    );
+    for (const context of [{ terminalFocus: true }, { previewFocus: true }]) {
+      assert.equal(
+        resolveShortcutCommand(ctrlTab, DEFAULT_RESOLVED_KEYBINDINGS, {
+          platform: "Linux x86_64",
+          context,
+        }),
         null,
       );
     }

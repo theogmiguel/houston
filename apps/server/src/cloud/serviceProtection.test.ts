@@ -236,45 +236,49 @@ it.effect("lowers no score before the manager default is in place, and undoes in
   );
 });
 
-it.effect("counts memory.min as protection and names the first cgroup that grants none", () => {
-  const root = temporaryDirectory();
-  const controlGroup = [
-    "user.slice",
-    "user-1000.slice",
-    "user@1000.service",
-    "app.slice",
-    "houston.service",
-  ];
-  const write = (depth: number, file: string, value: string) => {
-    const directory = NodePath.join(root, ...controlGroup.slice(0, depth));
-    NodeFS.mkdirSync(directory, { recursive: true });
-    NodeFS.writeFileSync(NodePath.join(directory, file), `${value}\n`);
-  };
-  write(1, "memory.low", "0");
-  write(1, "memory.min", "805306368");
-  write(2, "memory.low", "2147483648");
-  write(3, "memory.low", "2147483648");
-  write(4, "memory.low", "0");
-  write(4, "memory.min", "0");
-  write(5, "memory.low", "1610612736");
-  return Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const read = ServiceProtection.readProtection("/home/theo/.config/systemd/user").pipe(
-      Effect.provideService(FileSystem.FileSystem, {
-        ...fs,
-        readFileString: (path, encoding) =>
-          fs.readFileString(path.replace("/sys/fs/cgroup", root), encoding),
-      }),
+// Reads Linux cgroup files, which only the Linux memory protection does.
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "counts memory.min as protection and names the first cgroup that grants none",
+  () => {
+    const root = temporaryDirectory();
+    const controlGroup = [
+      "user.slice",
+      "user-1000.slice",
+      "user@1000.service",
+      "app.slice",
+      "houston.service",
+    ];
+    const write = (depth: number, file: string, value: string) => {
+      const directory = NodePath.join(root, ...controlGroup.slice(0, depth));
+      NodeFS.mkdirSync(directory, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(directory, file), `${value}\n`);
+    };
+    write(1, "memory.low", "0");
+    write(1, "memory.min", "805306368");
+    write(2, "memory.low", "2147483648");
+    write(3, "memory.low", "2147483648");
+    write(4, "memory.low", "0");
+    write(4, "memory.min", "0");
+    write(5, "memory.low", "1610612736");
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const read = ServiceProtection.readProtection("/home/theo/.config/systemd/user").pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          readFileString: (path, encoding) =>
+            fs.readFileString(path.replace("/sys/fs/cgroup", root), encoding),
+        }),
+      );
+      expect((yield* read)?.unprotected).toBe("app.slice");
+      write(4, "memory.low", "1610612736");
+      expect((yield* read)?.unprotected).toBeUndefined();
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
+      Effect.provideService(
+        ProcessRunner.ProcessRunner,
+        runner(`ControlGroup=/${controlGroup.join("/")}\nMainPID=0\n`),
+      ),
+      Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
-    expect((yield* read)?.unprotected).toBe("app.slice");
-    write(4, "memory.low", "1610612736");
-    expect((yield* read)?.unprotected).toBeUndefined();
-  }).pipe(
-    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
-    Effect.provideService(
-      ProcessRunner.ProcessRunner,
-      runner(`ControlGroup=/${controlGroup.join("/")}\nMainPID=0\n`),
-    ),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  );
-});
+  },
+);

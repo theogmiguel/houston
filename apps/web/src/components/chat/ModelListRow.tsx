@@ -8,7 +8,6 @@ import { CheckIcon, StarIcon } from "lucide-react";
 import { getDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComboboxItem } from "../ui/combobox";
-import { Badge } from "../ui/badge";
 import { Kbd } from "../ui/kbd";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
@@ -67,6 +66,24 @@ export function stripProviderPrefix(
   return name;
 }
 
+/** What a row calls its model: the provider's name drops where the tab already names it. */
+export function modelRowName(input: {
+  slug: string;
+  name: string;
+  subProvider?: string | undefined;
+  providerDisplayName: string;
+  driverKind: ProviderDriverKind;
+  showProvider: boolean;
+}): string {
+  const displayName = getDisplayModelName(input);
+  return input.showProvider
+    ? displayName
+    : stripProviderPrefix(displayName, [
+        input.providerDisplayName,
+        PROVIDER_DISPLAY_NAMES[input.driverKind],
+      ]);
+}
+
 export const ModelListRow = memo(function ModelListRow(props: {
   index: number;
   slug: string;
@@ -81,7 +98,12 @@ export const ModelListRow = memo(function ModelListRow(props: {
   traits?: ModelPickerTraits | undefined;
   isFavorite: boolean;
   isSelected: boolean;
+  /** The list mixes providers, so the row shows its provider's icon. */
   showProvider: boolean;
+  /** The typed text, drawn in bold where the name contains it. */
+  match?: string | undefined;
+  /** Tells apart two rows that would otherwise read the same. */
+  note?: string | null;
   /** A phone row is full width with a 44px floor and the sheet's 16px gutter. */
   phone?: boolean;
   showNewBadge?: boolean;
@@ -90,94 +112,74 @@ export const ModelListRow = memo(function ModelListRow(props: {
   disabledReason?: string | null;
   onToggleFavorite: (instanceId: ProviderInstanceId, slug: string) => void;
 }) {
-  const model = {
-    slug: props.slug,
-    name: props.name,
-    subProvider: props.subProvider,
-  };
   // Every row of a provider repeats the same effort, so only the selected row states it.
   const traitsLabel = props.traits
     ? formatModelPickerTraits(props.isSelected ? props.traits : { ...props.traits, effort: null })
     : null;
   const providerLabel = props.showProvider
     ? getProviderRowLabel(props.providerDisplayName, props.subProvider)
-    : null;
-  const displayName = getDisplayModelName(model);
-  const rowName = props.showProvider
-    ? displayName
-    : stripProviderPrefix(displayName, [
-        props.providerDisplayName,
-        PROVIDER_DISPLAY_NAMES[props.driverKind],
-      ]);
-  const meta = [traitsLabel, providerLabel].filter((label) => label !== null).join(" · ");
+    : (props.subProvider ?? null);
+  const displayName = getDisplayModelName(props);
+  const rowName = modelRowName(props);
+  const detail = [traitsLabel, providerLabel].filter((label) => label !== null).join(" · ");
+  const matchAt = props.match ? rowName.toLowerCase().indexOf(props.match.toLowerCase()) : -1;
+  const matchEnd = matchAt + (props.match?.length ?? 0);
+  const favoriteLabel = props.isFavorite ? "Remove from favorites" : "Add to favorites";
 
-  const favoriteButton = (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <button
-            type="button"
-            className="flex size-3.5 shrink-0 cursor-pointer items-center justify-center rounded-xs text-(--houston) outline-none hover:text-(--t1) disabled:pointer-events-none disabled:opacity-64"
-            onClick={(event) => {
-              event.stopPropagation();
-              props.onToggleFavorite(props.instanceId, props.slug);
-            }}
-            onKeyDown={(event) => {
-              event.stopPropagation();
-            }}
-            disabled={Boolean(props.disabledReason)}
-            aria-label={props.isFavorite ? "Remove from favorites" : "Add to favorites"}
-          >
-            <StarIcon className="size-3.25" />
-          </button>
-        }
-      />
-      <TooltipPopup side="top" align="center">
-        {props.isFavorite ? "Remove from favorites" : "Add to favorites"}
-      </TooltipPopup>
-    </Tooltip>
-  );
-
-  // The star keeps its space whether or not it shows, so a row never shifts on hover. A phone
-  // row has no keycap and marks the selected model with a check at the far edge, where the star
-  // takes its place on hover.
+  // The star keeps its space whether or not it shows, so a row never shifts on hover; touch has
+  // no hover, so there it always shows.
   const star = (
     <span
       className={cn(
         "flex size-3.5 shrink-0 items-center justify-center",
-        !props.isFavorite && "opacity-0 group-hover:opacity-100 group-data-highlighted:opacity-100",
+        !props.isFavorite &&
+          "opacity-0 focus-within:opacity-100 group-hover:opacity-100 group-data-highlighted:opacity-100 pointer-coarse:opacity-100",
       )}
     >
-      {favoriteButton}
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <button
+              type="button"
+              className="flex size-3.5 shrink-0 cursor-pointer items-center justify-center rounded-xs text-(--houston) outline-none hover:text-(--t1) focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-64"
+              onClick={(event) => {
+                event.stopPropagation();
+                props.onToggleFavorite(props.instanceId, props.slug);
+              }}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+              }}
+              disabled={Boolean(props.disabledReason)}
+              aria-label={favoriteLabel}
+            >
+              <StarIcon className={cn("size-3.5", props.isFavorite && "fill-current")} />
+            </button>
+          }
+        />
+        <TooltipPopup side="top" align="center">
+          {favoriteLabel}
+        </TooltipPopup>
+      </Tooltip>
     </span>
   );
-  const trailing =
-    props.phone && props.isSelected ? (
-      <span className="relative flex size-3.5 shrink-0 items-center justify-center">
-        <CheckIcon className="size-3.5 text-(--t1) group-hover:opacity-0" aria-hidden="true" />
-        <span className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100">
-          {favoriteButton}
-        </span>
-      </span>
-    ) : (
-      star
-    );
 
   const row = (
     <ComboboxItem
       hideIndicator
+      selectedFill={false}
       index={props.index}
       value={modelPickerModelKey(props.instanceId, props.slug)}
       disabled={Boolean(props.disabledReason)}
       density={props.phone ? "phone" : "default"}
       className={cn(
         "group relative w-full !min-w-0 max-w-full cursor-pointer",
+        !props.phone && "h-8 sm:min-h-8",
         props.disabledReason &&
           "data-disabled:pointer-events-auto data-disabled:cursor-not-allowed",
       )}
     >
-      <div className="flex w-full min-w-0 flex-col text-left">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex w-full min-w-0 items-center gap-2 text-left">
+        {props.showProvider ? (
           <ProviderInstanceIcon
             driverKind={props.driverKind}
             displayName={props.providerDisplayName}
@@ -189,44 +191,49 @@ export const ModelListRow = memo(function ModelListRow(props: {
             className="z-0"
             iconClassName="size-3.5"
           />
-          <span
-            className="min-w-0 truncate text-(--t1) text-headline leading-snug"
-            // Names the row in full on hover only when it is cut off.
-            onPointerEnter={(event) => {
-              const name = event.currentTarget;
-              name.title = name.scrollWidth > name.clientWidth ? displayName : "";
-            }}
-          >
-            {rowName}
-          </span>
-          {props.isSelected && !props.phone ? (
-            <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-(--t1)" />
-          ) : null}
-          {props.showNewBadge ? (
-            <span
-              className="shrink-0 rounded-sm border border-(--line-strong) px-1 text-3xs font-semibold leading-4 text-(--t2)"
-              aria-label="New model"
-            >
-              New
-            </span>
-          ) : null}
-          {props.unavailable ? (
-            <Badge variant="outline" size="sm">
-              Unavailable
-            </Badge>
-          ) : null}
-          <span className="flex-1" />
-          {trailing}
-          {props.jumpLabel && !props.phone ? <Kbd>{props.jumpLabel}</Kbd> : null}
-        </div>
-        {meta ? (
-          <div className="min-w-0 truncate ps-5.5 text-(--houston) text-2xs">{meta}</div>
         ) : null}
+        <span
+          className="min-w-0 truncate text-(--t1) text-body"
+          data-model-row-name
+          // Names the row in full on hover only when it is cut off.
+          onPointerEnter={(event) => {
+            const name = event.currentTarget;
+            name.title = name.scrollWidth > name.clientWidth ? displayName : "";
+          }}
+        >
+          {matchAt < 0 ? (
+            rowName
+          ) : (
+            <>
+              {rowName.slice(0, matchAt)}
+              <b className="font-semibold">{rowName.slice(matchAt, matchEnd)}</b>
+              {rowName.slice(matchEnd)}
+            </>
+          )}
+        </span>
+        {props.note ? (
+          <span className="min-w-0 truncate text-muted-foreground text-xs">{props.note}</span>
+        ) : null}
+        {props.showNewBadge ? (
+          <span className="shrink-0 text-muted-foreground text-xs" aria-label="New model">
+            New
+          </span>
+        ) : null}
+        {props.unavailable ? (
+          <span className="shrink-0 text-muted-foreground text-xs">Unavailable</span>
+        ) : null}
+        <span className="flex-1" />
+        {star}
+        {props.isSelected ? (
+          <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-(--t1)" />
+        ) : null}
+        {props.jumpLabel && !props.phone ? <Kbd className="shrink-0">{props.jumpLabel}</Kbd> : null}
       </div>
     </ComboboxItem>
   );
 
-  if (!props.disabledReason) {
+  const tooltip = props.disabledReason ?? detail;
+  if (!tooltip) {
     return row;
   }
 
@@ -234,7 +241,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
     <Tooltip>
       <TooltipTrigger render={row} />
       <TooltipPopup side="left" align="center">
-        {props.disabledReason}
+        {tooltip}
       </TooltipPopup>
     </Tooltip>
   );

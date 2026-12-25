@@ -1,6 +1,6 @@
 {
   "name": "@houston-app/web",
-  "version": "0.22.5",
+  "version": "0.22.9",
   "private": true,
   "type": "module",
   "scripts": {

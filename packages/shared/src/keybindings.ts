@@ -142,6 +142,7 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+alt+a", command: "theme.select", when: "!terminalFocus" },
   { key: "mod+alt+shift+a", command: "appearance.cycle", when: "!terminalFocus" },
   { key: "mod+alt+shift+t", command: "themeEditor.toggle" },
+  { key: "mod+alt+shift+p", command: "privacy.toggle" },
   { key: "mod+s", command: "composer.stash", when: "!terminalFocus" },
   {
     key: "escape",
@@ -182,6 +183,15 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+shift+.", command: "thread.attentionPrevious", when: "!terminalFocus" },
   { key: "mod+shift+[", command: "thread.previous" },
   { key: "mod+shift+]", command: "thread.next" },
+  // Literal ctrl on every OS, macOS included: ctrl+tab is the editor-switcher chord, and cmd+tab
+  // belongs to the macOS app switcher. A terminal can bind ctrl+tab itself, and the preview page
+  // receives no key release, so neither focus opens the switcher.
+  { key: "ctrl+tab", command: "thread.switchRecent", when: "!terminalFocus && !previewFocus" },
+  {
+    key: "ctrl+shift+tab",
+    command: "thread.switchRecentPrevious",
+    when: "!terminalFocus && !previewFocus",
+  },
   { key: "mod+shift+c", command: "thread.copyReference", when: "!terminalFocus" },
   { key: "mod+shift+s", command: "thread.settle", when: "!terminalFocus" },
   { key: "mod+shift+p", command: "thread.pin", when: "!terminalFocus" },

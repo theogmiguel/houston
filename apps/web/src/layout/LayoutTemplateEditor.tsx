@@ -55,6 +55,7 @@ import { Toggle, ToggleGroup } from "../components/ui/toggle-group";
 import { Text } from "../components/ui/text";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip";
 import { SettingsGroup } from "../components/settings/SettingsGroup";
+import { useT } from "../i18n/useT";
 import { shortcutLabelForCommand } from "../keybindings";
 import { isMacPlatform } from "../lib/utils";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -246,9 +247,16 @@ function percent(share: number): string {
   return `${Math.round(share * 100)}%`;
 }
 
+const SPLIT_LABELS = {
+  left: "Split left",
+  right: "Split right",
+  up: "Split up",
+  down: "Split down",
+} as const;
+
 function dropLabel(target: LayoutDropTarget): string {
   if (target.kind === "extend") return target.edge === "bottom" ? "Full width" : "New column";
-  return target.kind === "side" ? `Split ${target.side}` : "";
+  return target.kind === "side" ? SPLIT_LABELS[target.side] : "";
 }
 
 function applyDrop(
@@ -314,6 +322,7 @@ export function LayoutTemplateEditor({
   /** While set, the canvas shows how the strip runs past its edges (pen Nm9FG). */
   stripPreview?: LayoutWhenNoRoom | null;
 }) {
+  const t = useT();
   const canvasRef = useRef<HTMLDivElement>(null);
   const [chipDrag, setChipDrag] = useState<ChipDrag | null>(null);
   const [dividerDrag, setDividerDrag] = useState<DividerDrag | null>(null);
@@ -540,7 +549,7 @@ export function LayoutTemplateEditor({
       </LayoutEditorCanvas>
       <div className="flex flex-wrap items-center gap-2">
         <Text variant="caption" tone="muted" as="h3">
-          Drag in
+          {t("Drag in")}
         </Text>
         {PANE_KINDS.map(({ kind, label, icon: Icon }) => (
           <Tooltip key={kind}>
@@ -558,21 +567,21 @@ export function LayoutTemplateEditor({
               }
             >
               <LayoutMutedIcon icon={Icon} className="size-3" />
-              {label}
+              {t(label)}
             </TooltipTrigger>
             <TooltipPopup side="top">
-              Drag onto the layout, or click to add it on the right
+              {t("Drag onto the layout, or click to add it on the right")}
             </TooltipPopup>
           </Tooltip>
         ))}
         <Text variant="caption" tone="muted" className="ms-auto">
           {chipDrag
-            ? "Edges extend"
+            ? t("Edges extend")
             : stripPreview === "always-shrink"
-              ? "Columns share the window"
+              ? t("Columns share the window")
               : stripPreview
-                ? "Columns keep their width"
-                : "Drag dividers to resize"}
+                ? t("Columns keep their width")
+                : t("Drag dividers to resize")}
         </Text>
       </div>
       {chipDrag
@@ -595,6 +604,7 @@ export function LayoutTemplateEditor({
  * "Always shrink" the columns squeeze into the window instead.
  */
 function StripPreview({ whenNoRoom }: { whenNoRoom: LayoutWhenNoRoom }) {
+  const t = useT();
   const shrink = whenNoRoom === "always-shrink";
   const width = shrink ? 1 / 3 : 0.46;
   const top = 0.74;
@@ -608,7 +618,7 @@ function StripPreview({ whenNoRoom }: { whenNoRoom: LayoutWhenNoRoom }) {
       {columns.map((column, index) => (
         <PreviewPane
           key={column.label}
-          label={column.label}
+          label={t(column.label)}
           icon={MessageSquareIcon}
           shape="chat"
           badge={column.badge ? width : null}
@@ -629,7 +639,7 @@ function StripPreview({ whenNoRoom }: { whenNoRoom: LayoutWhenNoRoom }) {
           className="-translate-y-1/2"
           style={{ right: 8, top: "38%" }}
         >
-          New tabs continue here
+          {t("New tabs continue here")}
         </LayoutEditorPill>
       )}
       <LayoutEditorPill
@@ -638,7 +648,7 @@ function StripPreview({ whenNoRoom }: { whenNoRoom: LayoutWhenNoRoom }) {
         className="-translate-x-1/2 -translate-y-1/2"
         style={{ left: "50%", top: `${top * 100}%` }}
       >
-        Next workspace below
+        {t("Next workspace below")}
       </LayoutEditorPill>
     </div>
   );
@@ -681,8 +691,9 @@ function PaneTab({
 }
 
 function ChipGhost({ kind }: { kind: LayoutPaneKind }) {
+  const t = useT();
   const { label, icon: Icon } = paneKindMeta(kind);
-  return <LayoutEditorChipGhost icon={Icon}>{label}</LayoutEditorChipGhost>;
+  return <LayoutEditorChipGhost icon={Icon}>{t(label)}</LayoutEditorChipGhost>;
 }
 
 function TemplatePane({
@@ -700,6 +711,7 @@ function TemplatePane({
   onChange: (next: LayoutTemplate) => void;
   onlyPane: boolean;
 }) {
+  const t = useT();
   const { label, icon: Icon, shape } = paneKindMeta(slot.kind);
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -708,13 +720,13 @@ function TemplatePane({
           <LayoutEditorButton
             variant="panel"
             type="button"
-            aria-label={`${label} pane`}
+            aria-label={t("{kind} pane", { kind: t(label) })}
             className="absolute"
             style={slotStyle(slot.rect)}
           />
         }
       >
-        <PaneTab icon={Icon} label={label} badge={slot.badge} />
+        <PaneTab icon={Icon} label={t(label)} badge={slot.badge} />
         <LayoutPaneSkeleton shape={shape} />
       </PopoverTrigger>
       <PopoverPopup side="bottom" align="end" width="sm" padding="compact">
@@ -744,6 +756,7 @@ function PanePopoverBody({
   onChange: (next: LayoutTemplate) => void;
   onDone: () => void;
 }) {
+  const t = useT();
   const pane = template.columns[path.column]?.panes[path.pane];
   const measure = layoutTemplatePaneMeasure(template, path);
   const [draftShare, setDraftShare] = useState<number | null>(null);
@@ -784,9 +797,9 @@ function PanePopoverBody({
         remove();
       }}
     >
-      <LayoutPopoverSection label="Pane">
+      <LayoutPopoverSection label={t("Pane")}>
         <ToggleGroup
-          aria-label="Pane kind"
+          aria-label={t("Pane kind")}
           variant="segmented"
           className="w-full"
           value={[pane.kind]}
@@ -799,7 +812,7 @@ function PanePopoverBody({
             <Toggle
               key={kind}
               value={kind}
-              aria-label={label}
+              aria-label={t(label)}
               className="flex-1"
               disabled={onlyChat && kind !== "chat"}
             >
@@ -809,9 +822,9 @@ function PanePopoverBody({
         </ToggleGroup>
       </LayoutPopoverSection>
       {canLayoutTemplatePaneSpan(template, path) ? (
-        <LayoutPopoverSection label="Spans">
+        <LayoutPopoverSection label={t("Spans")}>
           <ToggleGroup
-            aria-label="Pane span"
+            aria-label={t("Pane span")}
             variant="segmented"
             className="w-full"
             value={[pane.span]}
@@ -823,19 +836,19 @@ function PanePopoverBody({
             }}
           >
             <Toggle value="column" className="flex-1">
-              Under chat
+              {t("Under chat")}
             </Toggle>
             <Toggle value="full" className="flex-1">
-              Full width
+              {t("Full width")}
             </Toggle>
           </ToggleGroup>
         </LayoutPopoverSection>
       ) : null}
       {measure ? (
-        <LayoutPopoverSection label={measure.axis === "height" ? "Height" : "Width"}>
+        <LayoutPopoverSection label={measure.axis === "height" ? t("Height") : t("Width")}>
           <div className="flex items-center gap-2">
             <LayoutEditorSlider
-              aria-label={measure.axis === "height" ? "Pane height" : "Column width"}
+              aria-label={measure.axis === "height" ? t("Pane height") : t("Column width")}
               min={15}
               max={85}
               step={1}
@@ -890,6 +903,7 @@ function PopoverAction({
   disabled?: boolean;
   onClick: () => void;
 }) {
+  const t = useT();
   return (
     <LayoutEditorButton
       variant="action"
@@ -900,7 +914,7 @@ function PopoverAction({
       className="w-full"
     >
       <LayoutActionIcon icon={Icon} destructive={destructive} />
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="min-w-0 flex-1 truncate">{t(label)}</span>
       {shortcut ? (
         <Text variant="callout" tone="muted">
           {shortcut}
@@ -925,6 +939,7 @@ function TemplateDivider({
   onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
   onKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
 }) {
+  const t = useT();
   const { pair, share } = divider;
   const horizontal = divider.kind === "pane";
   // An 8px hit strip centered in the 6px gap between the pair.
@@ -946,7 +961,7 @@ function TemplateDivider({
       horizontal={horizontal}
       active={active}
       aria-orientation={horizontal ? "horizontal" : "vertical"}
-      aria-label={horizontal ? "Resize panes" : "Resize columns"}
+      aria-label={horizontal ? t("Resize panes") : t("Resize columns")}
       aria-valuemin={15}
       aria-valuemax={85}
       aria-valuenow={Math.round(share * 100)}
@@ -962,6 +977,7 @@ function TemplateDivider({
 
 /** Pen KiIZ0 "60 · 40": the pair's split while a divider drags. */
 function DividerReadout({ divider, share }: { divider: DividerSlot; share: number }) {
+  const t = useT();
   const first = Math.round(share * 100);
   const { pair } = divider;
   const style: CSSProperties =
@@ -976,7 +992,9 @@ function DividerReadout({ divider, share }: { divider: DividerSlot; share: numbe
         };
   return (
     <LayoutEditorReadout style={style}>
-      {divider.kind === "pane" ? "Top" : "Left"} {first}%
+      {divider.kind === "pane"
+        ? t("Top {percent}%", { percent: first })
+        : t("Left {percent}%", { percent: first })}
     </LayoutEditorReadout>
   );
 }
@@ -995,6 +1013,7 @@ function DropFeedback({
   target: LayoutDropTarget | null;
   zone: Rect | null;
 }) {
+  const t = useT();
   const sides = ["left", "right", "up", "down"] as const;
   const gripStyle = (slot: PaneSlot, side: (typeof sides)[number]): CSSProperties => {
     const { left, top, width, height } = slot.rect;
@@ -1042,7 +1061,7 @@ function DropFeedback({
       <LayoutEditorEdgeBar edge="bottom" active={edgeActive("bottom")} />
       {zone && target ? (
         <LayoutEditorDropZone style={slotStyle(zone)}>
-          <LayoutEditorPill>{dropLabel(target)}</LayoutEditorPill>
+          <LayoutEditorPill>{t(dropLabel(target))}</LayoutEditorPill>
         </LayoutEditorDropZone>
       ) : null}
     </LayoutEditorDropLayer>

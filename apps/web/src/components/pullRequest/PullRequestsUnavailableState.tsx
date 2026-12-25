@@ -11,12 +11,14 @@ export function PullRequestsUnavailableState({
   onRetry,
   refreshing = false,
   host,
+  settings,
 }: {
   title?: string;
   error: string;
   onRetry?: () => void;
   refreshing?: boolean;
   host?: { readonly url: string; readonly openLabel: string };
+  settings?: { readonly label: string; readonly open: () => void };
 }) {
   return (
     <Empty className="scrollbar-gutter-both min-h-0 justify-center-safe overflow-y-auto [&>*]:shrink-0">
@@ -27,7 +29,7 @@ export function PullRequestsUnavailableState({
         <EmptyTitle>{title}</EmptyTitle>
         <EmptyDescription>{error}</EmptyDescription>
       </EmptyHeader>
-      {onRetry || host ? (
+      {onRetry || host || settings ? (
         <div className="flex flex-wrap justify-center gap-2">
           {onRetry ? (
             <Button
@@ -39,6 +41,11 @@ export function PullRequestsUnavailableState({
             >
               <RefreshIcon size="sm" refreshing={refreshing} />
               Retry
+            </Button>
+          ) : null}
+          {settings ? (
+            <Button size="sm" variant="outline" onClick={settings.open}>
+              {settings.label}
             </Button>
           ) : null}
           {host ? (

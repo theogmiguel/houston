@@ -135,6 +135,7 @@ import * as ServerConfig from "../../config.ts";
 import { layerJsonWithoutEcho } from "../rpcSerialization.ts";
 import * as HoustonResumeSessions from "../resumeSessions.ts";
 import * as HoustonReviewState from "../reviewState.ts";
+import * as HoustonAttention from "../attention.ts";
 import * as HoustonLayoutWorkspaces from "../layoutWorkspaces.ts";
 import * as HoustonMergeQueueService from "../mergeQueue/Service.ts";
 import * as HoustonProjectRepositories from "../projects/ProjectRepositoriesService.ts";
@@ -192,6 +193,7 @@ const layerUnusedRpcServices = Layer.mergeAll(
   Layer.mock(HoustonResumeSessions.HoustonResumeSessions)({}),
   Layer.mock(HoustonIssueV1Import.HoustonIssueV1Import)({}),
   Layer.mock(HoustonLayoutWorkspaces.HoustonLayoutWorkspaceService)({}),
+  Layer.mock(HoustonAttention.HoustonAttention)({}),
   Layer.mock(HoustonMergeQueueService.HoustonMergeQueueService)({}),
   Layer.mock(HoustonProjectRepositories.HoustonProjectRepositories)({}),
   Layer.mock(KnownWorkspaces.KnownWorkspaces)({}),

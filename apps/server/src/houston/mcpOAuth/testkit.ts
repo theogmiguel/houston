@@ -88,6 +88,8 @@ export interface FakeOAuthServer {
   readonly state: {
     accessExpiresIn: number;
     failRefresh: boolean;
+    /** Answers every refresh with this reply, such as a gateway error or an OAuth error code. */
+    refreshReply: { readonly status: number; readonly body: string } | null;
     failToken: boolean;
     refreshDelayMs: number;
     noRegistration: boolean;
@@ -106,6 +108,7 @@ export const startFakeOAuthServer = Effect.fn("McpOAuthTestkit.startFakeOAuthSer
   const state: FakeOAuthServer["state"] = {
     accessExpiresIn: 3600,
     failRefresh: false,
+    refreshReply: null,
     failToken: false,
     refreshDelayMs: 0,
     noRegistration: false,
@@ -232,6 +235,10 @@ export const startFakeOAuthServer = Effect.fn("McpOAuthTestkit.startFakeOAuthSer
           return;
         }
         if (grantType === "refresh_token") {
+          if (state.refreshReply !== null) {
+            json(response, state.refreshReply.status, state.refreshReply.body);
+            return;
+          }
           if (state.failRefresh || refreshToken === null) {
             json(response, 400, JSON.stringify({ error: "invalid_grant" }));
             return;

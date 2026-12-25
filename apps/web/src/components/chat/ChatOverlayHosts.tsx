@@ -7,6 +7,7 @@ import type {
 } from "@houston-app/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
+import { useState } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -95,10 +96,15 @@ export function PullRequestThreadDialogHost(props: {
   );
 }
 
-const deviceSetupDialogAtom = makeThreadOverlayAtom<true>("device-setup-dialog");
+type PlaceSurface = <T>(add: () => T) => T;
 
-export function openDeviceSetupDialog(threadKey: string): void {
-  appAtomRegistry.set(deviceSetupDialogAtom, { threadKey, value: true });
+const deviceSetupDialogAtom = makeThreadOverlayAtom<{ readonly place: PlaceSurface }>(
+  "device-setup-dialog",
+);
+
+/** `place` runs the device surface's add where the open that raised the dialog asked for it. */
+export function openDeviceSetupDialog(threadKey: string, place: PlaceSurface): void {
+  appAtomRegistry.set(deviceSetupDialogAtom, { threadKey, value: { place } });
 }
 
 export function DeviceSetupDialogHost(props: {
@@ -106,7 +112,12 @@ export function DeviceSetupDialogHost(props: {
   readonly threadRef: ScopedThreadRef | null;
   readonly state: DeviceServiceState;
 }) {
-  const open = useThreadOverlay(deviceSetupDialogAtom, props.threadKey) !== null;
+  const current = useThreadOverlay(deviceSetupDialogAtom, props.threadKey);
+  const open = current !== null;
+  // The wizard keeps its content while the dialog fades out.
+  const [remembered, setRemembered] = useState(current);
+  if (current !== null && current !== remembered) setRemembered(current);
+  const entry = current ?? remembered;
   const { threadRef } = props;
   return (
     <Dialog
@@ -116,12 +127,12 @@ export function DeviceSetupDialogHost(props: {
       }}
     >
       <WizardPopup>
-        {threadRef ? (
+        {entry && threadRef ? (
           <DeviceSetup
             environmentId={threadRef.environmentId}
             state={props.state}
             onComplete={() => {
-              useRightPanelStore.getState().open(threadRef, "device");
+              entry.place(() => useRightPanelStore.getState().open(threadRef, "device"));
               closeThreadOverlay(deviceSetupDialogAtom);
             }}
           />

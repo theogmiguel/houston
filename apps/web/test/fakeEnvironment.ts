@@ -10,6 +10,7 @@ import {
   EventId,
   ExecutionEnvironmentDescriptor,
   MessageId,
+  PlanId,
   NodeId,
   ProviderSessionId,
   ProviderThreadId,
@@ -23,6 +24,8 @@ import {
   ProviderInstanceId,
   RunId,
   ServerConfig,
+  type ServerSettings,
+  ServerSettingsError,
   type ScheduledTask,
   type ServerProvider,
   ThreadId,
@@ -54,6 +57,8 @@ import {
   type UsageSource,
   type UsageSummary,
   type UsageSummaryInput,
+  type UsageThreadRow,
+  UsageReadError,
   type HoustonProjectRepository,
   type VcsStatusLocalResult,
   type VcsStatusRemoteResult,
@@ -83,6 +88,12 @@ import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { RpcSchema } from "effect/rpc";
+import { vi } from "vite-plus/test";
+
+// Every suite that installs this environment boots the whole app, which on a loaded machine has
+// exceeded the default 15 s, and a test that runs out leaves its app mounted for the next ones.
+// 60 s is the budget the render scenarios already give the same boot.
+vi.setConfig({ testTimeout: 60_000 });
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 export const PROJECT_ID = ProjectId.make("project-render");
@@ -151,6 +162,7 @@ const mutableProvider = (
   serverConfig.providers as unknown as Array<{ models: ServerProvider["models"] }>
 )[0]!;
 const defaultProviderModels = [...mutableProvider.models];
+const defaultProviders = serverConfig.providers;
 
 const project: OrchestrationProjectShell = {
   id: PROJECT_ID,
@@ -163,6 +175,8 @@ const project: OrchestrationProjectShell = {
   updatedAt: "2026-03-17T19:12:28.000Z",
 };
 let projectTitle = project.title;
+let projectPatch: Partial<OrchestrationProjectShell> = {};
+let responseFixtures: Record<string, (input: never) => unknown> = {};
 
 const base = (threadId: ThreadId, runId: RunId, id: string, ordinal: number) => ({
   id: TurnItemId.make(id),
@@ -249,6 +263,10 @@ export interface FakeThread {
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   /** Runtime requests (pending questions, approvals) the thread projection reports. */
   readonly runtimeRequests?: ReadonlyArray<OrchestrationV2RuntimeRequest>;
+  /** Messages the thread projection reports beside its items. */
+  readonly messages?: OrchestrationV2ThreadProjection["messages"];
+  /** A plan the last run proposed and nobody has answered; the thread is in plan mode. */
+  readonly proposedPlan?: string;
   /** Checkpoints the thread projection reports; the latest ready one is the pending change set. */
   readonly checkpoints?: ReadonlyArray<OrchestrationV2Checkpoint>;
   /** Reports a running provider session whose turns support native steering. */
@@ -408,7 +426,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     providerInstanceId: CODEX,
     modelSelection: MODEL,
     runtimeMode: "full-access",
-    interactionMode: "default",
+    interactionMode: thread.proposedPlan === undefined ? "default" : "plan",
     branch: thread.branch ?? "main",
     worktreePath: thread.worktreePath ?? null,
     ...(thread.pullRequests ? { pullRequests: thread.pullRequests } : {}),
@@ -429,7 +447,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     pendingRuntimeRequest: null,
     latestVisibleMessage: null,
     latestUserMessageAt: AT,
-    hasActionableProposedPlan: false,
+    hasActionableProposedPlan: thread.proposedPlan !== undefined,
     itemCount: thread.items.length,
     visibleItemCount: thread.items.length,
     createdAt: AT,
@@ -555,8 +573,21 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
           ],
     providerTurns: [],
     runtimeRequests: [...(thread.runtimeRequests ?? [])],
-    messages: [],
-    plans: [],
+    messages: [...(thread.messages ?? [])],
+    plans:
+      thread.proposedPlan === undefined
+        ? []
+        : [
+            {
+              id: PlanId.make(`${thread.id}-plan`),
+              threadId: thread.id,
+              runId: thread.runs.at(-1)?.id ?? null,
+              nodeId: NodeId.make(`${thread.id}-node`),
+              status: "active",
+              kind: "proposed_plan",
+              markdown: thread.proposedPlan,
+            },
+          ],
     turnItems: [...thread.items],
     checkpointScopes: [],
     checkpoints: [...(thread.checkpoints ?? [])],
@@ -645,6 +676,8 @@ let pullRequestListFixture: {
 let usageFixture: {
   readonly buckets: ReadonlyArray<UsageBucket>;
   readonly sources?: ReadonlyArray<UsageSource>;
+  readonly threadRows?: ReadonlyArray<UsageThreadRow>;
+  readonly error?: string;
 } | null = null;
 
 /** What the fake server answers the workflow calls with; null until a test installs it. */
@@ -760,7 +793,7 @@ const handlers: Record<string, (input: never) => unknown> = {
           snapshot: {
             schemaVersion: 1,
             snapshotSequence: sequence,
-            projects: [{ ...project, title: projectTitle }],
+            projects: [{ ...project, ...projectPatch, title: projectTitle }],
             threads: threads.map(currentShellOf),
             archivedThreads: [],
           },
@@ -861,6 +894,10 @@ const handlers: Record<string, (input: never) => unknown> = {
   [WS_METHODS.serverGetUsageSummary]: (input: never) => {
     if (usageFixture === null) return Effect.never;
     const window = input as UsageSummaryInput;
+    if (usageFixture.error !== undefined) {
+      return Effect.fail(new UsageReadError({ reason: "scanFailed", detail: usageFixture.error }));
+    }
+    const threadRows = window.threadBreakdown ? usageFixture.threadRows : undefined;
     const providers = [...new Set(usageFixture.buckets.map((bucket) => bucket.provider))];
     return Effect.succeed({
       contractVersion: USAGE_CONTRACT_VERSION,
@@ -869,7 +906,7 @@ const handlers: Record<string, (input: never) => unknown> = {
       sinceDay: window.sinceDay,
       untilDay: window.untilDay,
       buckets: usageFixture.buckets,
-      sources:
+      sources: (
         usageFixture.sources ??
         providers.map((provider) => ({
           fingerprint: {
@@ -884,7 +921,11 @@ const handlers: Record<string, (input: never) => unknown> = {
           malformedRecords: 0,
           distinctSessions: 1,
           message: null,
-        })),
+        }))
+      ).map((source, breakdownKey) =>
+        threadRows === undefined ? source : { ...source, breakdownKey },
+      ),
+      ...(threadRows === undefined ? {} : { threadRows }),
       pricing: { status: "unavailable", source: "test", fetchedAt: null, knownModels: 0 },
       scanDurationMs: 0,
       ...(window.modelFilter === undefined ? {} : { modelFilter: window.modelFilter }),
@@ -963,6 +1004,24 @@ const handlers: Record<string, (input: never) => unknown> = {
           }),
         }),
   [WS_METHODS.subscribeServerConfig]: () => subscribeServerConfig(),
+  [WS_METHODS.serverUpdateSettings]: (input: never) => {
+    if (settingsFixture === null) return Effect.never;
+    const { patch } = input as { readonly patch: Partial<ServerSettings> };
+    settingsFixture.writes.push(patch);
+    if (settingsFixture.failure !== null) {
+      return Effect.fail(
+        new ServerSettingsError({
+          settingsPath: settingsFixture.failure,
+          operation: "write-file",
+        }),
+      );
+    }
+    // A new object, so subscribers see that the settings changed.
+    const config = serverConfig as { settings: ServerSettings };
+    config.settings = { ...config.settings, ...patch } as ServerSettings;
+    publishServerConfig();
+    return Effect.succeed(config.settings);
+  },
   [WS_METHODS.scheduledTasksSubscribe]: () =>
     subscribe(scheduledTasksFixture === null ? [] : [{ tasks: scheduledTasksFixture }], (queue) => {
       scheduledTaskSubscribers.add(queue);
@@ -1016,6 +1075,7 @@ const handlers: Record<string, (input: never) => unknown> = {
 // Unanswered calls stay pending, like a server that has not replied yet.
 const client = new Proxy(handlers, {
   get: (target, method: string) =>
+    responseFixtures[method] ??
     target[method] ??
     (() => {
       const rpc = WsRpcGroup.requests.get(method);
@@ -1086,7 +1146,17 @@ export function installFakeEnvironment(
   options: {
     readonly deletedThreadIds?: ReadonlyArray<string>;
     readonly projectTitle?: string;
+    /** Where the server keeps scratch folders; without one, No project is unavailable. */
+    readonly scratchWorkspaceRoot?: string;
+    /** The default provider's plan limits, for the usage bars. */
+    readonly usageLimits?: ServerProvider["usageLimits"];
+    /** Fields of the fixture project to replace, such as its scripts. */
+    readonly project?: Partial<OrchestrationProjectShell>;
+    /** Answers for individual RPCs by method name, ahead of the built-in handlers. */
+    readonly responses?: Record<string, (input: never) => unknown>;
     readonly providerModels?: ServerProvider["models"];
+    /** Replaces the server's providers, the signed-in Codex by default. */
+    readonly providers?: ReadonlyArray<ServerProvider>;
     /** Serves a small workspace through the Files, diff and git RPCs. */
     readonly workspaceFiles?: boolean;
     /** The checkout status every VCS subscription reports until disposed. */
@@ -1110,6 +1180,10 @@ export function installFakeEnvironment(
     readonly usage?: {
       readonly buckets: ReadonlyArray<UsageBucket>;
       readonly sources?: ReadonlyArray<UsageSource>;
+      /** Sent only when asked for, with `breakdownKey` set to each source's position. */
+      readonly threadRows?: ReadonlyArray<UsageThreadRow>;
+      /** Fails every usage read with this detail. */
+      readonly error?: string;
     };
   } = {},
 ): Disposable {
@@ -1120,6 +1194,8 @@ export function installFakeEnvironment(
   gitActionRequests.length = 0;
   deletedThreadIds = new Set(options.deletedThreadIds ?? []);
   projectTitle = options.projectTitle ?? project.title;
+  projectPatch = options.project ?? {};
+  responseFixtures = options.responses ?? {};
   vcsStatusFixture = options.vcsStatus ?? null;
   workspaceFilesFixture = options.workspaceFiles === true;
   projectRepositoriesFixture = options.repositories ?? null;
@@ -1143,6 +1219,15 @@ export function installFakeEnvironment(
       Effect.runSync(Queue.offer(queue, workflowsFixture.approvals));
     }
   }
+  Object.assign(serverConfig, {
+    scratchWorkspaceRoot: options.scratchWorkspaceRoot,
+    providers:
+      options.providers ??
+      (options.usageLimits
+        ? defaultProviders.map((provider) => ({ ...provider, usageLimits: options.usageLimits }))
+        : defaultProviders),
+  });
+  if (options.usageLimits) publishServerConfig();
   const models = options.providerModels ?? defaultProviderModels;
   mutableProvider.models = [...models];
   globalThis.fetch = async (input, init) => {
@@ -1163,7 +1248,7 @@ export function installFakeEnvironment(
         encodeShellSnapshot({
           schemaVersion: 1,
           snapshotSequence: sequence,
-          projects: [{ ...project, title: projectTitle }],
+          projects: [{ ...project, ...projectPatch, title: projectTitle }],
           threads: threads.map(currentShellOf),
           archivedThreads: [],
         }),
@@ -1197,6 +1282,8 @@ export function installFakeEnvironment(
       shellSubscribers.clear();
       deletedThreadIds = new Set();
       projectTitle = project.title;
+      projectPatch = {};
+      responseFixtures = {};
       vcsStatusFixture = null;
       workspaceFilesFixture = false;
       projectRepositoriesFixture = null;
@@ -1296,6 +1383,40 @@ export function advertiseCapabilities(extra: Record<string, unknown>): Disposabl
     [Symbol.dispose]: () => {
       globalThis.fetch = baseFetch;
       configEnvironment.capabilities = baseConfigCapabilities;
+      publishServerConfig();
+    },
+  };
+}
+
+let settingsFixture: {
+  readonly writes: Array<Partial<ServerSettings>>;
+  failure: string | null;
+} | null = null;
+
+/**
+ * Serves `settings` over the defaults and takes writes until disposed. `writes` records every
+ * patch; `fail` makes later writes fail naming that path.
+ */
+export function advertiseServerSettings(
+  settings: Partial<ServerSettings>,
+  extra: { readonly managedPolicy?: ServerConfig["managedPolicy"] } = {},
+) {
+  const config = serverConfig as { settings: ServerSettings; managedPolicy?: unknown };
+  const base = config.settings;
+  config.settings = { ...base, ...settings };
+  if (extra.managedPolicy) config.managedPolicy = extra.managedPolicy;
+  const fixture = { writes: [] as Array<Partial<ServerSettings>>, failure: null as string | null };
+  settingsFixture = fixture;
+  publishServerConfig();
+  return {
+    writes: fixture.writes,
+    fail(path: string) {
+      fixture.failure = path;
+    },
+    [Symbol.dispose]: () => {
+      settingsFixture = null;
+      config.settings = base;
+      delete config.managedPolicy;
       publishServerConfig();
     },
   };

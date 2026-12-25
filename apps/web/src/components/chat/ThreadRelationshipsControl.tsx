@@ -90,6 +90,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
+import { DETAILS_GLYPH_NAMED_CLS } from "../ui/thread-details-recipes";
 import { cn } from "~/lib/utils";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
@@ -154,6 +155,40 @@ const lineageRowStatus = (row: LineageRow) =>
 
 const isFinishedAgentStatus = (status: string | null | undefined) =>
   ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(status ?? "");
+
+function remoteSubagentRank(status: string): number {
+  if (isFinishedAgentStatus(status)) return 0;
+  return status === "running" ? 2 : 1;
+}
+
+/** Each follow-up sent to a linked thread is its own task, but the thread gets one row. */
+function latestRemoteSubagentPerThread(
+  subagents: ReadonlyArray<OrchestrationV2Subagent>,
+): ReadonlyArray<RemoteSubagent> {
+  const byThread = new Map<string, RemoteSubagent>();
+  for (const agent of subagents) {
+    if (agent.remoteChild === undefined) continue;
+    const remote = agent as RemoteSubagent;
+    const key = scopedThreadKey(
+      scopeThreadRef(remote.remoteChild.environmentId, remote.remoteChild.threadId),
+    );
+    const current = byThread.get(key);
+    if (current === undefined || isPreferredRemoteSubagent(remote, current)) {
+      byThread.set(key, remote);
+    }
+  }
+  return [...byThread.values()];
+}
+
+/** A live task beats a finished one; among equals the later start shows the thread's state. */
+function isPreferredRemoteSubagent(candidate: RemoteSubagent, current: RemoteSubagent): boolean {
+  const rankDiff = remoteSubagentRank(candidate.status) - remoteSubagentRank(current.status);
+  return rankDiff !== 0 ? rankDiff > 0 : remoteStartedAtMs(candidate) >= remoteStartedAtMs(current);
+}
+
+function remoteStartedAtMs(agent: RemoteSubagent): number {
+  return agent.startedAt === null ? 0 : DateTime.toEpochMillis(agent.startedAt);
+}
 
 function ThreadLineageGroup<Row extends LineageRow>(props: {
   readonly label: string | null;
@@ -598,9 +633,7 @@ export function ThreadRelationshipsPanel(props: {
     return isFinishedAgentStatus(edge.status) ? "previous" : "active";
   });
   const { remoteActive = [], remotePrevious = [] } = groupBy(
-    (projection?.subagents ?? [])
-      .filter((agent): agent is RemoteSubagent => agent.remoteChild !== undefined)
-      .map((remote) => ({ remote })),
+    latestRemoteSubagentPerThread(projection?.subagents ?? []).map((remote) => ({ remote })),
     ({ remote }) => (isFinishedAgentStatus(remote.status) ? "remotePrevious" : "remoteActive"),
   );
   const groups: ReadonlyArray<{
@@ -620,8 +653,13 @@ export function ThreadRelationshipsPanel(props: {
   ];
   const runningCount =
     (projection?.subagents.filter(
-      (agent) => agent.childThreadId === null && agent.status === "running",
-    ).length ?? 0) + active.filter(({ edge }) => edge.status === "running").length;
+      (agent) =>
+        agent.childThreadId === null &&
+        agent.remoteChild === undefined &&
+        agent.status === "running",
+    ).length ?? 0) +
+    active.filter(({ edge }) => edge.status === "running").length +
+    remoteActive.filter(({ remote }) => remote.status === "running").length;
 
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = currentThread?.delegatedFrom;
@@ -822,7 +860,9 @@ export function ThreadRelationshipsPanel(props: {
                 : { driver: providerDriver, provider, entries: providerEntries }
             }
           />
-          <span className="shrink-0 truncate">{t(relationship)}</span>
+          <span className={cn("shrink-0 truncate", isSubagent && DETAILS_GLYPH_NAMED_CLS)}>
+            {t(relationship)}
+          </span>
           <span className="min-w-0 truncate text-muted-foreground">{threadTitle}</span>
         </span>
         {agent && !failed && (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
@@ -974,20 +1014,10 @@ export function ThreadRelationshipsPanel(props: {
     <>
       {lineageVisible ? (
         <ThreadDetailsSection
-          headingId="thread-details-lineage-heading"
           title={
             runningCount > 0
               ? t("Lineage · {count} running", { count: runningCount })
               : t("Lineage")
-          }
-          // A lone "Previous agents" row names itself; the heading returns for status or actions.
-          showHeading={
-            runningCount > 0 ||
-            canDetach ||
-            related.length > 0 ||
-            active.length > 0 ||
-            remoteActive.length > 0 ||
-            delegatedFrom !== undefined
           }
           data-thread-relationships-panel
           actions={
@@ -1048,7 +1078,6 @@ export function ThreadRelationshipsPanel(props: {
       ) : null}
       {sideChatsVisible ? (
         <ThreadDetailsSection
-          headingId="thread-details-side-chats-heading"
           title={
             runningSideChats > 0
               ? t("Side chats · {count} running", { count: runningSideChats })

@@ -110,7 +110,7 @@ export function registrationFailureReason(
   if (wayland) {
     return `Wayland does not let apps register global shortcuts, so ${label} is unavailable. Use the tray's New thread item instead. (${error})`;
   }
-  return `${label} could not be registered: ${error}. Another app may already use it; choose another shortcut in Settings > Keybindings.`;
+  return `${label} could not be registered: ${error}. Another app may already use it; choose another shortcut in Settings > App > Shortcuts > Keybindings.`;
 }
 
 export function sessionIsWayland(

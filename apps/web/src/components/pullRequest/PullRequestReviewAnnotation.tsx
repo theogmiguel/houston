@@ -7,8 +7,7 @@ import type {
   PullRequestThreadCommentsResult,
   PullRequestThreadComment,
 } from "@houston-app/contracts";
-import { HammerIcon, MessageSquareIcon, MessageSquarePlusIcon, Trash2Icon } from "lucide-react";
-import { Circle, CircleCheck } from "lucide";
+import { MessageSquareIcon, MessageSquarePlusIcon, Trash2Icon, WrenchIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { settlePromise, squashAtomCommandFailure } from "@houston-app/client-runtime/state/runtime";
 
@@ -16,7 +15,7 @@ import { RelativeTime } from "~/components/RelativeTime";
 import { SpeechTextField, TextFieldSpeechControls } from "~/speech/useTextFieldSpeech";
 import { cn } from "~/lib/utils";
 
-import { Button } from "../ui/button";
+import { Button, InlineButton } from "../ui/button";
 import {
   SNIPPET_FRAME,
   SNIPPET_LINE_ADDED,
@@ -24,7 +23,13 @@ import {
   SNIPPET_LINE_NUMBER,
   SNIPPET_LINE_TEXT,
 } from "../ui/diff-snippet-recipes";
-import { MorphIcon } from "~/components/MorphIcon";
+import {
+  PR_ACTIVITY_META_CLS,
+  PR_PENDING_CARD_CLS,
+  PR_THREAD_CARD_CLS,
+  PR_THREAD_FILE_CLS,
+  PR_THREAD_PATH_CLS,
+} from "../ui/pull-request-page-recipes";
 import { PullRequestEditButton } from "./PullRequestEditButton";
 import { isCommentSubmitShortcut } from "../diffs/commentSubmitShortcut";
 import {
@@ -41,9 +46,6 @@ import {
   PullRequestMarkdownTextarea,
   type PullRequestCompletionScope,
 } from "./PullRequestMarkdownTextarea";
-
-const CARD_CLASS =
-  "mx-3 my-2 rounded-xl border border-border/70 bg-background p-3 text-sm shadow-sm";
 
 function submitKeys(input: {
   readonly value: string;
@@ -94,7 +96,7 @@ export function PendingReviewCommentCard({
 }) {
   return (
     <div
-      className={cn(CARD_CLASS, "border-dashed")}
+      className={cn(PR_THREAD_CARD_CLS, PR_PENDING_CARD_CLS, "mx-3 my-2 p-3")}
       contentEditable={false}
       onPointerDown={(event) => event.stopPropagation()}
     >
@@ -127,7 +129,7 @@ export function ReviewThreadCard({
   completionScope,
   pending,
   fixPending,
-  fixLabel = "Fix in a thread",
+  fixLabel = "Fix in thread",
   onFix,
   onAddToChat,
   onReply,
@@ -136,6 +138,9 @@ export function ReviewThreadCard({
   onEditComment,
   onToggleResolved,
   onReacted,
+  defaultExpanded,
+  rootAuthorShown = false,
+  className,
 }: {
   thread: PullRequestReviewThread;
   workspaceRoot: string;
@@ -160,8 +165,12 @@ export function ReviewThreadCard({
   onEditComment: (commentId: string, body: string) => Promise<boolean>;
   onToggleResolved: () => void;
   onReacted: () => void;
+  defaultExpanded?: boolean;
+  /** The line above the card already names who opened the conversation. */
+  rootAuthorShown?: boolean;
+  className?: string;
 }) {
-  const [expanded, setExpanded] = useState(!thread.isResolved);
+  const [expanded, setExpanded] = useState(defaultExpanded ?? !thread.isResolved);
   const [replying, setReplying] = useState(false);
   const [reply, setReply] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -234,65 +243,43 @@ export function ReviewThreadCard({
     }));
   };
 
+  const slash = thread.path.lastIndexOf("/") + 1;
+  const hasActions =
+    onFix !== undefined ||
+    canReply ||
+    canResolve ||
+    (onAddToChat !== undefined && comments.some((comment) => visibleBody(comment.body) !== null));
+
   return (
     <div
-      className={CARD_CLASS}
+      className={cn(PR_THREAD_CARD_CLS, className)}
       contentEditable={false}
       onPointerDown={(event) => event.stopPropagation()}
     >
-      <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <MorphIcon
-          className={cn("size-3.5", thread.isResolved && "text-success-foreground")}
-          icon={thread.isResolved ? CircleCheck : Circle}
-        />
-        <button
-          type="button"
-          className="hover:text-foreground"
+      <div className={cn("flex min-w-0 items-center gap-2 px-3 py-1.5", PR_THREAD_PATH_CLS)}>
+        <InlineButton
           aria-expanded={expanded}
+          className="min-w-0"
           onClick={() => setExpanded((current) => !current)}
         >
-          {thread.isResolved ? "Resolved" : "Open"} · {commentCount}{" "}
-          {commentCount === 1 ? "comment" : "comments"}
-        </button>
-        {thread.isOutdated ? <span>outdated</span> : null}
-        {onFix ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            className="ml-auto"
-            disabled={pending || fixPending}
-            onClick={onFix}
-          >
-            <HammerIcon className="size-3" />
-            {fixPending ? "Preparing..." : fixLabel}
-          </Button>
-        ) : null}
-        {onAddToChat && comments.some((comment) => visibleBody(comment.body) !== null) ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            className={onFix ? undefined : "ml-auto"}
-            onClick={() => onAddToChat({ ...thread, comments })}
-          >
-            <MessageSquarePlusIcon className="size-3" />
-            Add to chat
-          </Button>
-        ) : null}
-        {canResolve ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            className={onFix || onAddToChat ? undefined : "ml-auto"}
-            disabled={pending}
-            onClick={onToggleResolved}
-          >
-            {thread.isResolved ? "Unresolve" : "Resolve"}
-          </Button>
+          <span className="truncate">
+            {thread.path.slice(0, slash)}
+            <span className={PR_THREAD_FILE_CLS}>
+              {thread.path.slice(slash)}
+              {thread.line === null ? "" : `:${thread.line}`}
+            </span>
+          </span>
+        </InlineButton>
+        {thread.isOutdated ? <span className="shrink-0">Outdated</span> : null}
+        {thread.isResolved ? (
+          <span className="ms-auto shrink-0">
+            Resolved · {commentCount} {commentCount === 1 ? "comment" : "comments"}
+          </span>
         ) : null}
       </div>
 
       {thread.snippet && thread.snippet.length > 0 ? (
-        <div className={cn("mx-3 mb-3 py-1", SNIPPET_FRAME)}>
+        <div className={cn("py-1", SNIPPET_FRAME)}>
           {thread.snippet.map((line, index) => {
             const lineClass =
               line.kind === "added"
@@ -315,15 +302,19 @@ export function ReviewThreadCard({
       ) : null}
 
       {expanded ? (
-        <>
-          <div className="mt-2 space-y-3">
-            {comments.map((comment) => (
+        <div className="flex flex-col gap-2.5 px-3 py-2.5">
+          <div className="flex flex-col gap-3">
+            {comments.map((comment, position) => (
               <article key={comment.id} className="group min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                  <PullRequestActorLabel actor={comment.author} />
-                  <span>
-                    <RelativeTime timestamp={comment.createdAt} />
-                  </span>
+                <div className={cn("flex flex-wrap items-center gap-2", PR_ACTIVITY_META_CLS)}>
+                  {position === 0 && rootAuthorShown ? null : (
+                    <>
+                      <PullRequestActorLabel actor={comment.author} />
+                      <span>
+                        <RelativeTime timestamp={comment.createdAt} />
+                      </span>
+                    </>
+                  )}
                   <PullRequestReactionBar
                     className="ml-auto justify-end"
                     reactions={comment.reactions ?? []}
@@ -366,7 +357,7 @@ export function ReviewThreadCard({
             ))}
           </div>
           {nextCommentsCursor !== null ? (
-            <div className="mt-2">
+            <div>
               <Button
                 size="xs"
                 variant="ghost"
@@ -378,65 +369,94 @@ export function ReviewThreadCard({
             </div>
           ) : null}
 
-          {canReply ? (
-            replying ? (
-              <SpeechTextField
-                environmentId={environmentId}
-                projectId={reference.projectId}
-                ownerKey={JSON.stringify(["pr-reply", environmentId, reference, thread.id])}
-                text={reply}
-                textareaRef={replyRef}
-                onTextChange={setReply}
-                disabled={pending}
-              >
-                {(speech) => (
-                  <div className="mt-2">
-                    <PullRequestMarkdownTextarea
-                      ref={replyRef}
-                      readOnly={speech.freezesEditor}
-                      autoFocus
-                      size="sm"
-                      completionScope={completionScope}
-                      value={reply}
-                      placeholder="Reply"
-                      aria-label="Reply to this conversation"
-                      onValueChange={setReply}
-                      onKeyDown={submitKeys({
-                        value: reply,
-                        pending,
-                        allowEmpty: speech.blocksSubmission,
-                        onSubmit: () => speech.submitAfterDictation((text) => void send(text)),
-                        onCancel: () =>
-                          speech.state.phase === "idle" ? setReplying(false) : speech.cancel(),
-                      })}
-                    />
-                    <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-                      <TextFieldSpeechControls speech={speech} disabled={pending} />
-                      <Button size="xs" variant="ghost" onClick={() => setReplying(false)}>
-                        Cancel
-                      </Button>
-                      <Button
-                        size="xs"
-                        disabled={
-                          speech.preparing ||
-                          pending ||
-                          (!speech.blocksSubmission && reply.trim().length === 0)
-                        }
-                        onClick={() => speech.submitAfterDictation((text) => void send(text))}
-                      >
-                        Reply
-                      </Button>
-                    </div>
+          {canReply && replying ? (
+            <SpeechTextField
+              environmentId={environmentId}
+              projectId={reference.projectId}
+              ownerKey={JSON.stringify(["pr-reply", environmentId, reference, thread.id])}
+              text={reply}
+              textareaRef={replyRef}
+              onTextChange={setReply}
+              disabled={pending}
+            >
+              {(speech) => (
+                <div>
+                  <PullRequestMarkdownTextarea
+                    ref={replyRef}
+                    readOnly={speech.freezesEditor}
+                    autoFocus
+                    size="sm"
+                    completionScope={completionScope}
+                    value={reply}
+                    placeholder="Reply"
+                    aria-label="Reply to this conversation"
+                    onValueChange={setReply}
+                    onKeyDown={submitKeys({
+                      value: reply,
+                      pending,
+                      allowEmpty: speech.blocksSubmission,
+                      onSubmit: () => speech.submitAfterDictation((text) => void send(text)),
+                      onCancel: () =>
+                        speech.state.phase === "idle" ? setReplying(false) : speech.cancel(),
+                    })}
+                  />
+                  <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
+                    <TextFieldSpeechControls speech={speech} disabled={pending} />
+                    <Button size="xs" variant="ghost" onClick={() => setReplying(false)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      size="xs"
+                      disabled={
+                        speech.preparing ||
+                        pending ||
+                        (!speech.blocksSubmission && reply.trim().length === 0)
+                      }
+                      onClick={() => speech.submitAfterDictation((text) => void send(text))}
+                    >
+                      Reply
+                    </Button>
                   </div>
-                )}
-              </SpeechTextField>
-            ) : (
-              <Button size="xs" variant="ghost" className="mt-2" onClick={() => setReplying(true)}>
-                Reply
-              </Button>
-            )
+                </div>
+              )}
+            </SpeechTextField>
           ) : null}
-        </>
+          {hasActions && !replying ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onFix ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={pending || fixPending}
+                  onClick={onFix}
+                >
+                  <WrenchIcon className="size-3" />
+                  {fixPending ? "Preparing..." : fixLabel}
+                </Button>
+              ) : null}
+              {canReply ? (
+                <Button size="xs" variant="ghost" onClick={() => setReplying(true)}>
+                  Reply
+                </Button>
+              ) : null}
+              {canResolve ? (
+                <Button size="xs" variant="ghost" disabled={pending} onClick={onToggleResolved}>
+                  {thread.isResolved ? "Unresolve" : "Resolve"}
+                </Button>
+              ) : null}
+              {onAddToChat && comments.some((comment) => visibleBody(comment.body) !== null) ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => onAddToChat({ ...thread, comments })}
+                >
+                  <MessageSquarePlusIcon className="size-3" />
+                  Add to chat
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );

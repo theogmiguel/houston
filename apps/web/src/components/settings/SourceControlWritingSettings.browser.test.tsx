@@ -57,14 +57,15 @@ vi.mock(import("./settingsLayout"), async (original) => ({
   SettingsSection: (({ children }: { children: ReactNode }) => children) as never,
 }));
 
-import { SourceControlWritingSettingsSection } from "./SourceControlWritingSettings";
+import { SourceControlWritingRows } from "./SourceControlWritingSettings";
 
 const resetButton = (label: string) =>
   page.getByRole("button", { name: `Reset ${label} to default` });
 
 const content = () => (
   <StrictMode>
-    <SourceControlWritingSettingsSection />
+    <SourceControlWritingRows part="primary" />
+    <SourceControlWritingRows part="more" />
   </StrictMode>
 );
 
@@ -99,10 +100,6 @@ describe("mixed source control instructions", () => {
       customInstructions,
     }));
 
-    await userEvent.click(page.getByRole("button", { name: "Advanced" }));
-    // Mid-open, Playwright scrolls the clipped panel to reach the button, then the growing panel
-    // shifts it between press and release and the click misses. Wait until the panel shows it.
-    await expect.element(resetButton("change request templates")).toBeInViewport({ ratio: 1 });
     await userEvent.click(resetButton("change request templates"));
 
     expect(state.updateSettings).toHaveBeenCalledTimes(1);

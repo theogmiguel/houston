@@ -13,25 +13,35 @@ const MAX_LOCATE_ATTEMPTS = 40;
 /** Skip ahead of fast writers; only the tail is displayed. */
 const MAX_READ_BYTES = 256 * 1024;
 
-/** Claude Code's per-user temp root, or none where it has no uid (Windows). */
+/** Claude Code's per-user temp root, or none where that folder cannot be told. */
 export function claudeTaskOutputRoot(
   environment: Readonly<Record<string, string | undefined>> | undefined,
   path: Path.Path,
   cwd: string | null,
   platform: NodeJS.Platform,
 ): string | undefined {
+  // A relative temp folder is relative to Claude's working directory, not this server's.
+  const resolve = (fallback: string, folder: string) =>
+    path.resolve(cwd ?? ".", environment?.CLAUDE_CODE_TMPDIR?.trim() || fallback, folder);
+  if (platform === "win32") {
+    // Without TEMP and TMP, Claude Code writes under the Windows folder, which every
+    // account shares. Elsewhere the temp folder is inside the user's profile.
+    const temp = environment?.TEMP || environment?.TMP;
+    return temp || environment?.CLAUDE_CODE_TMPDIR?.trim()
+      ? resolve(temp ?? "", "claude")
+      : undefined;
+  }
   const uid = process.getuid?.();
   if (uid === undefined) return undefined;
   // Claude Code's macOS build falls back to /tmp and ignores the TMPDIR that
   // launchd always sets. Its other builds use `os.tmpdir()`, which reads these
-  // from the environment it was launched with. A relative value is relative
-  // to Claude's working directory, not this server's.
-  const fallback =
+  // from the environment it was launched with.
+  return resolve(
     platform === "darwin"
       ? "/tmp"
-      : environment?.TMPDIR || environment?.TMP || environment?.TEMP || "/tmp";
-  const base = environment?.CLAUDE_CODE_TMPDIR?.trim() || fallback;
-  return path.resolve(cwd ?? ".", base, `claude-${uid}`);
+      : environment?.TMPDIR || environment?.TMP || environment?.TEMP || "/tmp",
+    `claude-${uid}`,
+  );
 }
 
 const locate = Effect.fn("ClaudeTaskOutputTail.locate")(function* (input: {

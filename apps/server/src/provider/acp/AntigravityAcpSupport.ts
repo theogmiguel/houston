@@ -30,6 +30,7 @@ import {
   type AcpRuntimePolicy,
 } from "@houston-app/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@houston-app/provider-acp/server/runtimeModel";
+import type { AdditionalDirectoriesRelease } from "@houston-app/provider-core/server/ProviderAdapter";
 import { imageMimeTypeFromBytes } from "@houston-app/shared/image";
 import { HOUSTON_MCP_TOOL_NAMES } from "@houston-app/shared/houstonMcpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
@@ -92,6 +93,16 @@ export const antigravitySteersWithPrompt = (
 ) => {
   const parsed = parseAntigravityVersion(initializeResult.agentInfo?.version);
   return parsed !== undefined && compareVersions(parsed, PROMPT_STEERING_RELEASE) >= 0;
+};
+
+// `agy acp` 1.6.0 works in the folders a session is given besides its `cwd`; no older release was
+// checked.
+export const ANTIGRAVITY_ADDITIONAL_DIRECTORIES: AdditionalDirectoriesRelease = {
+  minimumVersion: "1.6.0",
+  includes: (version) => {
+    const parsed = parseAntigravityVersion(version);
+    return parsed !== undefined && compareVersions(parsed, [1, 6, 0]) >= 0;
+  },
 };
 
 /** Whether a runtime that reported its version serves Houston, not only allowlisted editors. */

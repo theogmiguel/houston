@@ -134,6 +134,10 @@ const writeFakeRuntime = (
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   "service state persistence",
   (it) => {
+    // The launcher runs only under systemd or launchd, and it starts a `#!` runtime that
+    // Windows cannot execute.
+    const launcherTest = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
+
     it.effect(
       "loads optional service.env literally without changing inherited or managed variables",
       () =>
@@ -180,7 +184,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         }),
     );
 
-    it.effect("a fresh launcher clears a restart deferred by houston update", () =>
+    launcherTest("a fresh launcher clears a restart deferred by houston update", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -269,7 +273,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         }),
     );
 
-    it.effect("stays idle instead of exiting when another server owns the Houston home", () =>
+    launcherTest("stays idle instead of exiting when another server owns the Houston home", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -305,14 +309,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         const running = launcher.run().finally(() => {
           completed = true;
         });
-        yield* Effect.promise(() => refused.promise);
+        // A launcher that fails to start never prints the line; its error must end the wait.
+        yield* Effect.promise(() => Promise.race([refused.promise, running]));
         assert.isFalse(completed);
         yield* Effect.promise(() => launcher.stop("SIGTERM"));
         yield* Effect.promise(() => running);
       }),
     );
 
-    it.effect("commits only after the trial reports prepared", () =>
+    launcherTest("commits only after the trial reports prepared", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -370,7 +375,7 @@ if (context.update?.status === "pending") {
       }),
     );
 
-    it.effect("rolls back invalid trials with the startup environment", () =>
+    launcherTest("rolls back invalid trials with the startup environment", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -448,32 +453,33 @@ if (context.update?.status === "pending") {
       }),
     );
 
-    it.effect.each(["file", "symlink", "dangling symlink"] as const)(
-      "restores the database when a migrating trial exits, with the database a %s",
-      (kind) =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const root = yield* fs.makeTempDirectoryScoped({
-            prefix: "houston-service-launcher-db-",
-          });
-          const statePath = path.join(root, "runtime", "service-state.json");
-          const databasePath = path.join(root, "userdata", "state.sqlite");
-          const databaseFile =
-            kind === "file" ? databasePath : path.join(root, "data", "original.sqlite");
-          const linkTarget = kind === "dangling symlink" ? "../original.sqlite" : databaseFile;
-          const original = "database before migration";
-          yield* fs.makeDirectory(path.dirname(databaseFile), { recursive: true });
-          if (kind === "dangling symlink") {
-            yield* fs.makeDirectory(path.join(root, "data", "sub"));
-            yield* fs.symlink(path.join(root, "data", "sub"), path.dirname(databasePath));
-          } else {
-            yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
-          }
-          yield* fs.writeFileString(databaseFile, original);
-          if (kind !== "file") yield* fs.symlink(linkTarget, databasePath);
-          const encodedDatabasePath = JSON.stringify(databasePath);
-          const childSource = `
+    for (const kind of ["file", "symlink", "dangling symlink"] as const) {
+      launcherTest(
+        `restores the database when a migrating trial exits, with the database a ${kind}`,
+        () =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const root = yield* fs.makeTempDirectoryScoped({
+              prefix: "houston-service-launcher-db-",
+            });
+            const statePath = path.join(root, "runtime", "service-state.json");
+            const databasePath = path.join(root, "userdata", "state.sqlite");
+            const databaseFile =
+              kind === "file" ? databasePath : path.join(root, "data", "original.sqlite");
+            const linkTarget = kind === "dangling symlink" ? "../original.sqlite" : databaseFile;
+            const original = "database before migration";
+            yield* fs.makeDirectory(path.dirname(databaseFile), { recursive: true });
+            if (kind === "dangling symlink") {
+              yield* fs.makeDirectory(path.join(root, "data", "sub"));
+              yield* fs.symlink(path.join(root, "data", "sub"), path.dirname(databasePath));
+            } else {
+              yield* fs.makeDirectory(path.dirname(databasePath), { recursive: true });
+            }
+            yield* fs.writeFileString(databaseFile, original);
+            if (kind !== "file") yield* fs.symlink(linkTarget, databasePath);
+            const encodedDatabasePath = JSON.stringify(databasePath);
+            const childSource = `
 import { realpathSync, unlinkSync, writeFileSync } from "node:fs";
 const context = JSON.parse(process.env.HOUSTON_SERVICE_LAUNCHER_CONTEXT);
 if (context.update?.status === "pending") {
@@ -489,45 +495,46 @@ if (context.update?.status === "pending") {
   process.exit(0);
 }
 `;
-          for (const version of ["1.0.0", "1.1.0"]) {
-            yield* writeFakeRuntime(
-              fs,
-              path,
-              path.join(root, "runtime", "versions", version),
-              childSource,
+            for (const version of ["1.0.0", "1.1.0"]) {
+              yield* writeFakeRuntime(
+                fs,
+                path,
+                path.join(root, "runtime", "versions", version),
+                childSource,
+              );
+            }
+            yield* Effect.promise(() =>
+              writeServiceState(statePath, {
+                protocol: SERVICE_LAUNCHER_PROTOCOL,
+                activeVersion: "1.0.0",
+              }),
             );
-          }
-          yield* Effect.promise(() =>
-            writeServiceState(statePath, {
-              protocol: SERVICE_LAUNCHER_PROTOCOL,
-              activeVersion: "1.0.0",
-            }),
-          );
 
-          const launcher = new Launcher(
-            root,
-            yield* Effect.promise(() => readServiceState(statePath)),
-          );
-          yield* Effect.promise(() =>
-            launcher.run().then(
-              () => Promise.reject(new Error("launcher unexpectedly completed")),
-              () => Promise.resolve(),
-            ),
-          );
+            const launcher = new Launcher(
+              root,
+              yield* Effect.promise(() => readServiceState(statePath)),
+            );
+            yield* Effect.promise(() =>
+              launcher.run().then(
+                () => Promise.reject(new Error("launcher unexpectedly completed")),
+                () => Promise.resolve(),
+              ),
+            );
 
-          const state = yield* Effect.promise(() => readServiceState(statePath));
-          assert.equal(state.activeVersion, "1.0.0");
-          assert.equal(state.update?.status, "rolled-back");
-          assert.equal(yield* fs.readFileString(databaseFile), original);
-          if (kind !== "file") assert.equal(yield* fs.readLink(databasePath), linkTarget);
-          assert.isFalse(yield* fs.exists(path.join(root, "original.sqlite")));
-          assert.isFalse(yield* fs.exists(`${databasePath}-wal`));
-          assert.isFalse(yield* fs.exists(`${databasePath}-shm`));
-          const updateId = state.update?.id;
-          assert.isDefined(updateId);
-          assert.isFalse(yield* fs.exists(path.join(root, "runtime", "db-backup", updateId)));
-        }),
-    );
+            const state = yield* Effect.promise(() => readServiceState(statePath));
+            assert.equal(state.activeVersion, "1.0.0");
+            assert.equal(state.update?.status, "rolled-back");
+            assert.equal(yield* fs.readFileString(databaseFile), original);
+            if (kind !== "file") assert.equal(yield* fs.readLink(databasePath), linkTarget);
+            assert.isFalse(yield* fs.exists(path.join(root, "original.sqlite")));
+            assert.isFalse(yield* fs.exists(`${databasePath}-wal`));
+            assert.isFalse(yield* fs.exists(`${databasePath}-shm`));
+            const updateId = state.update?.id;
+            assert.isDefined(updateId);
+            assert.isFalse(yield* fs.exists(path.join(root, "runtime", "db-backup", updateId)));
+          }),
+      );
+    }
 
     const requestRejectedUpdate = (backupSpaceProbe: Partial<BackupSpaceProbe>) =>
       Effect.gen(function* () {
@@ -597,7 +604,7 @@ if (context.update?.status === "pending") {
         };
       });
 
-    it.effect("refuses a backup that cannot fit and leaves the server running", () =>
+    launcherTest("refuses a backup that cannot fit and leaves the server running", () =>
       Effect.gen(function* () {
         const { reason, trialStarted, state } = yield* requestRejectedUpdate({
           readFreeBytes: () => Promise.resolve(0),
@@ -612,7 +619,7 @@ if (context.update?.status === "pending") {
       }),
     );
 
-    it.effect("refuses the update when free space cannot be checked", () =>
+    launcherTest("refuses the update when free space cannot be checked", () =>
       Effect.gen(function* () {
         const { reason, trialStarted, state } = yield* requestRejectedUpdate({
           readFreeBytes: () => Promise.reject(new Error("statfs unavailable")),
@@ -628,7 +635,7 @@ if (context.update?.status === "pending") {
       }),
     );
 
-    it.effect("records no update when the server exits during the backup check", () =>
+    launcherTest("records no update when the server exits during the backup check", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;

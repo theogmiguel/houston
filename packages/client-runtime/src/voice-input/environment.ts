@@ -158,7 +158,7 @@ export const transcribeCloudPcm = (
     return Effect.fail(
       new VoiceTranscriptionError(
         "unavailable",
-        `Choose a ${CLOUD_SPEECH_LABELS.openrouter} model in Settings → Voice.`,
+        `Choose a ${CLOUD_SPEECH_LABELS.openrouter} model in Settings → App → Writing → Dictation.`,
       ),
     );
   const query = model === undefined ? {} : { model };

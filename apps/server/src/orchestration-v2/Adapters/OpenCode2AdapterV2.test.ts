@@ -2685,6 +2685,39 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("names a multi-folder thread's repositories in the session instructions", () =>
+    Effect.gen(function* () {
+      const runtimePolicy = {
+        ...policy(),
+        workspace: {
+          folders: [{ name: "api", path: `${WORK}/api`, isGitRepository: true }],
+          extraRoots: [],
+        },
+      };
+      const instructionsFor = (value: string) => [
+        out("session.instructions.entry.put", { sessionID: SESSION, key: "houston", value }),
+        reply("session.instructions.entry.put", null),
+      ];
+      const value = buildRuntimeInstructions({
+        harness: "OpenCode",
+        model: bigPickle.model,
+        runtimePolicy,
+      });
+      assert.include(value, `- api (Git repository): ${WORK}/api`);
+      const turn = [
+        out("session.prompt", { sessionID: SESSION, text: "<any>" }),
+        promptAccepted,
+        event("session.execution.succeeded", { sessionID: SESSION }),
+      ];
+      const { runtime, thread } = yield* resumed([...turn, ...instructionsFor(value), ...turn]);
+      for (const input of [turnInput(thread), { ...turnInput(thread), runtimePolicy }]) {
+        const terminal = yield* terminalOf(runtime).pipe(Effect.forkScoped);
+        yield* runtime.startTurn(input);
+        assert.equal((yield* Fiber.join(terminal))?.status, "completed");
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("re-registers Houston MCP each turn and drops its instructions when adding fails", () =>
     Effect.gen(function* () {
       const mcpSessions = yield* McpProviderSessions.McpProviderSessions;

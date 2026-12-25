@@ -907,6 +907,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       };
     const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
       Queue.offer(events, event).pipe(Effect.asVoid);
+    const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+      Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
     const ownerOf = (sessionId: string) => childOwners.get(sessionId) ?? threads.get(sessionId);
     const markUnsettled = (state: ThreadState) => {
       state.unsettled = true;
@@ -1048,7 +1050,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       updatedAt,
     });
 
-    const emitNode = (
+    const nodeEvent = (
       state: ThreadState,
       turn: ActiveTurn,
       nativeId: string,
@@ -1056,28 +1058,27 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       status: OrchestrationV2ExecutionNode["status"],
       startedAt: DateTime.Utc,
       completedAt: DateTime.Utc | null,
-    ) =>
-      emit({
-        type: "node.updated",
-        driver,
-        node: {
-          id: idAllocator.derive.nodeFromProviderItem({ driver, nativeItemId: nativeId }),
-          threadId: turn.input.threadId,
-          runId: turn.input.runId,
-          parentNodeId: turn.input.rootNodeId,
-          rootNodeId: turn.input.rootNodeId,
-          kind,
-          status,
-          countsForRun: false,
-          providerThreadId: state.providerThread.id,
-          providerTurnId: turn.providerTurn.id,
-          nativeItemRef: ref(nativeId),
-          runtimeRequestId: null,
-          checkpointScopeId: null,
-          startedAt,
-          completedAt,
-        },
-      });
+    ): ProviderAdapter.ProviderAdapterV2ItemEvent => ({
+      type: "node.updated",
+      driver,
+      node: {
+        id: idAllocator.derive.nodeFromProviderItem({ driver, nativeItemId: nativeId }),
+        threadId: turn.input.threadId,
+        runId: turn.input.runId,
+        parentNodeId: turn.input.rootNodeId,
+        rootNodeId: turn.input.rootNodeId,
+        kind,
+        status,
+        countsForRun: false,
+        providerThreadId: state.providerThread.id,
+        providerTurnId: turn.providerTurn.id,
+        nativeItemRef: ref(nativeId),
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt,
+        completedAt,
+      },
+    });
 
     const emitText = Effect.fnUntraced(function* (
       state: ThreadState,
@@ -1106,14 +1107,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const status = completed ? "completed" : "running";
       const completedAt = completed ? updatedAt : null;
       const nodeKind = kind === "text" ? "assistant_message" : "reasoning";
-      yield* emitNode(state, turn, nativeId, nodeKind, status, entry.startedAt, completedAt);
+      const node = nodeEvent(state, turn, nativeId, nodeKind, status, entry.startedAt, completedAt);
       const base = itemBase(state, turn, nativeId, status, entry.startedAt, completedAt, updatedAt);
       if (kind === "reasoning") {
-        yield* emit({
-          type: "turn_item.updated",
-          driver,
-          turnItem: { ...base, type: "reasoning", text: entry.text, streaming: !completed },
-        });
+        yield* emitUpdate([
+          node,
+          {
+            type: "turn_item.updated",
+            driver,
+            turnItem: { ...base, type: "reasoning", text: entry.text, streaming: !completed },
+          },
+        ]);
         return;
       }
       const messageId = idAllocator.derive.messageFromProviderItem({
@@ -1134,18 +1138,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         createdAt: entry.startedAt,
         updatedAt,
       };
-      yield* emit({ type: "message.updated", driver, message });
-      yield* emit({
-        type: "turn_item.updated",
-        driver,
-        turnItem: {
-          ...base,
-          type: "assistant_message",
-          messageId,
-          text: entry.text,
-          streaming: !completed,
+      yield* emitUpdate([
+        node,
+        { type: "message.updated", driver, message },
+        {
+          type: "turn_item.updated",
+          driver,
+          turnItem: {
+            ...base,
+            type: "assistant_message",
+            messageId,
+            text: entry.text,
+            streaming: !completed,
+          },
         },
-      });
+      ]);
     });
 
     const emitTool = Effect.fnUntraced(function* (
@@ -1165,20 +1172,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         status === "completed" && openCodeCommandFailed(tool.name, result?.metadata)
           ? "failed"
           : status;
-      yield* emitNode(state, turn, nativeId, "tool_call", settled, startedAt, completedAt);
-      yield* emit({
-        type: "turn_item.updated",
-        driver,
-        turnItem: openCodeToolTurnItem(
-          itemBase(state, turn, nativeId, settled, startedAt, completedAt, updatedAt),
-          {
-            name: tool.name,
-            input: tool.input,
-            output: result?.output,
-            completedMetadata: status === "completed" ? result?.metadata : undefined,
-          },
-        ),
-      });
+      yield* emitUpdate([
+        nodeEvent(state, turn, nativeId, "tool_call", settled, startedAt, completedAt),
+        {
+          type: "turn_item.updated",
+          driver,
+          turnItem: openCodeToolTurnItem(
+            itemBase(state, turn, nativeId, settled, startedAt, completedAt, updatedAt),
+            {
+              name: tool.name,
+              input: tool.input,
+              output: result?.output,
+              completedMetadata: status === "completed" ? result?.metadata : undefined,
+            },
+          ),
+        },
+      ]);
     });
 
     const emitCompaction = Effect.fnUntraced(function* (
@@ -1680,8 +1689,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           ordinal: ordinalOf(turn, nativeId),
           now: startedAt,
         });
-        yield* emit({ type: "message.updated", driver, message: artifacts.message });
-        yield* emit({ type: "turn_item.updated", driver, turnItem: artifacts.turnItem });
+        yield* emitUpdate([
+          { type: "message.updated", driver, message: artifacts.message },
+          { type: "turn_item.updated", driver, turnItem: artifacts.turnItem },
+        ]);
       }
     });
 
@@ -1887,16 +1898,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         threadId: entry.turn.input.threadId,
         runtimeRequest: { ...entry.request, status, resolvedAt: now },
       });
-      yield* emit({
-        type: "node.updated",
-        driver,
-        node: { ...entry.node, status: itemStatus, completedAt: now },
-      });
-      yield* emit({
-        type: "turn_item.updated",
-        driver,
-        turnItem: { ...entry.item, status: itemStatus, completedAt: now, updatedAt: now },
-      });
+      yield* emitUpdate([
+        {
+          type: "node.updated",
+          driver,
+          node: { ...entry.node, status: itemStatus, completedAt: now },
+        },
+        {
+          type: "turn_item.updated",
+          driver,
+          turnItem: { ...entry.item, status: itemStatus, completedAt: now, updatedAt: now },
+        },
+      ]);
     });
 
     const stopStaleRequest = (
@@ -3390,7 +3403,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
       const instructions = [
-        buildRuntimeInstructions({ harness: "OpenCode", model: turnInput.modelSelection.model }),
+        buildRuntimeInstructions({
+          harness: "OpenCode",
+          model: turnInput.modelSelection.model,
+          runtimePolicy: turnInput.runtimePolicy,
+        }),
         houstonOrchestrationSystemPrompt(
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,

@@ -41,7 +41,7 @@ vi.mock(import("./useScopedSettings"), async (importOriginal) => ({
 
 import "~/index.css";
 import { render } from "../../../test/render";
-import { HoldUnlimitedThreadsRow } from "./SettingsPanels";
+import { HoldUnlimitedThreadsRow } from "./tabs/threads/WhileRunningSection";
 
 describe("HoldUnlimitedThreadsRow", () => {
   it("offers a reset only when the row differs from its default", async () => {

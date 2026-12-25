@@ -27,6 +27,7 @@ import { Route as ChatDraftDraftIdRouteImport } from './routes/_chat.draft.$draf
 import { Route as ChatGridGridIdRouteImport } from './routes/_chat.grid.$gridId'
 import { Route as ChatSettingsAboutRouteImport } from './routes/_chat.settings.about'
 import { Route as ChatSettingsAccessRouteImport } from './routes/_chat.settings.access'
+import { Route as ChatSettingsAppRouteImport } from './routes/_chat.settings.app'
 import { Route as ChatSettingsAppearanceRouteImport } from './routes/_chat.settings.appearance'
 import { Route as ChatSettingsArchivedRouteImport } from './routes/_chat.settings.archived'
 import { Route as ChatSettingsAutomationsRouteImport } from './routes/_chat.settings.automations'
@@ -42,6 +43,7 @@ import { Route as ChatSettingsInferenceRouteImport } from './routes/_chat.settin
 import { Route as ChatSettingsIntegrationsRouteImport } from './routes/_chat.settings.integrations'
 import { Route as ChatSettingsKeybindingsRouteImport } from './routes/_chat.settings.keybindings'
 import { Route as ChatSettingsLabsRouteImport } from './routes/_chat.settings.labs'
+import { Route as ChatSettingsMachinesRouteImport } from './routes/_chat.settings.machines'
 import { Route as ChatSettingsMaintenanceRouteImport } from './routes/_chat.settings.maintenance'
 import { Route as ChatSettingsOpenSourceLicensesRouteImport } from './routes/_chat.settings.open-source-licenses'
 import { Route as ChatSettingsProjectsRouteImport } from './routes/_chat.settings.projects'
@@ -52,6 +54,7 @@ import { Route as ChatSettingsSnapShotRouteImport } from './routes/_chat.setting
 import { Route as ChatSettingsSourceControlRouteImport } from './routes/_chat.settings.source-control'
 import { Route as ChatSettingsStorageRouteImport } from './routes/_chat.settings.storage'
 import { Route as ChatSettingsTaskSourcesRouteImport } from './routes/_chat.settings.task-sources'
+import { Route as ChatSettingsThemeRouteImport } from './routes/_chat.settings.theme'
 import { Route as ChatSettingsThreadsRouteImport } from './routes/_chat.settings.threads'
 import { Route as ChatSettingsToolsRouteImport } from './routes/_chat.settings.tools'
 import { Route as ChatSettingsUsageRouteImport } from './routes/_chat.settings.usage'
@@ -149,6 +152,11 @@ const ChatSettingsAccessRoute = ChatSettingsAccessRouteImport.update({
   path: '/access',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsAppRoute = ChatSettingsAppRouteImport.update({
+  id: '/app',
+  path: '/app',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
 const ChatSettingsAppearanceRoute = ChatSettingsAppearanceRouteImport.update({
   id: '/appearance',
   path: '/appearance',
@@ -225,6 +233,11 @@ const ChatSettingsLabsRoute = ChatSettingsLabsRouteImport.update({
   path: '/labs',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsMachinesRoute = ChatSettingsMachinesRouteImport.update({
+  id: '/machines',
+  path: '/machines',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
 const ChatSettingsMaintenanceRoute = ChatSettingsMaintenanceRouteImport.update({
   id: '/maintenance',
   path: '/maintenance',
@@ -278,6 +291,11 @@ const ChatSettingsTaskSourcesRoute = ChatSettingsTaskSourcesRouteImport.update({
   path: '/task-sources',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
+const ChatSettingsThemeRoute = ChatSettingsThemeRouteImport.update({
+  id: '/theme',
+  path: '/theme',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
 const ChatSettingsThreadsRoute = ChatSettingsThreadsRouteImport.update({
   id: '/threads',
   path: '/threads',
@@ -327,6 +345,7 @@ export interface FileRoutesByFullPath {
   '/grid/$gridId': typeof ChatGridGridIdRoute
   '/settings/about': typeof ChatSettingsAboutRoute
   '/settings/access': typeof ChatSettingsAccessRoute
+  '/settings/app': typeof ChatSettingsAppRoute
   '/settings/appearance': typeof ChatSettingsAppearanceRoute
   '/settings/archived': typeof ChatSettingsArchivedRoute
   '/settings/automations': typeof ChatSettingsAutomationsRoute
@@ -342,6 +361,7 @@ export interface FileRoutesByFullPath {
   '/settings/integrations': typeof ChatSettingsIntegrationsRoute
   '/settings/keybindings': typeof ChatSettingsKeybindingsRoute
   '/settings/labs': typeof ChatSettingsLabsRoute
+  '/settings/machines': typeof ChatSettingsMachinesRoute
   '/settings/maintenance': typeof ChatSettingsMaintenanceRoute
   '/settings/open-source-licenses': typeof ChatSettingsOpenSourceLicensesRoute
   '/settings/projects': typeof ChatSettingsProjectsRoute
@@ -352,6 +372,7 @@ export interface FileRoutesByFullPath {
   '/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/settings/storage': typeof ChatSettingsStorageRoute
   '/settings/task-sources': typeof ChatSettingsTaskSourcesRoute
+  '/settings/theme': typeof ChatSettingsThemeRoute
   '/settings/threads': typeof ChatSettingsThreadsRoute
   '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/usage': typeof ChatSettingsUsageRoute
@@ -377,6 +398,7 @@ export interface FileRoutesByTo {
   '/grid/$gridId': typeof ChatGridGridIdRoute
   '/settings/about': typeof ChatSettingsAboutRoute
   '/settings/access': typeof ChatSettingsAccessRoute
+  '/settings/app': typeof ChatSettingsAppRoute
   '/settings/appearance': typeof ChatSettingsAppearanceRoute
   '/settings/archived': typeof ChatSettingsArchivedRoute
   '/settings/automations': typeof ChatSettingsAutomationsRoute
@@ -392,6 +414,7 @@ export interface FileRoutesByTo {
   '/settings/integrations': typeof ChatSettingsIntegrationsRoute
   '/settings/keybindings': typeof ChatSettingsKeybindingsRoute
   '/settings/labs': typeof ChatSettingsLabsRoute
+  '/settings/machines': typeof ChatSettingsMachinesRoute
   '/settings/maintenance': typeof ChatSettingsMaintenanceRoute
   '/settings/open-source-licenses': typeof ChatSettingsOpenSourceLicensesRoute
   '/settings/projects': typeof ChatSettingsProjectsRoute
@@ -402,6 +425,7 @@ export interface FileRoutesByTo {
   '/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/settings/storage': typeof ChatSettingsStorageRoute
   '/settings/task-sources': typeof ChatSettingsTaskSourcesRoute
+  '/settings/theme': typeof ChatSettingsThemeRoute
   '/settings/threads': typeof ChatSettingsThreadsRoute
   '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/usage': typeof ChatSettingsUsageRoute
@@ -429,6 +453,7 @@ export interface FileRoutesById {
   '/_chat/grid/$gridId': typeof ChatGridGridIdRoute
   '/_chat/settings/about': typeof ChatSettingsAboutRoute
   '/_chat/settings/access': typeof ChatSettingsAccessRoute
+  '/_chat/settings/app': typeof ChatSettingsAppRoute
   '/_chat/settings/appearance': typeof ChatSettingsAppearanceRoute
   '/_chat/settings/archived': typeof ChatSettingsArchivedRoute
   '/_chat/settings/automations': typeof ChatSettingsAutomationsRoute
@@ -444,6 +469,7 @@ export interface FileRoutesById {
   '/_chat/settings/integrations': typeof ChatSettingsIntegrationsRoute
   '/_chat/settings/keybindings': typeof ChatSettingsKeybindingsRoute
   '/_chat/settings/labs': typeof ChatSettingsLabsRoute
+  '/_chat/settings/machines': typeof ChatSettingsMachinesRoute
   '/_chat/settings/maintenance': typeof ChatSettingsMaintenanceRoute
   '/_chat/settings/open-source-licenses': typeof ChatSettingsOpenSourceLicensesRoute
   '/_chat/settings/projects': typeof ChatSettingsProjectsRoute
@@ -454,6 +480,7 @@ export interface FileRoutesById {
   '/_chat/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/_chat/settings/storage': typeof ChatSettingsStorageRoute
   '/_chat/settings/task-sources': typeof ChatSettingsTaskSourcesRoute
+  '/_chat/settings/theme': typeof ChatSettingsThemeRoute
   '/_chat/settings/threads': typeof ChatSettingsThreadsRoute
   '/_chat/settings/tools': typeof ChatSettingsToolsRoute
   '/_chat/settings/usage': typeof ChatSettingsUsageRoute
@@ -481,6 +508,7 @@ export interface FileRouteTypes {
     | '/grid/$gridId'
     | '/settings/about'
     | '/settings/access'
+    | '/settings/app'
     | '/settings/appearance'
     | '/settings/archived'
     | '/settings/automations'
@@ -496,6 +524,7 @@ export interface FileRouteTypes {
     | '/settings/integrations'
     | '/settings/keybindings'
     | '/settings/labs'
+    | '/settings/machines'
     | '/settings/maintenance'
     | '/settings/open-source-licenses'
     | '/settings/projects'
@@ -506,6 +535,7 @@ export interface FileRouteTypes {
     | '/settings/source-control'
     | '/settings/storage'
     | '/settings/task-sources'
+    | '/settings/theme'
     | '/settings/threads'
     | '/settings/tools'
     | '/settings/usage'
@@ -531,6 +561,7 @@ export interface FileRouteTypes {
     | '/grid/$gridId'
     | '/settings/about'
     | '/settings/access'
+    | '/settings/app'
     | '/settings/appearance'
     | '/settings/archived'
     | '/settings/automations'
@@ -546,6 +577,7 @@ export interface FileRouteTypes {
     | '/settings/integrations'
     | '/settings/keybindings'
     | '/settings/labs'
+    | '/settings/machines'
     | '/settings/maintenance'
     | '/settings/open-source-licenses'
     | '/settings/projects'
@@ -556,6 +588,7 @@ export interface FileRouteTypes {
     | '/settings/source-control'
     | '/settings/storage'
     | '/settings/task-sources'
+    | '/settings/theme'
     | '/settings/threads'
     | '/settings/tools'
     | '/settings/usage'
@@ -582,6 +615,7 @@ export interface FileRouteTypes {
     | '/_chat/grid/$gridId'
     | '/_chat/settings/about'
     | '/_chat/settings/access'
+    | '/_chat/settings/app'
     | '/_chat/settings/appearance'
     | '/_chat/settings/archived'
     | '/_chat/settings/automations'
@@ -597,6 +631,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/integrations'
     | '/_chat/settings/keybindings'
     | '/_chat/settings/labs'
+    | '/_chat/settings/machines'
     | '/_chat/settings/maintenance'
     | '/_chat/settings/open-source-licenses'
     | '/_chat/settings/projects'
@@ -607,6 +642,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/source-control'
     | '/_chat/settings/storage'
     | '/_chat/settings/task-sources'
+    | '/_chat/settings/theme'
     | '/_chat/settings/threads'
     | '/_chat/settings/tools'
     | '/_chat/settings/usage'
@@ -752,6 +788,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSettingsAccessRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
+    '/_chat/settings/app': {
+      id: '/_chat/settings/app'
+      path: '/app'
+      fullPath: '/settings/app'
+      preLoaderRoute: typeof ChatSettingsAppRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
     '/_chat/settings/appearance': {
       id: '/_chat/settings/appearance'
       path: '/appearance'
@@ -857,6 +900,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSettingsLabsRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
+    '/_chat/settings/machines': {
+      id: '/_chat/settings/machines'
+      path: '/machines'
+      fullPath: '/settings/machines'
+      preLoaderRoute: typeof ChatSettingsMachinesRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
     '/_chat/settings/maintenance': {
       id: '/_chat/settings/maintenance'
       path: '/maintenance'
@@ -927,6 +977,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatSettingsTaskSourcesRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
+    '/_chat/settings/theme': {
+      id: '/_chat/settings/theme'
+      path: '/theme'
+      fullPath: '/settings/theme'
+      preLoaderRoute: typeof ChatSettingsThemeRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
     '/_chat/settings/threads': {
       id: '/_chat/settings/threads'
       path: '/threads'
@@ -975,6 +1032,7 @@ declare module '@tanstack/react-router' {
 interface ChatSettingsRouteChildren {
   ChatSettingsAboutRoute: typeof ChatSettingsAboutRoute
   ChatSettingsAccessRoute: typeof ChatSettingsAccessRoute
+  ChatSettingsAppRoute: typeof ChatSettingsAppRoute
   ChatSettingsAppearanceRoute: typeof ChatSettingsAppearanceRoute
   ChatSettingsArchivedRoute: typeof ChatSettingsArchivedRoute
   ChatSettingsAutomationsRoute: typeof ChatSettingsAutomationsRoute
@@ -990,6 +1048,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsIntegrationsRoute: typeof ChatSettingsIntegrationsRoute
   ChatSettingsKeybindingsRoute: typeof ChatSettingsKeybindingsRoute
   ChatSettingsLabsRoute: typeof ChatSettingsLabsRoute
+  ChatSettingsMachinesRoute: typeof ChatSettingsMachinesRoute
   ChatSettingsMaintenanceRoute: typeof ChatSettingsMaintenanceRoute
   ChatSettingsOpenSourceLicensesRoute: typeof ChatSettingsOpenSourceLicensesRoute
   ChatSettingsProjectsRoute: typeof ChatSettingsProjectsRoute
@@ -1000,6 +1059,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsSourceControlRoute: typeof ChatSettingsSourceControlRoute
   ChatSettingsStorageRoute: typeof ChatSettingsStorageRoute
   ChatSettingsTaskSourcesRoute: typeof ChatSettingsTaskSourcesRoute
+  ChatSettingsThemeRoute: typeof ChatSettingsThemeRoute
   ChatSettingsThreadsRoute: typeof ChatSettingsThreadsRoute
   ChatSettingsToolsRoute: typeof ChatSettingsToolsRoute
   ChatSettingsUsageRoute: typeof ChatSettingsUsageRoute
@@ -1011,6 +1071,7 @@ interface ChatSettingsRouteChildren {
 const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsAboutRoute: ChatSettingsAboutRoute,
   ChatSettingsAccessRoute: ChatSettingsAccessRoute,
+  ChatSettingsAppRoute: ChatSettingsAppRoute,
   ChatSettingsAppearanceRoute: ChatSettingsAppearanceRoute,
   ChatSettingsArchivedRoute: ChatSettingsArchivedRoute,
   ChatSettingsAutomationsRoute: ChatSettingsAutomationsRoute,
@@ -1026,6 +1087,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsIntegrationsRoute: ChatSettingsIntegrationsRoute,
   ChatSettingsKeybindingsRoute: ChatSettingsKeybindingsRoute,
   ChatSettingsLabsRoute: ChatSettingsLabsRoute,
+  ChatSettingsMachinesRoute: ChatSettingsMachinesRoute,
   ChatSettingsMaintenanceRoute: ChatSettingsMaintenanceRoute,
   ChatSettingsOpenSourceLicensesRoute: ChatSettingsOpenSourceLicensesRoute,
   ChatSettingsProjectsRoute: ChatSettingsProjectsRoute,
@@ -1036,6 +1098,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsSourceControlRoute: ChatSettingsSourceControlRoute,
   ChatSettingsStorageRoute: ChatSettingsStorageRoute,
   ChatSettingsTaskSourcesRoute: ChatSettingsTaskSourcesRoute,
+  ChatSettingsThemeRoute: ChatSettingsThemeRoute,
   ChatSettingsThreadsRoute: ChatSettingsThreadsRoute,
   ChatSettingsToolsRoute: ChatSettingsToolsRoute,
   ChatSettingsUsageRoute: ChatSettingsUsageRoute,

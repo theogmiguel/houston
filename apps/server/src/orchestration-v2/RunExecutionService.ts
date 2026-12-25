@@ -1294,6 +1294,40 @@ export const layer: Layer.Layer<
         // Held text writes nothing, so its item would take a position only
         // when finally written, behind every item that began after it.
         const reservedHeldTurnItemIds = new Set<TurnItemId>();
+        // Runs for every provider event after its write; avoid a per-event span.
+        const trackReceived = Effect.fnUntraced(function* (
+          event: ProviderAdapter.ProviderAdapterV2Event,
+          delivered: boolean,
+        ) {
+          if (event.type === "turn_item.updated") {
+            const { turnItem } = event;
+            if (
+              !delivered &&
+              (turnItem.type === "assistant_message" || turnItem.type === "reasoning") &&
+              turnItem.streaming &&
+              !reservedHeldTurnItemIds.has(turnItem.id)
+            ) {
+              yield* turnItemPositions.allocate({
+                threadId: turnItem.threadId,
+                turnItemId: turnItem.id,
+                runId: turnItem.runId,
+              });
+              reservedHeldTurnItemIds.add(turnItem.id);
+            }
+            if (turnItem.providerTurnId === (yield* Ref.get(eventRouting)).rootProviderTurnId) {
+              yield* Ref.update(latestTurnItemOrdinal, (current) =>
+                Math.max(current, turnItem.ordinal),
+              );
+            }
+          }
+          yield* trackChildLifecycle(event, delivered);
+        });
+        // Houston: the provider update being received. Its last event writes all of it; an update
+        // that the stream cuts short is not written at all.
+        const openUpdate: Array<{
+          readonly event: ProviderAdapter.ProviderAdapterV2Event;
+          readonly delivered: ProviderAdapter.ProviderAdapterV2Event | null;
+        }> = [];
         // Ends once the root turn and the children it drives settle. Background commands such
         // as a dev server keep this consumer alive afterwards and must not pin preview focus.
         const endPreviewActivity = yield* previewAgentActivity.begin(input.run.threadId);
@@ -1380,7 +1414,15 @@ export const layer: Layer.Layer<
           ),
           Stream.tap(({ event, accepted }) =>
             Effect.gen(function* () {
-              if (!accepted) return;
+              const deliveredEvent = accepted
+                ? filterAssistantEvent(event, DateTime.toEpochMillis(yield* DateTime.now))
+                : null;
+              if ("moreInUpdate" in event && event.moreInUpdate === true) {
+                if (accepted) openUpdate.push({ event, delivered: deliveredEvent });
+                return;
+              }
+              const preceding = openUpdate.splice(0);
+              if (!accepted && preceding.length === 0) return;
               if (
                 event.type === "provider_turn.updated" &&
                 event.providerTurn.runAttemptId === input.attempt.id &&
@@ -1389,11 +1431,9 @@ export const layer: Layer.Layer<
                 yield* Ref.set(latestRootProviderTurn, event.providerTurn);
               }
               let storedEventCount = 0;
-              const deliveredEvent = filterAssistantEvent(
-                event,
-                DateTime.toEpochMillis(yield* DateTime.now),
-              );
-              if (deliveredEvent) {
+              const precedingEvents = preceding.flatMap(({ delivered }) => delivered ?? []);
+              const eventToWrite = deliveredEvent ?? precedingEvents.pop();
+              if (eventToWrite !== undefined) {
                 const rootTerminalAlreadySeen = yield* Ref.get(rootTerminalSeen);
                 const isRootProviderThreadUpdate =
                   event.type === "provider_thread.updated" &&
@@ -1404,7 +1444,8 @@ export const layer: Layer.Layer<
                   threadId: input.run.threadId,
                   runId: input.run.id,
                   nodeId: input.rootNode.id,
-                  event: deliveredEvent,
+                  event: eventToWrite,
+                  ...(precedingEvents.length === 0 ? {} : { precedingEvents }),
                   ...(isRootProviderThreadUpdate
                     ? rootTerminalAlreadySeen
                       ? {
@@ -1432,32 +1473,15 @@ export const layer: Layer.Layer<
                 ) {
                   yield* Ref.set(providerThreadOwnerLost, true);
                 }
-              } else if (
-                event.type === "turn_item.updated" &&
-                (event.turnItem.type === "assistant_message" ||
-                  event.turnItem.type === "reasoning") &&
-                event.turnItem.streaming &&
-                !reservedHeldTurnItemIds.has(event.turnItem.id)
-              ) {
-                yield* turnItemPositions.allocate({
-                  threadId: event.turnItem.threadId,
-                  turnItemId: event.turnItem.id,
-                  runId: event.turnItem.runId,
-                });
-                reservedHeldTurnItemIds.add(event.turnItem.id);
               }
+              for (const earlier of preceding) {
+                yield* trackReceived(earlier.event, earlier.delivered !== null);
+              }
+              if (!accepted) return;
               if (event.type === "provider_thread.updated") {
                 if (event.providerThread.id === input.providerThread.id && storedEventCount > 0) {
                   yield* Ref.set(latestProviderThread, event.providerThread);
                 }
-              }
-              if (
-                event.type === "turn_item.updated" &&
-                event.turnItem.providerTurnId === (yield* Ref.get(eventRouting)).rootProviderTurnId
-              ) {
-                yield* Ref.update(latestTurnItemOrdinal, (current) =>
-                  Math.max(current, event.turnItem.ordinal),
-                );
               }
               if (event.type === "turn.terminal") {
                 yield* Ref.set(terminalEvent, event);
@@ -1471,7 +1495,7 @@ export const layer: Layer.Layer<
                   pendingBackgroundProviderTurns.delete(event.providerTurnId);
                 }
               }
-              yield* trackChildLifecycle(event, deliveredEvent !== null);
+              yield* trackReceived(event, deliveredEvent !== null);
             }),
           ),
           // Also after events this run does not accept, such as a child handed to another run.
@@ -1480,7 +1504,9 @@ export const layer: Layer.Layer<
               if (yield* agentTurnsSettled) yield* endPreviewActivity;
             }),
           ),
-          Stream.takeUntilEffect(() => shouldStopProviderEventIngestion),
+          Stream.takeUntilEffect(() =>
+            openUpdate.length > 0 ? Effect.succeed(false) : shouldStopProviderEventIngestion,
+          ),
           Stream.runDrain,
           Effect.mapError((cause) => new RunExecutionIngestError({ runId: input.run.id, cause })),
           Effect.flatMap(() =>

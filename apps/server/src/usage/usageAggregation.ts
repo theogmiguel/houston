@@ -6,10 +6,12 @@ import type {
   UsageModelFilter,
   UsageModelSelector,
   UsageResolution,
+  UsageThreadRow,
   UsageTokenTotals,
 } from "@houston-app/contracts";
 
 import { EMPTY_TOTALS, type UsageRecord } from "@houston-app/provider-core/server/usage";
+import type { UsageThreadLookup } from "../houston/usageThreadIndex.ts";
 import { cacheSavingsUsd, priceUsage, type RateTable } from "./usagePricing.ts";
 
 // en-CA gives ISO-ordered parts in the requested zone; Date getters are host-local.
@@ -73,7 +75,14 @@ export interface AggregateOptions {
   readonly resolution?: UsageResolution;
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
+  /** Set to also total the counted records by Houston thread. */
+  readonly threadOf?: UsageThreadLookup;
 }
+
+/** A thread row whose source is still named by its directory. */
+export type AggregatedThreadRow = Omit<UsageThreadRow, "sourceKey"> & {
+  readonly sourcePath: string;
+};
 
 export function resolveModelAliases(
   aliases: Readonly<Record<string, string>>,
@@ -125,6 +134,7 @@ export function canonicalModelFilter(
 
 export interface AggregateResult {
   readonly buckets: readonly UsageBucket[];
+  readonly threadRows: readonly AggregatedThreadRow[];
   readonly duplicatesDropped: number;
   readonly outOfWindow: number;
 }
@@ -133,6 +143,14 @@ export interface AggregateResult {
 export class UsageAggregator {
   readonly #buckets = new Map<string, MutableBucket>();
   readonly #seen = new Set<string>();
+  readonly #threadRows = new Map<
+    string,
+    AggregatedThreadRow & {
+      totals: MutableBucket["totals"];
+      costUsd: number;
+      cacheSavingsUsd: number;
+    }
+  >();
   readonly #toDay: (timestampMs: number) => string;
   readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
   readonly #options: AggregateOptions;
@@ -163,7 +181,7 @@ export class UsageAggregator {
     }
   }
 
-  add(input: UsageRecord, sourcePath?: string): boolean {
+  add(input: UsageRecord, sourcePath?: string, filePath?: string): boolean {
     if (!keepsUsageRecord(this.#options.modelFilter, input)) return false;
     const record = this.#mapModel(input);
     if (record.dedupeKey !== null) {
@@ -223,16 +241,49 @@ export class UsageAggregator {
     if (record.speed === "fast") bucket.fastCostUsd += priced.costUsd;
     if (record.speed === "ultrafast") bucket.ultrafastCostUsd += priced.costUsd;
     bucket.speedPremiumUsd += priced.speedPremiumUsd;
-    bucket.cacheSavingsUsd += cacheSavingsUsd(
-      this.#options.rates,
-      record,
-      this.#options.priceOverrides,
-    );
+    const savingsUsd = cacheSavingsUsd(this.#options.rates, record, this.#options.priceOverrides);
+    bucket.cacheSavingsUsd += savingsUsd;
+    this.#addToThread(record, priced.costUsd, savingsUsd, sourcePath ?? "", filePath);
     bucket.records += 1;
     if (priced.costSource === "unpriced") bucket.unpricedRecords += 1;
     if (priced.costSource === "providerReported") bucket.providerReportedRecords += 1;
     if (record.sessionId.length > 0) bucket.sessions.add(record.sessionId);
     return true;
+  }
+
+  #addToThread(
+    record: UsageRecord,
+    costUsd: number,
+    savingsUsd: number,
+    sourcePath: string,
+    filePath: string | undefined,
+  ): void {
+    const { threadOf } = this.#options;
+    if (threadOf === undefined) return;
+    const thread = threadOf(record, filePath);
+    const threadId = thread?.threadId ?? null;
+    const key = JSON.stringify([threadId, record.provider, record.model, sourcePath]);
+    let row = this.#threadRows.get(key);
+    if (row === undefined) {
+      row = {
+        threadId,
+        projectId: thread?.projectId ?? null,
+        provider: record.provider,
+        model: record.model,
+        sourcePath,
+        totals: { ...EMPTY_TOTALS },
+        costUsd: 0,
+        cacheSavingsUsd: 0,
+      };
+      this.#threadRows.set(key, row);
+    }
+    row.totals.uncachedInputTokens += record.totals.uncachedInputTokens;
+    row.totals.cachedInputTokens += record.totals.cachedInputTokens;
+    row.totals.cacheCreationTokens += record.totals.cacheCreationTokens;
+    row.totals.outputTokens += record.totals.outputTokens;
+    row.totals.reasoningTokens += record.totals.reasoningTokens;
+    row.costUsd += costUsd;
+    row.cacheSavingsUsd += savingsUsd;
   }
 
   // Aliases use the target's rate, replacing provider-specific rateModel.
@@ -334,6 +385,7 @@ export class UsageAggregator {
 
     return {
       buckets,
+      threadRows: [...this.#threadRows.values()],
       duplicatesDropped: this.#duplicatesDropped,
       outOfWindow: this.#outOfWindow,
     };
