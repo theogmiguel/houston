@@ -649,8 +649,11 @@ const TRAILING_LINE_BREAK = /\r?\n$/u;
 const LINE_BREAK = /\r?\n/u;
 const CAPTURE_CHECKPOINT_PATTERN = /--(?:\[no-\])?sparse\b/;
 const STDIN_PATTERN = /^:000000 ([0-7]{6}) 0+ ([0-9a-f]+) A\t/gm;
-const REMOVING_LINE = /^Removing /m;
+// A nested workspace with nothing left in it can go too, which Git on Windows allows and
+// reports as './': everything it held is gone, so that line asks for no further pass.
+const REMOVING_LINE = /^Removing (?!\.\/$)/m;
 const WOULD_REMOVE_LINE = /^Would remove /m;
+const WOULD_REMOVE_ONLY_WORKSPACE = /^Would remove \.\/\n?$/;
 const EMPTIED_WORKSPACE_PATTERN = /^warning: failed to remove \.\/: [^\n]+$/;
 
 export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* () {
@@ -1437,6 +1440,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             }),
         ),
       );
+      const isWorkspaceEmpty = fileSystem.readDirectory(input.cwd).pipe(
+        Effect.map((entries) => entries.length === 0),
+        Effect.orElseSucceed(() => false),
+      );
       const resetIndex = Effect.gen(function* () {
         // On Windows clean can remove './' and exit 0.
         yield* recreateWorkspace;
@@ -1472,7 +1479,10 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           args: [...longPaths, "clean", "-dn", "--", "."],
           env: { LC_ALL: "C" },
         });
-        if (WOULD_REMOVE_LINE.test(remaining.stdout)) {
+        // './' is also how a dry run names a workspace whose files are all still there.
+        const onlyEmptyWorkspace =
+          WOULD_REMOVE_ONLY_WORKSPACE.test(remaining.stdout) && (yield* isWorkspaceEmpty);
+        if (WOULD_REMOVE_LINE.test(remaining.stdout) && !onlyEmptyWorkspace) {
           yield* resetIndex;
           return yield* new VcsProcessExitError({
             operation,
@@ -1488,10 +1498,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         const emptiedWorkspace =
           cleaned.exitCode === 1 &&
           EMPTIED_WORKSPACE_PATTERN.test(cleaned.stderr.trim()) &&
-          (yield* fileSystem.readDirectory(input.cwd).pipe(
-            Effect.map((entries) => entries.length === 0),
-            Effect.orElseSucceed(() => false),
-          ));
+          (yield* isWorkspaceEmpty);
         if (!emptiedWorkspace) {
           yield* resetIndex;
           return yield* new VcsProcessExitError({

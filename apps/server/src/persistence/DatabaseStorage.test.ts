@@ -99,8 +99,10 @@ it.effect("a reclaim pass shrinks the database file", () =>
       const storage = yield* DatabaseStorage.DatabaseStorage;
       const fileBytes = Effect.gen(function* () {
         // SQLite reports busy at once, without waiting, while the checkpoint worker is mid-checkpoint.
+        // How long that takes is up to the disk, so wait for it and not for a number of tries.
         yield* sql<{ readonly busy: number }>`PRAGMA wal_checkpoint(TRUNCATE)`.pipe(
-          Effect.repeat({ while: (rows) => rows[0]?.busy !== 0, times: 1_000 }),
+          Effect.tap(() => TestClock.withLive(Effect.sleep("2 millis"))),
+          Effect.repeat({ while: (rows) => rows[0]?.busy !== 0 }),
         );
         return Number((yield* fs.stat(config.dbPath)).size);
       });

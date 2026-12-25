@@ -499,7 +499,12 @@ const inertChildProcessHandle = () =>
   });
 
 describe("AgentScope service", () => {
-  it.effect("labels a thread from its newest scope until its next session clears it", () =>
+  // The agent scope layer is Linux-only. withFakeSystemd fakes systemd, but it still
+  // resolves systemctl through a POSIX PATH split under a forced linux platform, and a
+  // Windows temp path splits at its drive colon; on win32 no fake call is ever recorded.
+  const linuxTest = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
+  const linuxLiveTest = it.live.skipIf(HostProcess.Platform.defaultValue() === "win32");
+  linuxTest("labels a thread from its newest scope until its next session clears it", () =>
     withFakeSystemd(({ scope, units }) =>
       Effect.gen(function* () {
         const first = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
@@ -519,7 +524,7 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.effect(
+  linuxTest(
     "keeps shared Codex scopes running without attributing their OOM to the launch thread",
     () =>
       withFakeSystemd(({ scope, units, calls }) =>
@@ -545,37 +550,42 @@ describe("AgentScope service", () => {
       ),
   );
 
-  it.effect.each([{ oomPolicy: true }, { oomPolicy: false }])(
-    "Force stop kills a thread's own scope but never a shared Codex scope (OOM policy $oomPolicy)",
-    ({ oomPolicy }) =>
-      withFakeSystemd(
-        ({ scope, units, calls, cgroupRoot }) =>
-          Effect.gen(function* () {
-            const agent = yield* scope.wrap({
-              command: "agent",
-              args: [],
-              name: "t",
-              threadId: "a",
-            });
-            exitedAgent(units, cgroupRoot, unitOf(agent), { populated: true, oomKills: 0 });
-            const codex = yield* launchCodex(scope, "b");
-            exitedAgent(units, cgroupRoot, unitOf(codex), { populated: true, oomKills: 0 });
+  for (const oomPolicy of [true, false]) {
+    linuxTest(
+      `Force stop kills a thread's own scope but never a shared Codex scope (OOM policy ${oomPolicy})`,
+      () =>
+        withFakeSystemd(
+          ({ scope, units, calls, cgroupRoot }) =>
+            Effect.gen(function* () {
+              const agent = yield* scope.wrap({
+                command: "agent",
+                args: [],
+                name: "t",
+                threadId: "a",
+              });
+              exitedAgent(units, cgroupRoot, unitOf(agent), { populated: true, oomKills: 0 });
+              const codex = yield* launchCodex(scope, "b");
+              exitedAgent(units, cgroupRoot, unitOf(codex), { populated: true, oomKills: 0 });
 
-            expect(yield* scope.kill("a")).toBe(true);
-            expect(
-              NodeFS.readFileSync(NodePath.join(cgroupRoot, unitOf(agent), "cgroup.kill"), "utf8"),
-            ).toBe("1");
-            expect(yield* scope.kill("b")).toBe(false);
-            expect(NodeFS.existsSync(NodePath.join(cgroupRoot, unitOf(codex), "cgroup.kill"))).toBe(
-              false,
-            );
-            expect(calls.filter(([, verb]) => verb === "kill")).toEqual([]);
-          }),
-        { oomPolicy },
-      ),
-  );
+              expect(yield* scope.kill("a")).toBe(true);
+              expect(
+                NodeFS.readFileSync(
+                  NodePath.join(cgroupRoot, unitOf(agent), "cgroup.kill"),
+                  "utf8",
+                ),
+              ).toBe("1");
+              expect(yield* scope.kill("b")).toBe(false);
+              expect(
+                NodeFS.existsSync(NodePath.join(cgroupRoot, unitOf(codex), "cgroup.kill")),
+              ).toBe(false);
+              expect(calls.filter(([, verb]) => verb === "kill")).toEqual([]);
+            }),
+          { oomPolicy },
+        ),
+    );
+  }
 
-  it.effect("keeps a running scope while hundreds of other threads launch", () =>
+  linuxTest("keeps a running scope while hundreds of other threads launch", () =>
     withFakeSystemd(({ scope, units }) =>
       Effect.gen(function* () {
         const live = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "live" });
@@ -589,7 +599,7 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.effect("delegates every agent scope so rootless containers can manage their cgroups", () =>
+  linuxTest("delegates every agent scope so rootless containers can manage their cgroups", () =>
     withFakeSystemd(({ scope }) =>
       Effect.gen(function* () {
         const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
@@ -607,7 +617,7 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.effect("caps agent memory and yields CPU, disk, and tasks to the server", () =>
+  linuxTest("caps agent memory and yields CPU, disk, and tasks to the server", () =>
     withFakeSystemd(({ scope, calls }) =>
       Effect.gen(function* () {
         yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
@@ -635,11 +645,6 @@ describe("AgentScope service", () => {
     ),
   );
 
-  // The agent scope layer is Linux-only. withFakeSystemd fakes systemd, but it still
-  // resolves systemctl through a POSIX PATH split under a forced linux platform, and a
-  // Windows temp path splits at its drive colon; on win32 no fake call is ever recorded.
-  const linuxTest = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
-  const linuxLiveTest = it.live.skipIf(HostProcess.Platform.defaultValue() === "win32");
   linuxTest("lifts MemoryHigh and keeps MemoryMax on a host without swap", () => {
     memory.total = 16 * GiB;
     return withFakeSystemd(({ scope, calls, procRoot }) =>
@@ -1467,7 +1472,7 @@ describe("AgentScope service", () => {
     );
   });
 
-  it.effect("stops a previous server's agent session and leaves detached work running", () =>
+  linuxTest("stops a previous server's agent session and leaves detached work running", () =>
     withFakeSystemd(({ scope, units, calls, stateDir, cgroupRoot, procRoot }) =>
       Effect.gen(function* () {
         const slice = "/app-houston-agents-test.slice";
@@ -1547,7 +1552,7 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.live("force-kills a provider that ignores SIGTERM", () =>
+  linuxLiveTest("force-kills a provider that ignores SIGTERM", () =>
     withFakeSystemd(
       ({ scope, units, calls, stateDir, cgroupRoot, procRoot }) =>
         Effect.gen(function* () {
@@ -1580,7 +1585,7 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.effect("stops leftover processes only in an active agent scope", () =>
+  linuxTest("stops leftover processes only in an active agent scope", () =>
     withFakeSystemd(({ scope, units, calls, cgroupRoot }) =>
       Effect.gen(function* () {
         const agent = yield* scope.wrap({ command: "agent", args: [], name: "t", threadId: "a" });
@@ -1605,9 +1610,8 @@ describe("AgentScope service", () => {
     ),
   );
 
-  it.effect.each([true, false])(
-    "cleans up an OOM exit without losing its diagnosis (OOMPolicy=%s)",
-    (oomPolicy) =>
+  for (const oomPolicy of [true, false]) {
+    linuxTest(`cleans up an OOM exit without losing its diagnosis (OOMPolicy=${oomPolicy})`, () =>
       withFakeSystemd(
         ({ scope, units, calls, cgroupRoot }) =>
           Effect.gen(function* () {
@@ -1638,9 +1642,10 @@ describe("AgentScope service", () => {
           }),
         { oomPolicy },
       ),
-  );
+    );
+  }
 
-  it.effect("reports failed daemon cleanup without failing session teardown", () => {
+  linuxTest("reports failed daemon cleanup without failing session teardown", () => {
     const warnings: Array<unknown> = [];
     const logger = Logger.make(({ message }) => {
       warnings.push(message);

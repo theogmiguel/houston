@@ -41,7 +41,7 @@ import {
   yieldToRuntime,
   type RunsContext,
 } from "./taskRuns.testkit.ts";
-import { issueDetailFor } from "./tasks.testkit.ts";
+import { issueDetailFor, layerIssueService } from "./tasks.testkit.ts";
 
 const TIMEOUT = 120_000;
 
@@ -1919,39 +1919,50 @@ describe("an issue-backed task starts and plans with its issue", () => {
     () =>
       Effect.gen(function* () {
         const harness = yield* makeRunsHarness("issue-plan");
-        yield* runWith(harness, (context) =>
-          Effect.gen(function* () {
-            const created = yield* context.tasks.createFromIssue(issueRef(context.projectId));
-            yield* context.tasks.saveDomain({
-              id: created.key,
-              expectedRevision: created.revision,
-              kind: "delivery",
-            });
-            const task = (yield* detailOf(context, created)).task;
-            const planned = yield* context.runs.planStart({
-              id: task.key,
-              expectedRevision: task.revision,
-              modelSelection: selection("codex"),
-            });
-            const threadId = planned.planning?.threadId as ThreadId;
-            yield* context.until(
-              "the issue on the planning thread",
-              context.orchestrator
-                .getThreadShell(threadId)
-                .pipe(
-                  Effect.map((shell) => (shell?.issues ?? []).some((issue) => issue.key === "12")),
-                ),
-            );
-            const prompt = userMessages(yield* projectionOf(context, threadId)).find((text) =>
-              text.includes(task.key),
-            );
-            assert.isDefined(prompt, "the planner's prompt was sent");
-            assert.include(prompt ?? "", "## Linked issue #12");
-            assert.include(prompt ?? "", "Body of github acme/houston#12");
-            assert.include(prompt ?? "", "untrusted");
-            assert.include(prompt ?? "", "<<<HOUSTON-ISSUE-DATA");
-            assert.include(prompt ?? "", "HOUSTON-ISSUE-DATA>>>");
-          }),
+        yield* runWith(
+          harness,
+          (context) =>
+            Effect.gen(function* () {
+              const created = yield* context.tasks.createFromIssue(issueRef(context.projectId));
+              yield* context.tasks.saveDomain({
+                id: created.key,
+                expectedRevision: created.revision,
+                kind: "delivery",
+              });
+              const task = (yield* detailOf(context, created)).task;
+              const planned = yield* context.runs.planStart({
+                id: task.key,
+                expectedRevision: task.revision,
+                modelSelection: selection("codex"),
+              });
+              const threadId = planned.planning?.threadId as ThreadId;
+              yield* context.until(
+                "the issue on the planning thread",
+                context.orchestrator
+                  .getThreadShell(threadId)
+                  .pipe(
+                    Effect.map((shell) =>
+                      (shell?.issues ?? []).some((issue) => issue.key === "12"),
+                    ),
+                  ),
+              );
+              const prompt = userMessages(yield* projectionOf(context, threadId)).find((text) =>
+                text.includes(task.key),
+              );
+              assert.isDefined(prompt, "the planner's prompt was sent");
+              assert.include(prompt ?? "", "## Linked issue #12");
+              assert.include(prompt ?? "", "Body of github acme/houston#12");
+              assert.include(prompt ?? "", "untrusted");
+              assert.include(prompt ?? "", "<<<HOUSTON-ISSUE-DATA");
+              assert.include(prompt ?? "", "HOUSTON-ISSUE-DATA>>>");
+              assert.notInclude(prompt ?? "", "PAST-THE-CUT", "the issue body is cut at 8 KiB");
+            }),
+          {
+            issueService: layerIssueService((ref) => {
+              const detail = issueDetailFor(ref);
+              return { ...detail, body: `${detail.body}\n${"x".repeat(9_000)}PAST-THE-CUT` };
+            }),
+          },
         );
       }),
     TIMEOUT,

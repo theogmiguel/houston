@@ -499,6 +499,7 @@ it.effect.each([
   },
 ])("configures supported emulator cameras for $name", ({ front, back, code, extra, expected }) =>
   Effect.gen(function* () {
+    const path = yield* Path.Path.pipe(Effect.provide(NodeServices.layer));
     const result = yield* LocalDeviceHost.__testing
       .hubEnvironment({ ANDROID_HOME: "/sdk", EXPO_DEVICE_HUB_EMULATOR_EXTRA_ARGS: extra })
       .pipe(
@@ -506,7 +507,7 @@ it.effect.each([
         Effect.provideService(HostProcess.UserId, 1000),
         Effect.provideService(ProcessRunner.ProcessRunner, {
           run: (input) => {
-            expect(input.command).toBe("/sdk/emulator/emulator");
+            expect(input.command).toBe(path.join("/sdk", "emulator", "emulator"));
             expect(input.args[0]).toMatch(/^-help-camera-(front|back)$/);
             return Effect.succeed(
               processOutput(code, input.args[0] === "-help-camera-front" ? front : back),
@@ -519,54 +520,57 @@ it.effect.each([
   }),
 );
 
-it.effect("keeps local Android and iOS available without ffmpeg", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "houston-device-ffmpeg-" });
-    yield* fs.makeDirectory(`${baseDir}/bin`);
-    yield* fs.writeFileString(`${baseDir}/bin/xcrun`, "#!/bin/sh\nexit 0\n");
-    yield* fs.chmod(`${baseDir}/bin/xcrun`, 0o755);
-    for (const [directory, tool] of [
-      ["platform-tools", "adb"],
-      ["emulator", "emulator"],
-      ["cmdline-tools/latest/bin", "avdmanager"],
-    ]) {
-      yield* fs.makeDirectory(`${baseDir}/sdk/${directory}`, { recursive: true });
-      yield* fs.writeFileString(`${baseDir}/sdk/${directory}/${tool}`, "");
-    }
-    const onTestHost = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(
-        Effect.provideService(HostProcess.Environment, {
-          HOME: baseDir,
-          PATH: `${baseDir}/bin`,
-          ANDROID_HOME: `${baseDir}/sdk`,
+// Fakes macOS PATH parsing: a Windows drive letter splits the PATH at its colon.
+it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "keeps local Android and iOS available without ffmpeg",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "houston-device-ffmpeg-" });
+      yield* fs.makeDirectory(`${baseDir}/bin`);
+      yield* fs.writeFileString(`${baseDir}/bin/xcrun`, "#!/bin/sh\nexit 0\n");
+      yield* fs.chmod(`${baseDir}/bin/xcrun`, 0o755);
+      for (const [directory, tool] of [
+        ["platform-tools", "adb"],
+        ["emulator", "emulator"],
+        ["cmdline-tools/latest/bin", "avdmanager"],
+      ]) {
+        yield* fs.makeDirectory(`${baseDir}/sdk/${directory}`, { recursive: true });
+        yield* fs.writeFileString(`${baseDir}/sdk/${directory}/${tool}`, "");
+      }
+      const onTestHost = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(HostProcess.Environment, {
+            HOME: baseDir,
+            PATH: `${baseDir}/bin`,
+            ANDROID_HOME: `${baseDir}/sdk`,
+          }),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+        );
+      const host = yield* LocalDeviceHost.make().pipe(
+        Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
+        onTestHost,
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die(new Error("Readiness must not make network requests"))),
+        ),
+        Effect.provideService(ProcessRunner.ProcessRunner, {
+          run: () => Effect.die("Platform availability must not probe emulator video"),
         }),
-        Effect.provideService(HostProcess.Platform, "darwin"),
       );
-    const host = yield* LocalDeviceHost.make().pipe(
-      Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
-      onTestHost,
-      Effect.provideService(
-        HttpClient.HttpClient,
-        HttpClient.make(() => Effect.die(new Error("Readiness must not make network requests"))),
-      ),
-      Effect.provideService(ProcessRunner.ProcessRunner, {
-        run: () => Effect.die("Platform availability must not probe emulator video"),
-      }),
-    );
-    expect((yield* onTestHost(host.summary)).platforms).toEqual([
-      { platform: "ios", available: true },
-      { platform: "android", available: true },
-    ]);
-    expect(yield* onTestHost(host.platformAvailability("android"))).toEqual({
-      platform: "android",
-      available: true,
-    });
-    expect(yield* onTestHost(host.platformAvailability("ios"))).toEqual({
-      platform: "ios",
-      available: true,
-    });
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      expect((yield* onTestHost(host.summary)).platforms).toEqual([
+        { platform: "ios", available: true },
+        { platform: "android", available: true },
+      ]);
+      expect(yield* onTestHost(host.platformAvailability("android"))).toEqual({
+        platform: "android",
+        available: true,
+      });
+      expect(yield* onTestHost(host.platformAvailability("ios"))).toEqual({
+        platform: "ios",
+        available: true,
+      });
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect(
