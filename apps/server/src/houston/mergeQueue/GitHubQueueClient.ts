@@ -19,6 +19,10 @@ export interface PullRead {
   readonly headRepository: string | null;
 }
 
+export interface ReadOptions {
+  readonly fresh?: boolean;
+}
+
 // An older GitHub Enterprise lacks the hand-off fields; the query is then sent without them.
 const HAND_OFF_REPOSITORY_FIELDS = "autoMergeAllowed";
 const HAND_OFF_PULL_FIELDS = `isMergeQueueEnabled
@@ -36,6 +40,7 @@ const factsQueryText = (
     ${handOff ? HAND_OFF_REPOSITORY_FIELDS : ""}
     pullRequest(number: $number) {
       id mergeStateStatus reviewDecision isDraft headRefOid
+      baseRef { target { oid } }
       ${handOff ? HAND_OFF_PULL_FIELDS : ""}
     }
   }
@@ -60,6 +65,13 @@ const FactsAnswer = Schema.Struct({
                 reviewDecision: Schema.NullOr(Schema.String),
                 isDraft: Schema.Boolean,
                 headRefOid: Schema.NullOr(Schema.String),
+                baseRef: Schema.optional(
+                  Schema.NullOr(
+                    Schema.Struct({
+                      target: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+                    }),
+                  ),
+                ),
                 isMergeQueueEnabled: Schema.optional(Schema.NullOr(Schema.Boolean)),
                 mergeQueueEntry: Schema.optional(
                   Schema.NullOr(
@@ -149,8 +161,15 @@ export const errorText = (error: unknown): string => {
 export class HoustonMergeQueueGitHub extends Context.Service<
   HoustonMergeQueueGitHub,
   {
-    /** A fresh read of the pull request; fails with GitHub's words. */
-    readonly read: (target: ProjectTarget, number: number) => Effect.Effect<PullRead, string>;
+    /**
+     * The pull request, which `pullRequests` may answer from its cache; fails with GitHub's
+     * words. `fresh` drops that cache first, for the read a merge is decided on.
+     */
+    readonly read: (
+      target: ProjectTarget,
+      number: number,
+      options?: ReadOptions,
+    ) => Effect.Effect<PullRead, string>;
     /** `PUT …/pulls/{n}/merge` with `sha`, so GitHub merges exactly that commit or nothing. */
     readonly merge: (
       target: ProjectTarget,
@@ -269,8 +288,18 @@ const make = Effect.gen(function* () {
 
   const read: HoustonMergeQueueGitHub["Service"]["read"] = Effect.fn(
     "HoustonMergeQueueGitHub.read",
-  )(function* (target, number) {
+  )(function* (target, number, options) {
     const ref = reference(target, number);
+    if (options?.fresh === true) {
+      yield* pullRequests.invalidate({
+        reference: {
+          projectId: target.projectId,
+          host: target.host,
+          repository: target.repository,
+          number,
+        },
+      });
+    }
     const [detail, activity, checks, extra] = yield* Effect.all(
       [
         pullRequests.detail(ref).pipe(Effect.mapError(errorText)),
@@ -310,6 +339,7 @@ const make = Effect.gen(function* () {
       headSha: detail.headSha ?? pull?.headRefOid ?? "",
       headRef: detail.headBranch,
       baseRef: detail.baseBranch,
+      baseSha: pull?.baseRef?.target?.oid ?? null,
       title: detail.title,
       url: detail.url,
       checks: (checks?.checks ?? detail.checks).map((check) => ({

@@ -322,6 +322,75 @@ describe("a moved base or an unseen push merges nothing", () => {
   );
 });
 
+describe("a landing reads the host again instead of its cache", () => {
+  it.live("a landing reads the host again instead of its cache", () => {
+    const github = makeGitHub(makeRepos());
+    github.cache = new Map();
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        github.pulls.get(7)!.unresolvedThreads = 1;
+        const failure = yield* refusal(
+          queue.mergeHead({ projectId, number: 7, expectedHeadSha: head }),
+        );
+        assert.include(failure.message, "1 unresolved review thread");
+        assert.deepEqual(mergesOf(github), []);
+      }),
+    );
+  });
+
+  it.live("a request retargeted after it was queued waits for Retry", () => {
+    const github = makeGitHub(makeRepos());
+    github.cache = new Map();
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        pushBranch(github.repos!, "release", { "release.txt": "release\n" });
+        github.pulls.get(7)!.baseRef = "release";
+        const failure = yield* refusal(
+          queue.mergeHead({ projectId, number: 7, expectedHeadSha: head }),
+        );
+        assert.include(failure.message, "retargeted from main to release");
+        assert.deepEqual(mergesOf(github), []);
+        const parked = entryOf(yield* queue.get({ projectId }), 7);
+        assert.strictEqual(parked.status, "parked");
+        assert.include(parked.reason ?? "", "retargeted from main to release");
+
+        yield* queue.retry({ projectId, number: 7 });
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.strictEqual(result.outcome, "merged", result.message);
+      }),
+    );
+  });
+
+  it.live("without a command a moved base stops Merge head once", () => {
+    const github = makeGitHub(makeRepos());
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        pushBranch(github.repos!, "main", { "later.txt": "later\n" });
+        const failure = yield* refusal(
+          queue.mergeHead({ projectId, number: 7, expectedHeadSha: head }),
+        );
+        assert.include(failure.message, "main moved from");
+        assert.deepEqual(mergesOf(github), []);
+
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.strictEqual(result.outcome, "merged", result.message);
+      }),
+    );
+  });
+});
+
 describe("a pushed commit merges only once its checks are green", () => {
   it.live("a pushed commit merges only once its checks are green", () => {
     const github = makeGitHub(makeRepos());
