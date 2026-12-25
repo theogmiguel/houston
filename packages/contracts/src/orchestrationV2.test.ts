@@ -216,6 +216,42 @@ describe("orchestration V2 contracts", () => {
         hasMoreHistory: false,
       }).items.map((row) => row.item.id),
     ).toEqual(["item-known"]);
+    const historyCheckpoint = {
+      id: "checkpoint-history-1",
+      threadId: "thread-1",
+      scopeId: "scope-history-1",
+      runId: "run-history-1",
+      nodeId: "node-history-1",
+      parentCheckpointId: null,
+      ordinalWithinScope: 1,
+      appRunOrdinal: 2,
+      ref: "refs/houston/history-1",
+      status: "ready",
+      files: [],
+      capturedAt: DateTime.formatIso(now),
+    };
+    const historyWithCheckpoints = decodeHistoryPage({
+      snapshotSequence: 1,
+      items: [],
+      checkpoints: [historyCheckpoint],
+      nextCursor: null,
+      hasMoreHistory: false,
+    });
+    expect(
+      historyWithCheckpoints.checkpoints?.map((checkpoint) => [
+        checkpoint.id,
+        checkpoint.runId,
+        checkpoint.appRunOrdinal,
+      ]),
+    ).toEqual([["checkpoint-history-1", "run-history-1", 2]]);
+    expect(
+      decodeHistoryPage({
+        snapshotSequence: 1,
+        items: [],
+        nextCursor: null,
+        hasMoreHistory: false,
+      }).checkpoints,
+    ).toBeUndefined();
 
     const broken = item("item-broken", "system_notice", {});
     expect(() => decodeWireItems([turnItemEvent(4, broken)])).toThrow();
