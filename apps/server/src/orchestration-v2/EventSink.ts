@@ -11,6 +11,7 @@ import {
   NodeId,
   type ProjectId,
   ThreadId,
+  TurnItemId,
 } from "@houston-app/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -144,6 +145,11 @@ export interface EventSinkV2Shape {
     },
     EventSinkV2Error
   >;
+  /** Commits only while the turn item is unfinished, so a late final update is kept. */
+  readonly writeIfTurnItemUnfinished: (input: {
+    readonly turnItemId: TurnItemId;
+    readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
+  }) => Effect.Effect<{ readonly committed: boolean }, EventSinkV2Error>;
   readonly commitCommand: (input: {
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -1027,6 +1033,33 @@ const layerBase: Layer.Layer<
       );
     });
 
+    const writeIfTurnItemUnfinishedEffect = Effect.fn(
+      "orchestrationV2.EventSink.writeIfTurnItemUnfinished",
+    )(function* (input: Parameters<EventSinkV2Shape["writeIfTurnItemUnfinished"]>[0]) {
+      return yield* commitThenPublish(
+        Effect.gen(function* () {
+          const rows = yield* sql<{ readonly status: string }>`
+            SELECT status
+            FROM orchestration_v2_projection_turn_items
+            WHERE turn_item_id = ${input.turnItemId}
+            LIMIT 1
+          `;
+          const status = rows[0]?.status;
+          if (status !== "pending" && status !== "running" && status !== "waiting") {
+            return { committed: false as const };
+          }
+          const normalized = yield* normalizeEvents(input.events);
+          const storedEvents = yield* eventStore.append({ events: normalized });
+          const outcomes = yield* applyStoredEvents(storedEvents);
+          return { committed: true as const, storedEvents: toStoredEvents(storedEvents), outcomes };
+        }),
+        (result) =>
+          result.committed
+            ? publishStoredEvents(result.storedEvents, result.outcomes)
+            : Effect.void,
+      );
+    });
+
     const existingCommandResult =
       /* This helper runs for individual orchestration events; the enclosing operation owns the span. */
       Effect.fnUntraced(function* (commandId: CommandId) {
@@ -1339,6 +1372,12 @@ const layerBase: Layer.Layer<
                 ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
                 cause,
               }),
+          ),
+        ),
+      writeIfTurnItemUnfinished: (input) =>
+        writeIfTurnItemUnfinishedEffect(input).pipe(
+          Effect.mapError(
+            (cause) => new EventSinkWriteError({ eventCount: input.events.length, cause }),
           ),
         ),
       writeIfProviderThreadUnchanged: (input) =>
