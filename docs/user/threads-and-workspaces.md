@@ -75,8 +75,11 @@ waits with the reason. A repository with no commit is skipped when the worktree 
 thread is refused when none can be checked out.
 
 Removing the thread removes every worktree in its task folder. A file that exists only in the task
-folder is kept, and the folder's removal is reported with the path it kept. The project repositories
-and their branches are left as they were.
+folder, at any depth, is kept, and the folder's removal is reported with the path it kept. Automatic
+clean-up leaves a task folder alone while a thread in it is working, or a terminal or agent session is
+open there, and reports a removal Git refuses with Git's reason. While a thread in it can still run, a file that
+exists only there keeps the whole folder, repositories included. The project repositories and their
+branches are left as they were.
 
 Houston discovers repositories inside the project folder:
 

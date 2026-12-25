@@ -449,14 +449,21 @@ const cleanupFixture = (
       Effect.provideService(Orchestrator.OrchestratorV2, {
         streamDomainEvents: Stream.suspend(() => events),
       } as unknown as Orchestrator.OrchestratorV2["Service"]),
-      Effect.provideService(SqlClient.SqlClient, ((strings: TemplateStringsArray) => {
+      Effect.provideService(SqlClient.SqlClient, ((
+        strings: TemplateStringsArray,
+        ...values: unknown[]
+      ) => {
         const query = strings.join("");
         if (query.includes("houston_task_folders")) {
           if (query.trimStart().startsWith("DELETE")) {
             taskFolderDeletes++;
             return Effect.succeed([]);
           }
-          return Effect.succeed(taskFolderRow === null ? [] : [taskFolderRow]);
+          return Effect.succeed(
+            taskFolderRow === null || !values.includes(taskFolderRow.folder_path)
+              ? []
+              : [taskFolderRow],
+          );
         }
         return Effect.sync(() =>
           openSessionCwd !== null && query.includes("projection_provider_sessions")
@@ -1347,8 +1354,165 @@ describe("deleted thread worktrees", () => {
         threadId: owner.id,
         outcome: "kept",
       });
-      expect(report.entries[0]!.reason).toContain("notes.md");
+      expect(report.entries[0]!.reason).toBe(
+        "Repositories removed; kept files that exist only in this task folder: notes.md",
+      );
       expect(yield* fs.exists(path.join(root, "notes.md"))).toBe(true);
+      expect(fixture.taskFolderDeletes()).toBe(0);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
+  const taskFolderFixture = (keys: ReadonlyArray<string>, live = false) =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW_MS);
+      const fixture = yield* cleanupFixture({
+        ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+        worktreeAfterDays: live ? 8 : null,
+        worktreeOnDelete: true,
+      });
+      const { command, fs, config } = fixture;
+      const path = yield* Path.Path;
+      const repositoriesRoot = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-task-repos-" });
+      const root = path.join(config.worktreesDir, "task-folder");
+      yield* fs.makeDirectory(root, { recursive: true });
+      const repositories = [];
+      for (const key of keys) {
+        const projectPath = path.join(repositoriesRoot, ...key.split("/"));
+        const worktreePath = path.join(root, ...key.split("/"));
+        yield* fs.makeDirectory(projectPath, { recursive: true });
+        yield* command(projectPath, ["init", "-b", "main"]);
+        yield* command(projectPath, ["config", "user.email", "cleanup@example.test"]);
+        yield* command(projectPath, ["config", "user.name", "Cleanup test"]);
+        yield* fs.writeFileString(path.join(projectPath, "tracked.txt"), "original\n");
+        yield* command(projectPath, ["add", "."]);
+        yield* command(projectPath, ["commit", "-m", "initial"]);
+        yield* command(projectPath, ["worktree", "add", "-b", "task-branch", worktreePath]);
+        repositories.push({ key, projectPath, worktreePath, branch: "task-branch" });
+      }
+      const owner = shell({
+        branch: "task-branch",
+        worktreePath: root,
+        deletedAt: at(-DAY_MS),
+      });
+      if (live) {
+        // Untouched for longer than the rule allows.
+        fixture.setThreads([
+          shell({ branch: "task-branch", worktreePath: root, updatedAt: at(-30 * DAY_MS) }),
+        ]);
+      } else {
+        fixture.setThreads([]);
+        fixture.setDeletedThreads([owner]);
+      }
+      fixture.setStoredWorktreePaths([]);
+      fixture.setTaskFolder({
+        folder_path: root,
+        project_id: owner.projectId,
+        repositories_json: JSON.stringify(repositories),
+      });
+      return { fixture, fs, path, root };
+    });
+
+  it.effect("removes the idle task folder of one thread", () =>
+    Effect.gen(function* () {
+      const { fixture, fs, root } = yield* taskFolderFixture(["api", "group/two"], true);
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]).toMatchObject({ outcome: "removed" });
+      expect(yield* fs.exists(root)).toBe(false);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
+  it.effect("keeps a file that sits beside a nested repository of a task folder", () =>
+    Effect.gen(function* () {
+      const { fixture, fs, path, root } = yield* taskFolderFixture(["group/two"]);
+      yield* fs.makeDirectory(path.join(root, "group", "scratch"), { recursive: true });
+      yield* fs.writeFileString(path.join(root, "group", "scratch", "analysis.sql"), "only\n");
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]).toMatchObject({
+        outcome: "kept",
+        reason:
+          "Repositories removed; kept files that exist only in this task folder: group/scratch/analysis.sql",
+      });
+      expect(yield* fs.exists(path.join(root, "group", "scratch", "analysis.sql"))).toBe(true);
+      expect(fixture.taskFolderDeletes()).toBe(0);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
+  it.effect("leaves a live thread's task folder whole when a file exists only there", () =>
+    Effect.gen(function* () {
+      const { fixture, fs, path, root } = yield* taskFolderFixture(["api"], true);
+      yield* fs.makeDirectory(path.join(root, "group"));
+      yield* fs.writeFileString(path.join(root, "group", "notes.md"), "only\n");
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]).toMatchObject({
+        outcome: "kept",
+        reason: "Holds files that exist only in this task folder: group/notes.md",
+      });
+      expect(yield* fs.exists(path.join(root, "api", "tracked.txt"))).toBe(true);
+      expect(fixture.taskFolderDeletes()).toBe(0);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
+  it.effect("reports a task folder whose check fails, and goes on to the next worktree", () =>
+    Effect.gen(function* () {
+      const { fixture, fs, path, root } = yield* taskFolderFixture(["api"], true);
+      const owner = shell({
+        id: ThreadId.make("thread-task"),
+        lineage: {
+          rootThreadId: ThreadId.make("thread-task"),
+          parentThreadId: null,
+          relationshipToParent: null,
+        },
+        branch: "task-branch",
+        worktreePath: root,
+        updatedAt: at(-30 * DAY_MS),
+      });
+      const plain = shell({
+        branch: "feature",
+        worktreePath: fixture.worktree,
+        updatedAt: at(-30 * DAY_MS),
+      });
+      fixture.setThreads([owner, plain]);
+      fixture.setStoredWorktreePaths([fixture.worktree]);
+      const api = path.join(root, "api");
+      const index = yield* fixture.command(api, ["rev-parse", "--git-path", "index"]);
+      yield* fs.writeFileString(`${path.resolve(api, index.stdout.trim())}.lock`, "");
+      const report = yield* fixture.service.runNow;
+      expect(report.entries.find((entry) => entry.threadId === owner.id)).toMatchObject({
+        outcome: "failed",
+        path: root,
+        threadTitle: "Thread",
+      });
+      expect(report.entries.find((entry) => entry.threadId === plain.id)).toMatchObject({
+        outcome: "removed",
+      });
+      expect(yield* fs.exists(path.join(api, "tracked.txt"))).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
+  it.effect("keeps a task folder while a provider session is open inside it", () =>
+    Effect.gen(function* () {
+      const { fixture, fs, path, root } = yield* taskFolderFixture(["api"]);
+      fixture.setOpenSessionCwd(path.join(root, "api"));
+      fixture.setSessionLive(true);
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]).toMatchObject({
+        outcome: "kept",
+        reason: "Provider session is still open",
+      });
+      expect(yield* fs.exists(path.join(root, "api", "tracked.txt"))).toBe(true);
+    }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
+  it.effect("reports a task folder Git refuses to remove and leaves it", () =>
+    Effect.gen(function* () {
+      const { fixture, fs, path, root } = yield* taskFolderFixture(["api"]);
+      // A locked worktree is one Git will not remove.
+      const api = path.join(root, "api");
+      yield* fixture.command(api, ["worktree", "lock", api]);
+      const report = yield* fixture.service.runNow;
+      expect(report.entries[0]).toMatchObject({ outcome: "failed" });
+      expect(report.entries[0]!.reason).toContain("locked working tree");
+      expect(yield* fs.exists(path.join(api, "tracked.txt"))).toBe(true);
       expect(fixture.taskFolderDeletes()).toBe(0);
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   );

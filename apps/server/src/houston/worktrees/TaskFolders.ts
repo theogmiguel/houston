@@ -21,6 +21,7 @@ import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { resolveWorktreesDirectory } from "../../worktreesDirectory.ts";
 import * as HoustonTaskFolderStore from "./TaskFolderStore.ts";
+import { listTaskFolderFiles, removeEmptyFolders } from "./taskFolderFiles.ts";
 
 /** One repository a project resolves, as the launch asks for it. */
 export interface TaskFolderRepositoryChoice {
@@ -448,27 +449,21 @@ export const layer = Layer.effect(
         let preservedRoot = false;
         if (rootKept) {
           if (input.preserveExistingFiles === true) {
-            const entries = yield* fs
-              .readDirectory(taskFolder.folderPath)
-              .pipe(Effect.orElseSucceed(() => []));
-            const owned = new Set(
-              taskFolder.repositories
-                .map((repository) => path.relative(taskFolder.folderPath, repository.worktreePath))
-                .filter((relative) => relative !== "")
-                .map((relative) => relative.split(path.sep)[0]!),
+            const refused = kept.map((entry) => entry.path);
+            const extra = yield* listTaskFolderFiles(taskFolder.folderPath, refused).pipe(
+              Effect.mapError((cause) => fail("remove", errorText(cause), cause)),
             );
-            const extra = entries.filter((entry) => !owned.has(entry));
             if (extra.length > 0) {
-              preservedRoot = true;
               kept.push({
                 path: taskFolder.folderPath,
                 reason: `holds files that exist only in this task folder: ${extra.join(", ")}`,
               });
-            } else {
-              yield* fs
-                .remove(taskFolder.folderPath, { recursive: true, force: true })
-                .pipe(Effect.ignoreCause({ log: true }));
             }
+            // Only empty folders go, so a repository Git refused to remove stays too.
+            yield* removeEmptyFolders(taskFolder.folderPath).pipe(Effect.ignore);
+            preservedRoot = yield* fs
+              .exists(taskFolder.folderPath)
+              .pipe(Effect.orElseSucceed(() => true));
           } else {
             yield* fs
               .remove(taskFolder.folderPath, { recursive: true, force: true })
