@@ -1,7 +1,11 @@
 import { assert, it, describe } from "@effect/vitest";
 import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
   EventId,
   MessageId,
+  NodeId,
   PlanId,
   RunId,
   RuntimeRequestId,
@@ -29,6 +33,7 @@ import {
   encodeThreadHistoryCursor,
   selectHistoryPageFromCursor,
   THREAD_HISTORY_PAGE_POLICY,
+  THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "./threadHistoryPaging.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 
@@ -843,6 +848,7 @@ describe("V2 history materialization", () => {
             cursor,
             snapshotSequence: snapshot.snapshotSequence,
           }),
+          checkpoints: [],
         });
         // A turn larger than the byte budget is split, but only a lone oversized item may exceed it.
         assert.isTrue(
@@ -856,6 +862,94 @@ describe("V2 history materialization", () => {
       assert.deepEqual(
         collected,
         items.map((entry) => String(entry.id)),
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("a settled long thread's older history page carries its turn checkpoints", () =>
+    Effect.gen(function* () {
+      const projection = yield* setup;
+      const turnCount = 25;
+      const events: OrchestrationV2DomainEvent[] = [];
+      for (let turn = 1; turn <= turnCount; turn += 1) {
+        const runId = RunId.make(`run:history-checkpoints:${turn}`);
+        const ordinal = turn + 10;
+        events.push(run(threadId, runId, ordinal));
+        for (const [offset, kind] of [
+          [0, "user_message"],
+          [1, "assistant_message"],
+        ] as const) {
+          const id = `history-checkpoints:${turn}:${offset}`;
+          const base = item(id, ordinal * 2 + offset, `turn ${turn}`, kind);
+          events.push({
+            id: EventId.make(`history-checkpoints:item:${turn}:${offset}`),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: at(2),
+            payload: { ...base, runId },
+          });
+        }
+        events.push({
+          id: EventId.make(`history-checkpoints:checkpoint:${turn}`),
+          type: "checkpoint.captured",
+          threadId,
+          occurredAt: at(2),
+          payload: {
+            id: CheckpointId.make(`checkpoint:history-checkpoints:${turn}`),
+            threadId,
+            scopeId: CheckpointScopeId.make(`scope:history-checkpoints:${turn}`),
+            runId,
+            nodeId: NodeId.make(`node:history-checkpoints:${turn}`),
+            parentCheckpointId: null,
+            ordinalWithinScope: 1,
+            appRunOrdinal: ordinal,
+            ref: CheckpointRef.make(`refs/houston/history-checkpoints/${turn}`),
+            status: "ready",
+            files: [],
+            capturedAt: at(2),
+          },
+        });
+      }
+      yield* commit(events);
+
+      const snapshot = yield* projection.getThreadSnapshotWindow(threadId, {
+        rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+        userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+      });
+      const firstWindowCheckpoints = snapshot.projection.checkpoints.map((checkpoint) =>
+        String(checkpoint.id),
+      );
+      assert.notInclude(firstWindowCheckpoints, "checkpoint:history-checkpoints:1");
+      const oldestVisible = snapshot.projection.visibleTurnItems[0]!;
+      let cursor: string | null = encodeThreadHistoryCursor({
+        snapshotSequence: snapshot.snapshotSequence,
+        sourceThreadId: threadId,
+        sourceItemId: oldestVisible.sourceItemId,
+        position: oldestVisible.position,
+      });
+      const pagedCheckpoints = new Set<string>();
+      let pages = 0;
+      while (cursor !== null) {
+        const page: OrchestrationV2ThreadHistoryPage = yield* projection.getThreadHistoryPage(
+          threadId,
+          cursor,
+        );
+        assert.isDefined(page.checkpoints);
+        for (const checkpoint of page.checkpoints ?? []) {
+          pagedCheckpoints.add(String(checkpoint.id));
+        }
+        cursor = page.nextCursor;
+        pages += 1;
+        assert.isBelow(pages, 10);
+      }
+      assert.isAbove(pages, 0);
+      assert.include(pagedCheckpoints, "checkpoint:history-checkpoints:1");
+      assert.deepEqual(
+        [...new Set([...firstWindowCheckpoints, ...pagedCheckpoints])].toSorted(),
+        Array.from(
+          { length: turnCount },
+          (_, index) => `checkpoint:history-checkpoints:${index + 1}`,
+        ).toSorted(),
       );
     }).pipe(Effect.provide(layerTest)),
   );
@@ -892,6 +986,7 @@ describe("V2 history materialization", () => {
             cursor,
             snapshotSequence: snapshot.snapshotSequence,
           }),
+          checkpoints: [],
         });
         sizes.push(page.items.length);
         cursor = page.nextCursor;

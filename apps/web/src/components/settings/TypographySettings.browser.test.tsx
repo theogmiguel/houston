@@ -6,7 +6,7 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { getLocalStorageItem, removeLocalStorageItem } from "../../hooks/useLocalStorage";
-import { TypographySection } from "./TypographySettings";
+import { InterfaceFontRow, TypographyRows } from "./TypographySettings";
 
 const state = vi.hoisted(() => ({ searchTargetId: null as string | null }));
 
@@ -17,7 +17,6 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
 }));
 // The previews mount Ghostty and Shiki, which this test does not exercise.
 vi.mock(import("./SettingsFontPreviews"), () => ({
-  CodeFontPreview: () => <div />,
   PromptFontPreview: () => <div />,
   TerminalFontPreview: () => <div />,
 }));
@@ -32,10 +31,10 @@ function setup(searchTargetId: string | null) {
   return { [Symbol.dispose]: () => removeLocalStorageItem(TYPOGRAPHY_ADVANCED_STORAGE_KEY) };
 }
 
-describe("TypographySection", () => {
+describe("TypographyRows", () => {
   it("persists the advanced flag the terminal reads when a deep link targets an advanced row", async () => {
     using _storage = setup("terminal-font");
-    await using screen = await render(<TypographySection />);
+    await using screen = await render(<TypographyRows />);
 
     await expect.element(screen.getByRole("heading", { name: "Terminal font" })).toBeVisible();
     expect(getLocalStorageItem(TYPOGRAPHY_ADVANCED_STORAGE_KEY, Schema.Boolean)).toBe(true);
@@ -49,7 +48,7 @@ describe("TypographySection", () => {
     using _storage = setup(null);
     const spy = vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     try {
-      await using screen = await render(<TypographySection />);
+      await using screen = await render(<TypographyRows />);
 
       await expect.element(screen.getByText("Separate fonts")).toBeVisible();
       expect(screen.getByText("Font smoothing").elements().length).toBe(visible ? 1 : 0);
@@ -60,7 +59,7 @@ describe("TypographySection", () => {
 
   it("shows the default family at full ink so an empty font field does not read as disabled", async () => {
     using _storage = setup(null);
-    await using screen = await render(<TypographySection />);
+    await using screen = await render(<InterfaceFontRow />);
 
     const field = screen.getByRole("textbox", { name: "Interface font family" });
     await expect.element(field).toBeVisible();

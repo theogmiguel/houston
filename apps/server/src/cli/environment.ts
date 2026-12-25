@@ -232,7 +232,7 @@ const environmentLinkCommand = Command.make("link", {
   ),
 }).pipe(
   Command.withDescription(
-    "Link another Houston environment, so agents here can work there. It shows up there under Settings → Connections, where it can be revoked.",
+    "Link another Houston environment, so agents here can work there. It shows up there under Settings → Connections → Access, where it can be revoked.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {

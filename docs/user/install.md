@@ -62,7 +62,7 @@ xattr -dr com.apple.quarantine /Applications/Houston.app
 
 ## Providers
 
-Add and configure providers in **Settings ▸ Providers**. Houston can run threads with:
+Add and configure providers in **Settings ▸ Connections ▸ Agents**. Houston can run threads with:
 
 | Provider            | Notes                                             |
 | ------------------- | ------------------------------------------------- |
@@ -97,19 +97,22 @@ offers.
 
 ## First run
 
-With no project added, Houston shows **Add a project to start**:
+With no project added, Houston shows **Pick a folder to work in**:
 
-- **Add folder** adds an existing folder as a project.
+- The folders where Claude Code or Codex already worked on this machine, latest first. Choosing
+  one adds it as a project and opens a thread in it. The search reads this machine only.
+- **Choose a folder** adds an existing folder as a project.
 - **Clone a repository** clones a Git URL to a chosen machine and location.
-- `Start without a project` opens a thread with no project.
-- **Set up Houston** reopens the setup wizard.
+- **No project** opens a thread with no project.
+- The information button beside the agents' status says where prompts go and reopens **Set up
+  Houston**, the setup wizard.
 
 The wizard has three steps: **Set up Houston**, **Connect your agents** (choose a provider to
 start coding) and **Import your projects** (import projects and conversations from Claude
 Code and Codex on the selected computers).
 
 The server listens on this machine only unless network access is turned on in
-**Settings ▸ Connections ▸ Sharing & access**. Each agent sends your prompts and the files it
+**Settings ▸ Connections ▸ Access**. Each agent sends your prompts and the files it
 reads to its own provider. See [Privacy and diagnostics](privacy.md).
 
 ## Platform differences

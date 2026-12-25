@@ -1,7 +1,6 @@
 import { resolveProviderProbeTimeoutMs } from "@houston-app/provider-core/server/snapshotProbe";
 import {
   type ModelCapabilities,
-  ProviderDriverKind,
   type ProviderOptionDescriptor,
   type ServerProviderAuth,
   type ServerProviderModel,
@@ -23,6 +22,7 @@ import {
   KIRO_SUPPORTED_RUNTIME_MODES,
   makeKiroAcpRuntime,
 } from "./acpSupport.ts";
+import { KIRO_DRIVER_KIND, KIRO_MAINTENANCE_CAPABILITIES } from "./maintenance.ts";
 import {
   AUTH_PROBE_TIMEOUT_MS,
   buildServerProvider,
@@ -37,7 +37,6 @@ import {
   spawnAndCollect,
 } from "@houston-app/provider-core/server/snapshotProbe";
 
-const KIRO_DRIVER_KIND = ProviderDriverKind.make("kiro");
 const KIRO_PRESENTATION = {
   displayName: "Kiro",
   showInteractionModeToggle: false,
@@ -86,6 +85,7 @@ const snapshot = (
   ...buildServerProvider({
     // Gives the snapshot its version advisory; Kiro runs no enrichment pass.
     driver: KIRO_DRIVER_KIND,
+    maintenanceCapabilities: KIRO_MAINTENANCE_CAPABILITIES,
     presentation: KIRO_PRESENTATION,
     enabled: settings.enabled,
     checkedAt,

@@ -4,7 +4,7 @@ Houston checks for a newer release and installs it when you click.
 
 ## The check
 
-**Settings ▸ About** and the update button in the sidebar footer show whether a newer release
+**Settings ▸ App ▸ Window ▸ About** and the update button in the sidebar footer show whether a newer release
 is published; both offer the same actions. Houston checks about 15 seconds after start and then
 every four hours, and **Check for Updates** runs one now. Checking is passive: installing always
 needs your click, and a check never hides an update that is already offered or downloaded.
@@ -58,7 +58,7 @@ changes Houston 1's files.
 On each start, Houston stops Houston 1's daemon unit for the channel and removes the
 hook and MCP entries Houston 1 added to Claude, Codex, OpenCode, Antigravity and ZCode. The
 removal stands down while a Houston 1 daemon is still running, because that daemon would
-reinstall its entries at startup; **Settings ▸ Maintenance** shows the outcome and names
+reinstall its entries at startup; **Settings ▸ Threads ▸ Cleanup ▸ Storage** shows the outcome and names
 anything that still needs you to quit Houston 1.
 
 Houston 1 conversations are not imported. A one-time, read-only import copies:
@@ -68,7 +68,7 @@ Houston 1 conversations are not imported. A one-time, read-only import copies:
 - task-source settings and links, and Slack intake.
 
 With no projects, the first screen offers **Import N projects from Houston 1**; the
-import also lives in **Settings ▸ Maintenance** under **Coming from Houston 1**.
+import also lives in **Settings ▸ Threads ▸ Cleanup ▸ Storage** under **Coming from Houston 1**.
 
 The import reads Houston 1's `houston.db` and leaves it untouched. It refuses to copy tasks
 into a v2 backlog that already has tasks rather than merging two unrelated numbering
@@ -77,7 +77,7 @@ Houston 2 provider or a workspace that no longer exists. A failed import shows t
 message in the same section.
 
 Houston 1's routines, Night shift runs and Harness reviews are not imported. Recurring work
-uses **Settings ▸ Scheduled tasks** instead.
+uses **Settings ▸ Threads ▸ Automations ▸ Scheduled tasks** instead.
 
 ## From a terminal
 

@@ -16,6 +16,7 @@ import {
   FX_EFFORT_OPTION_DESCRIPTOR,
   FX_SUPPORTED_RUNTIME_MODES,
 } from "./acpSupport.ts";
+import { FX_MAINTENANCE_CAPABILITIES } from "./maintenance.ts";
 import {
   AUTH_PROBE_TIMEOUT_MS,
   buildServerProvider,
@@ -79,6 +80,7 @@ const snapshot = (
   ...buildServerProvider({
     // Gives the snapshot its version advisory; fx runs no enrichment pass.
     driver: FX_DRIVER_KIND,
+    maintenanceCapabilities: FX_MAINTENANCE_CAPABILITIES,
     presentation: FX_PRESENTATION,
     enabled: settings.enabled,
     checkedAt,

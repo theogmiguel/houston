@@ -6,6 +6,7 @@ import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget, type ThreadRouteTarget } from "../threadRoutes";
 import { retainThreadFindForRoute } from "../components/chat/threadFindStore";
+import { useWorkflowRunRouteSync } from "../components/workflows/workflowRunOpen";
 import { ThreadLinkPrompt } from "../components/promptLinks/ThreadLinkPrompt";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { LayoutHost } from "../layout/LayoutHost";
@@ -20,6 +21,7 @@ function threadRouteTargetKey(target: ThreadRouteTarget | null) {
 }
 
 function ChatRouteLayout() {
+  useWorkflowRunRouteSync();
   return useIsPhone() ? <PhoneChatRouteLayout /> : <LayoutChatRouteLayout />;
 }
 

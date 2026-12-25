@@ -116,7 +116,7 @@ const unknownServerResult = (
     reason: "failed",
     message:
       known.length === 0
-        ? `MCP server "${name}" is not configured; expected one of the servers in Settings › Tools, but none is set.`
+        ? `MCP server "${name}" is not configured; expected one of the servers in Settings › Connections › MCP servers, skills, rules and plugins, but none is set.`
         : `MCP server "${name}" is not configured; expected one of: ${known.join(", ")}.`,
   };
 };

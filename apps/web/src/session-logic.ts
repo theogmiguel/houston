@@ -1,3 +1,4 @@
+import type { ThreadWorkflowItem } from "@houston-app/client-runtime/workflow-thread";
 import type {
   ThreadStructure,
   ThreadStructureRuntime,
@@ -153,6 +154,13 @@ export type TimelineEntry = (
       readonly itemId: TurnItemId;
       readonly revision: string;
       readonly mcpApp: McpAppReference;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "workflow";
+      readonly createdAt: string;
+      /** An approval request or a run, from the workflows of the thread's agent; not a turn item. */
+      readonly item: ThreadWorkflowItem;
     }
   | {
       readonly id: string;
@@ -579,6 +587,21 @@ export interface TimelineEntriesProjection {
   readonly entries: TimelineEntry[];
 }
 
+/**
+ * One finished entry per projected row, so a full derivation only builds the rows that
+ * changed and every other entry keeps its identity for the passes after it. An entry is
+ * a pure function of its row and attempt, except those `dependsOnlyOnRow` refuses.
+ */
+const entryByRow = new WeakMap<OrchestrationV2ProjectedTurnItem, TimelineEntry>();
+
+/** A plan's status and an attachment's URL come from outside the row. */
+function dependsOnlyOnRow(entry: TimelineEntry): boolean {
+  return (
+    entry.kind !== "proposed-plan" &&
+    !(entry.kind === "message" && entry.message.attachments !== undefined)
+  );
+}
+
 export function deriveTimelineEntriesFromVisibleTurnItems(
   input: TimelineEntriesInput,
 ): TimelineEntry[] {
@@ -628,11 +651,21 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     // Houston: a provider cancels a streamed block that a retried request answered again.
     if (item.type === "assistant_message" && item.status === "cancelled" && item.text === "")
       continue;
-    const createdAt = projectedItemCreatedAt(row);
     const attempt = resolveAttempt(item);
+    const built = entryByRow.get(row);
+    if (built !== undefined && built.attempt === attempt) {
+      if (built.kind === "message") committedMessageIds.add(built.id);
+      entries.push(built);
+      continue;
+    }
+    const keep = (entry: TimelineEntry) => {
+      entries.push(entry);
+      if (dependsOnlyOnRow(entry)) entryByRow.set(row, entry);
+    };
+    const createdAt = projectedItemCreatedAt(row);
     const attemptMetadata = attempt === undefined ? {} : { attempt };
     if (item.type === "notification") {
-      entries.push({
+      keep({
         id: item.id,
         kind: "work",
         createdAt,
@@ -688,7 +721,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
           : {}),
       };
       committedMessageIds.add(message.id);
-      entries.push({
+      keep({
         id: message.id,
         kind: "message",
         createdAt,
@@ -709,7 +742,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         createdAt,
         updatedAt: DateTime.formatIso(item.updatedAt),
       };
-      entries.push({
+      keep({
         id: item.id,
         kind: "proposed-plan",
         createdAt,
@@ -724,7 +757,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         ? htmlRenderFromToolItem(item)
         : undefined;
     if (htmlRender !== undefined) {
-      entries.push({
+      keep({
         id: item.id,
         kind: "html-render",
         createdAt,
@@ -737,7 +770,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
 
     const mcpApp = item.type === "dynamic_tool" ? mcpAppFromToolItem(item) : undefined;
     if (mcpApp !== undefined) {
-      entries.push({
+      keep({
         id: item.id,
         kind: "mcp-app",
         createdAt,
@@ -752,7 +785,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     }
 
     if (STANDALONE_V2_ITEM_TYPES.has(item.type)) {
-      entries.push({
+      keep({
         id: item.id,
         kind: "event",
         createdAt,
@@ -762,7 +795,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       continue;
     }
 
-    entries.push({
+    keep({
       id: item.id,
       kind: "work",
       createdAt,
@@ -1055,26 +1088,31 @@ export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
   input: TimelineEntriesInput,
   previous: TimelineEntriesProjection | null = null,
 ): TimelineEntriesProjection {
-  const reused = previous === null ? null : reuseTimelineEntries(input, previous);
+  if (previous === null)
+    return { input, entries: deriveTimelineEntriesFromVisibleTurnItems(input) };
+  const reused = reuseTimelineEntries(input, previous);
   if (reused !== null) return { input, entries: reused };
-  const entries = deriveTimelineEntriesFromVisibleTurnItems(input);
-  if (previous === null || !shallow(input.attachmentUrlById, previous.input.attachmentUrlById)) {
-    return { input, entries };
+  let entries = deriveTimelineEntriesFromVisibleTurnItems(input);
+  if (shallow(input.attachmentUrlById, previous.input.attachmentUrlById)) {
+    entries = keepPreviousMessages(entries, previous.entries);
   }
+  // Most node and attempt updates move no entry; the same array spares every pass after this one.
+  return { input, entries: shallow(entries, previous.entries) ? previous.entries : entries };
+}
+
+function keepPreviousMessages(
+  entries: TimelineEntry[],
+  previous: TimelineEntry[],
+): TimelineEntry[] {
   const previousMessages = new Map(
-    previous.entries.flatMap((entry) =>
-      entry.kind === "message" ? [[entry.id, entry] as const] : [],
-    ),
+    previous.flatMap((entry) => (entry.kind === "message" ? [[entry.id, entry] as const] : [])),
   );
-  return {
-    input,
-    entries: entries.map((entry) => {
-      if (entry.kind !== "message" || entry.projectedItem === undefined) return entry;
-      const before = previousMessages.get(entry.id);
-      if (before?.projectedItem !== entry.projectedItem) return entry;
-      return before.attempt === entry.attempt ? before : { ...entry, message: before.message };
-    }),
-  };
+  return entries.map((entry) => {
+    if (entry.kind !== "message" || entry.projectedItem === undefined) return entry;
+    const before = previousMessages.get(entry.id);
+    if (before?.projectedItem !== entry.projectedItem) return entry;
+    return before.attempt === entry.attempt ? before : { ...entry, message: before.message };
+  });
 }
 
 // Run ordinals keep increasing after a rewind; only visible local runs define predecessors.

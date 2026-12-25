@@ -20,6 +20,7 @@ import {
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
+  PROVIDER_DISPLAY_NAMES,
   ProviderApprovalDecision,
   ProviderInteractionMode,
   ProviderDriverKind,
@@ -68,8 +69,9 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
   interactionMode: ProviderInteractionMode,
   cwd: Schema.NullOr(Schema.String),
   /**
-   * The repository roots the thread works in, `cwd` first. Absent when the caller has no
-   * resolved list; adapters then use `cwd` alone.
+   * The repository roots the thread works in, in Houston's order. `cwd` is the first of them, or
+   * the folder that holds them. Absent when the caller has no resolved list; adapters then use
+   * `cwd` alone.
    */
   directories: Schema.optional(Schema.Array(Schema.String)),
   approvalPolicy: Schema.optional(Schema.Unknown),
@@ -107,6 +109,12 @@ export const ProviderAdapterV2SessionStatus = Schema.Literals([
   "error",
 ]);
 export type ProviderAdapterV2SessionStatus = typeof ProviderAdapterV2SessionStatus.Type;
+
+/**
+ * Houston: the rest of this provider update is already queued behind the event, so its consumer
+ * writes them in one transaction. Only {@link asOneProviderUpdate} sets it.
+ */
+const moreInUpdate = Schema.optional(Schema.Literal(true));
 
 export const ProviderAdapterV2Event = Schema.Union([
   Schema.Struct({
@@ -153,6 +161,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     type: Schema.Literal("node.updated"),
     driver: ProviderDriverKind,
     node: OrchestrationV2ExecutionNode,
+    moreInUpdate,
   }),
   Schema.Struct({
     type: Schema.Literal("subagent.updated"),
@@ -163,6 +172,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     type: Schema.Literal("message.updated"),
     driver: ProviderDriverKind,
     message: OrchestrationV2ConversationMessage,
+    moreInUpdate,
   }),
   Schema.Struct({
     type: Schema.Literal("turn_item.updated"),
@@ -170,6 +180,7 @@ export const ProviderAdapterV2Event = Schema.Union([
     turnItem: OrchestrationV2TurnItem,
     /** Persist recovered activity independently of a run subscription. */
     sessionScoped: Schema.optional(Schema.Boolean),
+    moreInUpdate,
   }),
   // Start before the root terminal; clear only after the final covered projection.
   // Consumer lifetime cannot depend on a producer probe that runs ahead of its queue.
@@ -263,6 +274,26 @@ export const ProviderAdapterV2Event = Schema.Union([
 ]);
 export type ProviderAdapterV2Event = typeof ProviderAdapterV2Event.Type;
 
+/**
+ * The events a provider update can group: a turn item with the node and message it shows. A
+ * subagent's item comes with the root node of the thread it runs in, so a group can span two threads.
+ */
+export type ProviderAdapterV2ItemEvent = Extract<
+  ProviderAdapterV2Event,
+  { readonly type: "node.updated" | "message.updated" | "turn_item.updated" }
+>;
+
+/**
+ * Houston: marks the events of one provider update, which are then stored together, in this order.
+ * Queue the result in one step: a marked event is held until the one after it arrives.
+ */
+export const asOneProviderUpdate = (
+  update: ReadonlyArray<ProviderAdapterV2ItemEvent>,
+): ReadonlyArray<ProviderAdapterV2Event> =>
+  update.map((event, index) =>
+    index === update.length - 1 ? event : { ...event, moreInUpdate: true as const },
+  );
+
 export class ProviderAdapterCapabilitiesError extends Schema.TaggedError<ProviderAdapterCapabilitiesError>()(
   "ProviderAdapterCapabilitiesError",
   {
@@ -355,6 +386,32 @@ export class ProviderCompactionUnsupportedError extends Schema.TaggedError<Provi
 ) {
   override get message(): string {
     return "This provider does not support /compact. Start a new thread to continue with a fresh context.";
+  }
+}
+
+const MAX_LISTED_FOLDERS = 5;
+
+/** Folders as error text names them: the first few, then how many more there are. */
+export function listFolders(folders: ReadonlyArray<string>): string {
+  const hidden = folders.length - MAX_LISTED_FOLDERS;
+  const listed = folders.slice(0, MAX_LISTED_FOLDERS).join(", ");
+  return hidden > 0 ? `${listed} and ${hidden} more` : listed;
+}
+
+/**
+ * The turn's policy grants folders outside `cwd`, but the runtime that answered does not take any.
+ * Raised before a prompt is sent, so the agent never works without folders it was promised.
+ */
+export class ProviderAdditionalDirectoriesUnsupportedError extends Schema.TaggedError<ProviderAdditionalDirectoriesUnsupportedError>()(
+  "ProviderAdditionalDirectoriesUnsupportedError",
+  {
+    driver: ProviderDriverKind,
+    folders: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    const provider = PROVIDER_DISPLAY_NAMES[this.driver] ?? this.driver;
+    return `The running ${provider} does not accept folders outside its working directory, so it cannot reach ${listFolders(this.folders)}. Update ${provider}, then retry.`;
   }
 }
 
@@ -626,6 +683,11 @@ export interface ProviderAdapterV2TurnInput {
   readonly rootNodeId: NodeId;
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly message: ProviderAdapterV2TurnMessage;
+  /**
+   * The turn must hand its result back through Houston's MCP tool. An adapter that cannot attach
+   * that server fails the turn, naming why, rather than run one that can never answer.
+   */
+  readonly requiresHoustonMcp?: true;
   /** Leading characters of `message.text` that are inline handoff context, not the user's words. */
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
@@ -719,6 +781,8 @@ export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapterV2RollbackTarget;
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  /** The thread's own policy; a session shared between threads was opened with one of them. */
+  readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
 }
 
 export interface ProviderAdapterV2ForkThreadInput {
@@ -933,16 +997,25 @@ export interface ProviderAdapterV2SessionRuntime {
   ) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
 }
 
+/** The runtime release from which a provider takes directories outside its `cwd`. */
+export interface AdditionalDirectoriesRelease {
+  readonly minimumVersion: string;
+  /** False for a version it cannot read. */
+  readonly includes: (version: string) => boolean;
+}
+
 export class ProviderAdapterV2 extends Context.Service<
   ProviderAdapterV2,
   {
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
     /**
-     * Whether a turn can read directories outside its `cwd`. Absent means it cannot, so the
-     * runtime refuses a thread whose project spans repositories it would silently lose.
+     * Whether a turn can work in directories outside its `cwd`: always, or from a runtime version
+     * on. Absent means it cannot, so the runtime refuses a thread whose project spans repositories
+     * it would silently lose. A provider that always can gets them as `directories`; one that
+     * depends on its version gets them as `workspace.extraRoots`.
      */
-    readonly supportsAdditionalDirectories?: boolean;
+    readonly supportsAdditionalDirectories?: boolean | AdditionalDirectoriesRelease;
     /**
      * Set when `openSession` rates the version the runtime reports at its handshake. The host then
      * skips its own check, which only knows the version from the last status probe.

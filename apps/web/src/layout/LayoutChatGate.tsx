@@ -40,6 +40,7 @@ export function LayoutChatGate({
   const [rendered, setRendered] = useState(
     () => !documentFirstFrameDrawn && wanted && (focused || related),
   );
+  const [released, setReleased] = useState(false);
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- Mark the document's first frame as committed so later panes keep the stand-in.
   useEffect(() => {
     documentFirstFrameDrawn = true;
@@ -68,7 +69,10 @@ export function LayoutChatGate({
         document.querySelector(OPEN_DIALOG_SELECTOR) !== null ||
         chatHoldsLiveWork(target);
       if (busy) timer = window.setTimeout(release, UNRENDER_DELAY_MS * 4);
-      else setRendered(false);
+      else {
+        setReleased(true);
+        setRendered(false);
+      }
     };
     timer = window.setTimeout(release, UNRENDER_DELAY_MS);
     return () => window.clearTimeout(timer);
@@ -76,6 +80,6 @@ export function LayoutChatGate({
   return rendered ? (
     children
   ) : (
-    <LayoutStandIn onPointerDownCapture={() => renderWaitingChatNow(tabId)} />
+    <LayoutStandIn released={released} onPointerDownCapture={() => renderWaitingChatNow(tabId)} />
   );
 }

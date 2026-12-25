@@ -13,33 +13,31 @@ import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import { commandLabel } from "./KeybindingsSettings.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
+import { findSettingsSection, type SettingsSectionId } from "./shell/sections";
 
 export type SettingsPath =
+  | "/settings/app"
+  | "/settings/theme"
+  | "/settings/machines"
+  | "/settings/storage"
   | "/settings/projects"
-  | "/settings/general"
   | "/settings/diagnostics"
   | "/settings/voice"
   | "/settings/appearance"
-  | "/settings/chat"
-  | "/settings/diffs"
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
   | "/settings/inference"
-  | "/settings/usage"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
-  | "/settings/scheduled-tasks"
+  | "/settings/automations"
   | "/settings/source-control"
-  | "/settings/worktrees"
   | "/settings/connections"
   | "/settings/task-sources"
   | "/settings/access"
   | "/settings/secrets"
-  | "/settings/maintenance"
-  | "/settings/labs"
   | "/settings/about"
   | "/settings/archived";
 
@@ -54,9 +52,15 @@ export type SettingsSearchScope =
 export interface SettingsSearchItem {
   readonly id: string;
   readonly title: string;
-  readonly to: SettingsPath;
+  readonly to: SettingsPath | "/usage";
+  /** The tab section the row belongs to; settings outside Settings have none. */
+  readonly section?: SettingsSectionId;
   readonly targetId?: string;
+  /** The command a keybinding row sets, for the shortcut its palette row shows. */
+  readonly keybindingCommand?: KeybindingCommand;
   readonly searchTerms?: ReadonlyArray<string>;
+  /** A name the row had before; it ranks like the title. */
+  readonly formerTitle?: string;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
   /** Needs a desktop host new enough to open the custom frontend picker. */
@@ -86,114 +90,42 @@ export interface SettingsSearchAvailability {
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
+  "/settings/threads": "Threads",
+  "/settings/app": "App",
+  "/settings/connections": "Connections",
   "/settings/diagnostics": "Diagnostics",
-  "/settings/projects": "Projects",
-  "/settings/general": "General",
-  "/settings/voice": "Voice",
-  "/settings/appearance": "Appearance",
-  "/settings/chat": "Chat",
-  "/settings/diffs": "Diffs & pull requests",
+  "/settings/projects": "Project details",
+  "/settings/voice": "Dictation",
+  "/settings/appearance": "Look",
+  "/settings/theme": "Theme",
   "/settings/keybindings": "Keybindings",
   "/settings/snap-shot": "SnapShots",
-  "/settings/providers": "Providers",
+  "/settings/providers": "Agents",
   "/settings/tools": "Tools",
-  "/settings/inference": "Inference",
-  "/settings/usage": "Usage",
-  "/settings/threads": "Threads",
-  "/settings/browser": "Browser",
+  "/settings/inference": "Local models",
+  "/settings/browser": "Browser profiles",
   "/settings/devices": "Devices",
-  "/settings/scheduled-tasks": "Scheduled tasks",
+  "/settings/automations": "Automations",
   "/settings/source-control": "Source control",
-  "/settings/worktrees": "Worktrees",
-  "/settings/connections": "Environments",
+  "/settings/storage": "Storage",
+  "/settings/machines": "Machines",
   "/settings/task-sources": "Task sources",
-  "/settings/access": "Sharing & access",
+  "/settings/access": "Access",
   "/settings/secrets": "Secrets",
-  "/settings/maintenance": "Maintenance",
-  "/settings/labs": "Labs",
   "/settings/about": "About",
-  "/settings/archived": "Archive",
+  "/settings/archived": "Archived threads",
 };
 
-/** The one line under each page's title. */
-export const SETTINGS_SECTION_DESCRIPTIONS: Readonly<Record<SettingsPath, string>> = {
-  "/settings/diagnostics": "Telemetry export and the data this app can send out.",
-  "/settings/projects": "How each project runs agents and what its actions do.",
-  "/settings/general": "Project grouping, notifications, time format and confirmations.",
-  "/settings/voice": "Dictation shortcut, microphone and transcription models.",
-  "/settings/appearance": "Theme, contrast, chat width and motion.",
-  "/settings/chat": "Composer behavior, send shortcut and slash menu.",
-  "/settings/diffs": "How changes and pull requests are shown.",
-  "/settings/keybindings": "Keyboard shortcuts for commands.",
-  "/settings/snap-shot": "Capture shortcut and what a SnapShot includes.",
-  "/settings/providers": "Agent providers, their health and usage limits.",
-  "/settings/tools": "MCP servers, skills, rules and plugins agents get.",
-  "/settings/inference": "OpenAI-compatible model servers on this machine or your network.",
-  "/settings/usage": "What your agent sessions would cost at API prices, read locally.",
-  "/settings/threads": "Default model, permissions and what happens when limits hit.",
-  "/settings/browser": "Agent browser access, profiles and recording.",
-  "/settings/devices": "Devices that agents can drive.",
-  "/settings/scheduled-tasks": "Prompts that run on a schedule.",
-  "/settings/source-control": "Pull, merge and writing defaults for source control.",
-  "/settings/worktrees": "Where worktrees live and when they are cleaned up.",
-  "/settings/connections": "Linked environments and how work is balanced across them.",
-  "/settings/task-sources": "Slack intake that files tasks.",
-  "/settings/access": "Network access and who can reach this server.",
-  "/settings/secrets": "Providers that supply secrets to agents.",
-  "/settings/maintenance": "Storage cleanup, update checks and background activity.",
-  "/settings/labs": "Early features that may change.",
-  "/settings/about": "Version and open source licenses.",
-  "/settings/archived": "Threads you archived.",
-};
-
-/** Sidebar order. A group without a heading is set apart by space alone. */
-export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
-  readonly heading: string | null;
-  readonly paths: ReadonlyArray<SettingsPath>;
-}> = [
-  {
-    heading: null,
-    paths: [
-      "/settings/general",
-      "/settings/appearance",
-      "/settings/chat",
-      "/settings/voice",
-      "/settings/diffs",
-      "/settings/keybindings",
-      "/settings/snap-shot",
-    ],
-  },
-  {
-    heading: "Agents",
-    paths: [
-      "/settings/providers",
-      "/settings/tools",
-      "/settings/inference",
-      "/settings/usage",
-      "/settings/threads",
-      "/settings/browser",
-      "/settings/devices",
-      "/settings/scheduled-tasks",
-    ],
-  },
-  {
-    heading: "Code",
-    paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
-  },
-  {
-    heading: "Connections",
-    paths: [
-      "/settings/connections",
-      "/settings/task-sources",
-      "/settings/access",
-      "/settings/secrets",
-    ],
-  },
-  {
-    heading: null,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
-  },
-];
+/** Where a result lives, as "Tab, Section". */
+export function settingsSearchItemLocation(
+  item: SettingsSearchItem,
+  translate: (source: string) => string = (source) => source,
+): string {
+  const found = item.section === undefined ? undefined : findSettingsSection(item.section);
+  return found
+    ? `${translate(found.tab.label)}, ${translate(found.section.title)}`
+    : translate("Usage");
+}
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
   return `keybinding-${command}` as const;
@@ -209,6 +141,8 @@ const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.toSorted((left, right
     id: keybindingSearchAnchorId(command),
     title: commandLabel(command),
     to: "/settings/keybindings" as const,
+    section: "shortcuts" as const,
+    keybindingCommand: command,
     searchTerms: [command, ...defaultKeys],
     secondary: true,
     ...(defaultKeys.length === 0 ? { targetId: "keybindings" } : {}),
@@ -236,6 +170,7 @@ export function sourceControlHostSearchItems(
           ? `${definition.label} accounts and token`
           : `${definition.label} credentials`,
         to: "/settings/source-control" as const,
+        section: "tools" as const,
         searchTerms: [
           credentials
             ? `${names} ${credentials.cliName} account login user host switch multiple accounts disable sign in token personal access token pat api key credential`
@@ -259,9 +194,10 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
 export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "mcp-servers",
+    scope: "project-defaults",
     title: "MCP servers",
     to: "/settings/tools",
-    scope: "project-defaults",
+    section: "tools",
     searchTerms: [
       "model context protocol tools agent servers github linear sentry playwright postgres url command",
     ],
@@ -271,6 +207,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "mcp-add-server",
     title: "Add MCP server",
     to: "/settings/tools",
+    section: "tools",
     scope: "project-defaults",
     searchTerms: ["paste config json toml url command headers secret copy to houston"],
   },
@@ -279,6 +216,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "skills",
     title: "Skills",
     to: "/settings/tools",
+    section: "tools",
     scope: "project-defaults",
     searchTerms: ["skill switch disable hide filter agent"],
   },
@@ -287,6 +225,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "rules",
     title: "Rules",
     to: "/settings/tools",
+    section: "tools",
     scope: "project-defaults",
     searchTerms: ["claude.md agents.md gemini.md cursor rules instruction files open"],
   },
@@ -295,14 +234,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "plugins",
     title: "Plugins",
     to: "/settings/tools",
+    section: "tools",
     scope: "project-defaults",
     searchTerms: ["plugin installed adds skills commands subagents"],
   },
   {
     id: "inference-servers",
+    scope: "environment",
     title: "Inference servers",
     to: "/settings/inference",
-    scope: "environment",
+    section: "local-models",
     searchTerms: [
       "local model models ollama lm studio llama.cpp vllm sglang openai compatible server gpu context window load",
     ],
@@ -312,6 +253,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "inference-servers",
     title: "Find servers",
     to: "/settings/inference",
+    section: "local-models",
     scope: "environment",
     searchTerms: ["discover scan ports listening localhost network model server"],
   },
@@ -320,107 +262,122 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "inference-servers",
     title: "Add inference server",
     to: "/settings/inference",
+    section: "local-models",
     scope: "environment",
     searchTerms: ["base url api key max concurrent requests register model server"],
   },
   {
     id: "storage-worktree-keep-when",
-    targetId: "storage-worktrees",
-    title: "Keep worktrees with local changes",
-    to: "/settings/worktrees",
     scope: "project-defaults",
+    targetId: "storage-worktrees",
+    title: "Keep worktrees with",
+    to: "/settings/threads",
+    section: "cleanup",
     searchTerms: [
-      "any local files uncommitted changes edited tracked files ignored env build output cleanup",
+      "keep worktrees with local changes any local files uncommitted changes edited tracked files ignored env build output cleanup",
     ],
   },
   {
     id: "storage-delete-now",
-    title: "Delete now",
-    to: "/settings/maintenance",
     scope: "environment-defaults",
+    title: "Delete now",
+    to: "/settings/storage",
+    section: "cleanup",
     searchTerms: ["storage cleanup run now results report removed kept failed"],
   },
   {
     id: "storage-worktrees",
-    title: "Worktree cleanup",
-    to: "/settings/worktrees",
     scope: "project-defaults",
+    title: "Worktree cleanup",
+    to: "/settings/threads",
+    section: "cleanup",
     searchTerms: [
       "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days project inherit off custom",
     ],
   },
   {
     id: "storage-worktrees-location",
-    title: "Worktree location",
-    to: "/settings/worktrees",
     scope: "environment-defaults",
+    title: "Worktree location",
+    to: "/settings/threads",
+    section: "new-threads",
     searchTerms: ["worktree location folder directory path drive external disk"],
   },
   {
     id: "storage-artifacts",
-    title: "Artifacts and logs",
-    to: "/settings/maintenance",
     scope: "environment-defaults",
+    title: "Artifacts and logs",
+    to: "/settings/storage",
+    section: "cleanup",
     searchTerms: [
       "disk storage delete old browser artifacts screenshots captures rotated logs cleanup retention",
     ],
   },
   {
     id: "project-defaults",
+    targetId: "settings-section-new-threads",
     title: "Project defaults and overrides",
     to: "/settings/threads",
+    section: "new-threads",
     scope: "project-defaults",
     searchTerms: ["model workspace environments projects inheritance checkout"],
   },
   {
     id: "project-overview",
+    scope: "project",
     title: "Project overview",
     to: "/settings/projects",
+    section: "new-threads",
     searchTerms: ["name checkout remove delete"],
   },
   {
     id: "default-model",
-    title: "Default model",
+    title: "Model",
     to: "/settings/threads",
+    section: "new-threads",
     scope: "project-defaults",
-    searchTerms: ["new thread project provider reasoning effort"],
+    searchTerms: ["default model new thread project provider reasoning effort"],
   },
   {
     id: "fallback-model",
-    title: "Fallback model",
+    title: "If the model cannot run",
     to: "/settings/threads",
+    section: "new-threads",
     scope: "environment-defaults",
+    formerTitle: "Fallback model",
     searchTerms: ["fallback agent provider out of usage new threads"],
     environmentOnly: true,
   },
   {
     id: "default-permissions",
-    title: "Permissions",
+    title: "Access",
     to: "/settings/threads",
+    section: "new-threads",
     scope: "project-defaults",
     searchTerms: [
-      "new thread default runtime mode supervised approvals auto accept edits full access",
+      "permissions new thread default runtime mode supervised approvals auto accept edits full access",
     ],
   },
   {
     id: "color-scheme",
     title: "Color scheme",
-    to: "/settings/appearance",
+    to: "/settings/app",
+    section: "look",
     searchTerms: ["appearance light dark system mode"],
-    targetId: "appearance",
   },
   {
     id: "theme",
-    title: "Themes",
-    to: "/settings/appearance",
-    searchTerms: ["appearance colors palette custom import"],
-    targetId: "appearance",
+    title: "Theme",
+    to: "/settings/app",
+    section: "look",
+    searchTerms: ["themes appearance colors palette custom import"],
   },
   {
     // Prefixed because the slider control already owns the `appearance-contrast` id.
     id: "setting-appearance-contrast",
     title: "Contrast",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["colors borders interface"],
   },
   {
@@ -428,33 +385,39 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "setting-glass-opacity",
     title: "Glass opacity",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["transparent transparency solid translucent banners alerts composer"],
   },
   {
     id: "diff-color-scheme",
     title: "Diff colors",
-    to: "/settings/diffs",
+    to: "/settings/app",
+    section: "diffs",
     searchTerms: ["red green blue orange additions deletions changes counts palette colorblind"],
   },
   {
     id: "chat-width",
     title: "Chat width",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["wide full width column layout messages composer monitor"],
   },
   {
     id: "thread-details-items",
     title: "Thread details",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: [
       "customize show hide panel card environment editor scripts branch pull request git changes servers automations lineage usage limits 5 hour weekly quota tokens context window",
     ],
   },
   {
     id: "sidebar-row-layout",
-    title: "Sidebar thread rows",
+    title: "Thread rows",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: [
+      "sidebar thread rows",
       "customize sidebar thread card row layout title project branch worktree tags terminals subagents pull request issues provider environment machine time status spacer line height drag hide",
     ],
   },
@@ -462,24 +425,28 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "effort-display",
     title: "Effort display",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["reasoning effort thinking bars graph word label level composer"],
   },
   {
     id: "math-rendering",
     title: "Render math",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["latex tex katex equations formulas markdown"],
   },
   {
     id: "animations",
     title: "Animations",
-    to: "/settings/appearance",
+    to: "/settings/app",
+    section: "look",
     searchTerms: ["motion reduce transitions menus dialogs panels"],
   },
   {
     id: "custom-frontend",
     title: "Custom frontend",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["fork vite dev server build folder hot reload interface ui bundled"],
     desktopOnly: true,
     customFrontendOnly: true,
@@ -488,43 +455,56 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "environment-identification",
     title: "Environment identification",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["dev nightly channel pill label hide none"],
-    targetId: "appearance-interface",
+  },
+  {
+    id: "privacy-mode",
+    title: "Privacy mode",
+    to: "/settings/app",
+    section: "window",
+    searchTerms: ["mask hide redact screen recording streaming demo path email token account"],
   },
   {
     id: "interface-font",
     title: "Interface font",
-    to: "/settings/appearance",
+    to: "/settings/app",
+    section: "look",
     searchTerms: ["typography family size system sans"],
   },
   {
     id: "prompt-font",
     title: "Prompt font",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["typography family size composer input"],
   },
   {
     id: "code-font",
     title: "Code font",
-    to: "/settings/appearance",
+    to: "/settings/app",
+    section: "look",
     searchTerms: ["typography family size monospace code blocks diffs file previews"],
   },
   {
     id: "terminal-font",
     title: "Terminal font",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["typography family size monospace output"],
   },
   {
     id: "separate-fonts",
     title: "Separate fonts",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["typography advanced prompt code terminal font family size individually"],
   },
   {
     id: "font-smoothing",
     title: "Font smoothing",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["typography text grayscale anti aliasing macos thin"],
     macOnly: true,
   },
@@ -532,131 +512,162 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "word-wrap",
     title: "Word wrap",
     to: "/settings/appearance",
+    section: "look",
     searchTerms: ["long lines code blocks diffs file previews"],
   },
   {
     id: "composer-context",
     title: "Composer context",
     to: "/settings/appearance",
+    section: "look",
   },
   {
     id: "project-grouping",
     title: "Project grouping",
-    to: "/settings/general",
+    to: "/settings/appearance",
+    section: "look",
     searchTerms: ["combine matching repositories environments sidebar"],
   },
   {
     id: "project-order",
     title: "Project order",
-    to: "/settings/general",
+    to: "/settings/appearance",
+    section: "look",
     searchTerms: ["sort projects sidebar manual created recent"],
   },
   {
     id: "snooze-options",
     title: "Hold options",
     to: "/settings/threads",
+    section: "while-running",
     searchTerms: ["hold presets times later tonight tomorrow next week remind"],
     environmentOnly: true,
     scope: "environment-defaults",
   },
   {
     id: "snooze-limited-threads",
-    title: "Hold until limits reset",
+    title: "At a usage limit",
     to: "/settings/threads",
-    searchTerms: ["usage quota rate limit reset wake recover continue"],
+    section: "while-running",
+    searchTerms: ["hold until limits reset usage quota rate wake recover continue"],
   },
   {
     id: "hold-unlimited-threads",
     title: "Also hold threads that have not hit the limit",
     to: "/settings/threads",
+    section: "while-running",
     searchTerms: ["usage quota rate limit account provider window subagent delegate"],
   },
   {
     id: "hold-new-subagents-under-load",
-    title: "Hold new sub-agents under load",
+    title: "New sub-agents under load",
     to: "/settings/threads",
-    searchTerms: ["memory pressure concurrent runs ceiling subagent delegate queue wait"],
+    section: "while-running",
+    searchTerms: [
+      "hold new sub-agents under load memory pressure concurrent runs ceiling subagent delegate queue wait",
+    ],
   },
   {
     id: "release-idle-agent-sessions",
-    title: "Release idle agent sessions after",
+    title: "Free an idle agent's memory after",
     to: "/settings/threads",
-    searchTerms: ["idle timeout memory free release session resume provider process agent minutes"],
+    section: "while-running",
+    searchTerms: [
+      "release idle agent sessions after idle timeout memory free release session resume provider process agent minutes",
+    ],
   },
   {
     id: "agent-memory-limit",
     title: "Agent memory limit",
     to: "/settings/threads",
+    section: "while-running",
     searchTerms: ["memory limit oom kill ceiling swap cgroup scope agent runaway"],
   },
   {
     id: "agent-memory-pressure-stop",
     title: "Stop agents under memory pressure",
     to: "/settings/threads",
+    section: "while-running",
     searchTerms: ["memory pressure psi stop kill swap thrash scope agent"],
   },
   {
     id: "auto-resume-limited-threads",
+    targetId: "snooze-limited-threads",
     title: "Resume after usage limits",
     to: "/settings/threads",
+    section: "while-running",
     searchTerms: ["usage quota rate limit reset recover continue"],
   },
   {
     id: "hold-agent-messages-after-stop",
     title: "Hold agent messages after Stop",
     to: "/settings/threads",
+    section: "while-running",
     searchTerms: ["stop resume automatic agent message scheduled task merge queue"],
   },
   {
     id: "linked-environments-beta",
     title: "Linked environments",
-    to: "/settings/labs",
+    to: "/settings/app",
+    section: "labs",
     scope: "environment",
     searchTerms: ["beta link another machine vps peer agents work there delegate"],
   },
   {
     id: "prompt-suggestions-beta",
     title: "Suggest next prompt",
-    to: "/settings/labs",
+    to: "/settings/app",
+    section: "labs",
     scope: "environment",
     searchTerms: ["beta tab autocomplete predict next message claude codex ghost text"],
   },
   {
     id: "simlock-hosts",
     title: "Simlock device hosts (alpha)",
-    to: "/settings/labs",
+    to: "/settings/app",
+    section: "labs",
     scope: "environment",
     searchTerms: ["beta alpha simlock callstack simulator emulator ios android pool lease gateway"],
   },
   {
     id: "auto-settle-inactive-threads",
-    title: "Auto-close inactive threads",
+    title: "Close inactive threads after",
     to: "/settings/threads",
-    searchTerms: ["auto-settle sidebar inactivity days no activity automatically"],
+    section: "cleanup",
+    searchTerms: [
+      "auto-close inactive threads auto-settle sidebar inactivity days no activity automatically",
+    ],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
   },
   {
     id: "compact-idle-threads",
     title: "Compact idle threads",
-    to: "/settings/providers",
+    to: "/settings/threads",
+    section: "while-running",
     scope: "environment-defaults",
     searchTerms: ["claude context compaction idle cache tokens usage summary resume"],
   },
   {
     id: "auto-settle-merged-threads",
-    title: "Auto-close merged threads",
+    title: "When the pull request merges",
     to: "/settings/threads",
-    searchTerms: ["auto-settle pull request merge closed automatically sidebar"],
+    section: "cleanup",
+    searchTerms: [
+      "auto-close merged threads auto-settle pull request merge closed automatically sidebar",
+    ],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
   },
   {
     id: "keep-threads-with-pull-requests",
-    title: "Keep threads with a PR",
+    title: "Inactive threads with a pull request",
     to: "/settings/threads",
+    section: "cleanup",
     targetId: "auto-settle-inactive-threads",
-    searchTerms: ["pull request inactivity auto-settle auto-close merge close sidebar"],
+    searchTerms: [
+      "keep threads with a pr pull request inactivity auto-settle auto-close merge close sidebar",
+    ],
     requiresThreadAutoSettlement: true,
     scope: "project-defaults",
   },
@@ -664,6 +675,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "days-before-auto-settle",
     title: "Days of inactivity before auto-close",
     to: "/settings/threads",
+    section: "cleanup",
     targetId: "auto-settle-inactive-threads",
     searchTerms: ["auto-settle thread timeout activity sidebar"],
     requiresThreadAutoSettlement: true,
@@ -671,114 +683,149 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "thread-notifications",
-    title: "Thread notifications",
-    to: "/settings/general",
-    searchTerms: ["notification sound alert completion input approval desktop"],
+    title: "Finished or failed",
+    to: "/settings/threads",
+    section: "notifications",
+    searchTerms: [
+      "thread notifications notification sound alert completion input approval desktop",
+    ],
   },
   {
     id: "in-app-notifications",
-    title: "In-app notifications",
-    to: "/settings/general",
-    searchTerms: ["notification toast popup completion input approval failure"],
+    title: "While Houston has focus",
+    to: "/settings/threads",
+    section: "notifications",
+    searchTerms: [
+      "in-app notifications notification toast popup completion input approval failure",
+    ],
   },
   {
     id: "waiting-notifications",
-    title: "Notify me when a thread waits for me",
-    to: "/settings/general",
-    searchTerms: ["waiting question approval blocked reminder system notice 30 minutes"],
+    title: "Question or approval",
+    to: "/settings/threads",
+    section: "notifications",
+    searchTerms: [
+      "notify me when a thread waits for me waiting question approval blocked reminder system notice 30 minutes",
+    ],
   },
   {
     id: "language",
     title: "Language",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
     searchTerms: ["locale translation english português portuguese brasil brazilian idioma"],
   },
   {
     id: "time-format",
     title: "Time format",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
     searchTerms: ["timestamp clock locale system browser os 12 hour 24 hour"],
   },
   {
     id: "terminal-shell",
     title: "Shell",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "terminal",
     searchTerms: ["terminal interactive shell bash zsh fish powershell cmd git bash path"],
   },
   {
     id: "response-streaming",
     title: "Response streaming",
     to: "/settings/threads",
+    section: "while-running",
     scope: "project-defaults",
     searchTerms: ["output token paragraph buffered wait turn legacy"],
   },
   {
     id: "hide-whitespace-changes",
     title: "Hide whitespace changes",
-    to: "/settings/diffs",
+    to: "/settings/app",
+    section: "diffs",
     searchTerms: ["diff ignore spaces edits default"],
   },
   {
     id: "default-diff-file-state",
     title: "Default diff file state",
-    to: "/settings/diffs",
-    searchTerms: ["collapsed expanded collapse expand files pull request pr code tab"],
+    to: "/settings/app",
+    section: "diffs",
+    searchTerms: ["collapsed expanded collapse expand files changes tab"],
   },
   {
     id: "diff-layout",
     title: "Diff layout",
-    to: "/settings/diffs",
+    to: "/settings/app",
+    section: "diffs",
     searchTerms: ["stacked split side by side unified inline view"],
   },
   {
     id: "proactive-panels",
     title: "Open pull requests and changes panels proactively",
-    to: "/settings/diffs",
+    to: "/settings/app",
+    section: "diffs",
     searchTerms: ["proactive automatically open diff pull request pr right panel agent completion"],
   },
   {
     id: "skills-in-slash-menu",
     title: "Show skills in slash menu",
-    to: "/settings/chat",
+    to: "/settings/app",
+    section: "writing",
     searchTerms: ["command menu dollar $ slash /"],
   },
   {
     id: "composer-rich-text",
-    title: "Rich text composer",
-    to: "/settings/chat",
-    searchTerms: ["composer rich text tiptap bold italic markdown styled wysiwyg"],
+    title: "Format text as you type",
+    to: "/settings/app",
+    section: "writing",
+    searchTerms: [
+      "rich text composer",
+      "composer rich text tiptap bold italic markdown styled wysiwyg",
+    ],
   },
   {
     id: "comment-button-selection",
     title: "Comment button on selection",
-    to: "/settings/chat",
+    to: "/settings/app",
+    section: "writing",
     searchTerms: ["selection comment cite citation quote floating button text"],
   },
   {
     id: "send-shortcut",
-    title: "Send shortcut",
-    to: "/settings/chat",
-    searchTerms: ["enter return command ctrl multiline prompt new line composer"],
+    title: "Send with",
+    to: "/settings/app",
+    section: "writing",
+    searchTerms: ["send shortcut", "enter return command ctrl multiline prompt new line composer"],
   },
   {
     id: "follow-up-behavior",
-    title: "Follow-up behavior",
-    to: "/settings/chat",
-    searchTerms: ["queue steer running turn send default behavior composer"],
+    title: "Messages sent mid-turn",
+    to: "/settings/threads",
+    section: "while-running",
+    searchTerms: ["follow-up behavior queue steer running turn send default behavior composer"],
   },
   {
     id: "provider-update-checks",
     title: "Provider update checks",
-    to: "/settings/maintenance",
+    to: "/settings/connections",
+    section: "agents",
     searchTerms: [
       "installed cli versions newer available codex claude cursor grok fx kiro opencode",
     ],
     scope: "environment-defaults",
   },
   {
+    id: "provider-auto-update",
+    title: "Update provider CLIs automatically",
+    to: "/settings/connections",
+    section: "agents",
+    searchTerms: ["auto update upgrade install newer versions codex claude cursor grok opencode"],
+    scope: "environment-defaults",
+  },
+  {
     id: "continue-threads-after-server-update",
     title: "Continue threads after restarts",
-    to: "/settings/maintenance",
+    to: "/settings/threads",
+    section: "while-running",
     scope: "project-defaults",
     searchTerms: [
       "resume running active interrupted work restart reboot machine crash desktop update automatically",
@@ -786,15 +833,19 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "keep-awake-while-agents-work",
-    title: "Keep awake while agents work",
-    to: "/settings/maintenance",
+    title: "Computer while agents work",
+    to: "/settings/threads",
+    section: "while-running",
     scope: "environment-defaults",
-    searchTerms: ["sleep prevent stay awake power laptop lid inhibit suspend idle"],
+    searchTerms: [
+      "keep awake while agents work sleep prevent stay awake power laptop lid inhibit suspend idle",
+    ],
   },
   {
     id: "background-activity",
     title: "Background activity",
-    to: "/settings/maintenance",
+    to: "/settings/threads",
+    section: "while-running",
     scope: "environment-defaults",
     searchTerms: [
       "balanced performance battery saver advanced git fetch provider health refresh host power monitor idle policy",
@@ -802,29 +853,35 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "new-threads",
-    title: "New threads",
+    title: "Work in",
     to: "/settings/threads",
+    section: "new-threads",
     scope: "project-defaults",
-    searchTerms: ["default workspace mode draft local worktree"],
+    searchTerms: ["new threads default workspace mode draft local worktree"],
   },
   {
     id: "worktree-submodules",
-    title: "Submodules",
-    to: "/settings/worktrees",
     scope: "project-defaults",
+    title: "Submodules",
+    to: "/settings/threads",
+    section: "new-threads",
     searchTerms: ["git submodule init recursive top-level none worktree houston.json"],
   },
   {
     id: "start-from-origin",
-    title: "Start from remote",
-    to: "/settings/worktrees",
     scope: "project-defaults",
-    searchTerms: ["new worktrees start remote origin latest fetched branch local"],
+    title: "Start worktrees from",
+    to: "/settings/threads",
+    section: "new-threads",
+    searchTerms: [
+      "start from remote new worktrees start remote origin latest fetched branch local",
+    ],
   },
   {
     id: "add-project-starts-in",
     title: "Add project base directory",
     to: "/settings/threads",
+    section: "new-threads",
     scope: "environment-defaults",
     searchTerms: ["add project base directory folder browser path home"],
   },
@@ -832,45 +889,52 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "host-folder-clone-layout",
     title: "Clone into host folders",
     to: "/settings/threads",
+    section: "new-threads",
     scope: "environment-defaults",
     searchTerms: ["clone destination host owner repository root layout"],
   },
   {
     id: "unpin-confirmation",
     title: "Unpin confirmation",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
     searchTerms: ["ask before thread pinned section"],
   },
   {
     id: "archive-confirmation",
     title: "Archive confirmation",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
     searchTerms: ["ask before thread second click inline action"],
   },
   {
     id: "delete-confirmation",
     title: "Delete confirmation",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
     searchTerms: ["ask before thread chat history"],
   },
   {
     id: "quit-shortcut",
     title: "Quit shortcut",
-    to: "/settings/general",
+    to: "/settings/app",
+    section: "window",
     searchTerms: ["quit ctrl q hold press twice direct confirmation"],
     desktopOnly: true,
   },
   {
     id: "keep-in-tray",
-    title: "Keep in tray",
-    to: "/settings/general",
-    searchTerms: ["close window hide tray background agents keep running"],
+    title: "Closing the window",
+    to: "/settings/app",
+    section: "window",
+    searchTerms: ["keep in tray close window hide tray background agents keep running"],
     desktopOnly: true,
   },
   {
     id: "text-generation-model",
     title: "Text generation model",
     to: "/settings/threads",
+    section: "commits-and-merging",
     scope: "project-defaults",
     searchTerms: ["generated thread titles source control content default provider"],
   },
@@ -878,6 +942,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "text-generation-fallback",
     title: "Text generation fallback",
     to: "/settings/threads",
+    section: "commits-and-merging",
     scope: "environment",
     searchTerms: ["local models only cloud privacy background writing titles commit messages"],
   },
@@ -885,6 +950,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "thread-title-instructions",
     title: "Thread title instructions",
     to: "/settings/threads",
+    section: "commits-and-merging",
     scope: "project-defaults",
     searchTerms: ["generated thread titles prompt custom style naming rename regenerate"],
   },
@@ -892,6 +958,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "voice-transcription-destination",
     title: "Transcribe with",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: [
       "send microphone audio speech voice dictation stt transcription environment machine consent privacy cloud OpenAI Grok xAI OpenRouter API key",
     ],
@@ -900,30 +967,35 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "voice-microphone",
     title: "Microphone",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["mic input audio device"],
   },
   {
     id: "microphone-test",
     title: "Test microphone",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["test mic audio playback loopback record input level"],
   },
   {
     id: "dictation-shortcut-mode",
     title: "Dictation shortcut",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["speech voice keyboard hotkey hold toggle auto"],
   },
   {
     id: "speech-language",
     title: "Transcription language",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["speech voice translate english auto detect"],
   },
   {
     id: "speech-models",
     title: "Transcription models",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: [
       "speech voice stt download whisper parakeet canary accuracy speed benchmark languages",
     ],
@@ -932,30 +1004,35 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "transcription-test",
     title: "Test model",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["test voice speech model transcription recognition"],
   },
   {
     id: "speech-silence-filtering",
     title: "Silence filtering",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["voice speech vad silero pauses noise"],
   },
   {
     id: "remove-filler-words",
     title: "Remove filler words",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["voice speech transcription hesitation um uh cleanup"],
   },
   {
     id: "speech-dictionary",
     title: "Dictionary",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["speech voice transcription vocabulary names glossary alias"],
   },
   {
     id: "speech-project-dictionary",
     title: "Project dictionary",
     to: "/settings/voice",
+    section: "writing",
     scope: "project-defaults",
     searchTerms: [
       "speech voice transcription vocabulary shared dictionary team environment glossary",
@@ -965,12 +1042,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "speech-post-processing",
     title: "Clean up transcripts with a provider",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["speech transcription polish clean provider prompt post-processing"],
   },
   {
     id: "speech-post-processing-model",
     title: "Cleanup model",
     to: "/settings/voice",
+    section: "writing",
     scope: "environment",
     searchTerms: ["speech voice transcript cleanup provider model post-processing"],
   },
@@ -978,55 +1057,64 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "speech-correction-word",
     title: "Correction cue",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["speech voice cleanup sorry scratch that fix mistake"],
   },
   {
     id: "speech-hardware",
     title: "Transcription hardware and model unloading",
     to: "/settings/voice",
+    section: "writing",
     searchTerms: ["speech voice stt advanced gpu cpu acceleration memory unload idle"],
   },
   {
     id: "app-version",
     title: "Version",
     to: "/settings/about",
+    section: "window",
     searchTerms: ["about check for updates download install upgrade release"],
   },
   {
     id: "telemetry-export",
+    scope: "environment",
     title: "OpenTelemetry export",
     to: "/settings/diagnostics",
+    section: "window",
     targetId: "telemetry-export",
-    scope: "environment",
     searchTerms: ["OTel OTLP telemetry export endpoints logs traces metrics Grafana"],
   },
   {
     id: "diagnostics",
     title: "Diagnostics",
-    to: "/settings/maintenance",
+    to: "/settings/app",
+    section: "window",
     searchTerms: ["logs traces processes resource history failures spans cpu memory"],
   },
   {
     id: "open-source-licenses",
     title: "Open source licenses",
     to: "/settings/about",
+    section: "window",
   },
   {
     id: "plan-mode",
     title: "Plan mode",
-    to: "/settings/labs",
+    to: "/settings/app",
+    section: "labs",
     searchTerms: ["build plan composer"],
   },
   {
     id: "context-window-indicator",
     title: "Context window indicator",
-    to: "/settings/labs",
+    to: "/settings/app",
+    section: "labs",
     searchTerms: ["composer meter usage tokens circle"],
   },
   {
     id: "tool-call-visibility",
     title: "Tool calls in chat",
-    to: "/settings/labs",
+    to: "/settings/app",
+    section: "labs",
     searchTerms: [
       "beta hide tool calls commands edits searches work log activity quiet chat zen final answers only",
     ],
@@ -1035,6 +1123,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "keybindings",
     title: "Keybindings",
     to: "/settings/keybindings",
+    section: "shortcuts",
     searchTerms: ["keyboard shortcuts hotkeys commands bindings json"],
   },
   ...KEYBINDING_SEARCH_ITEMS,
@@ -1042,7 +1131,8 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "quick-composer-shortcut",
     title: "Quick composer shortcut",
     searchTerms: ["global shortcut new thread composer keyboard"],
-    to: "/settings/keybindings",
+    to: "/settings/app",
+    section: "shortcuts",
     targetId: "quick-composer",
     desktopOnly: true,
   },
@@ -1051,11 +1141,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: "SnapShots",
     searchTerms: ["window capture screenshot"],
     to: "/settings/snap-shot",
+    section: "shortcuts",
   },
   {
     id: "snap-shot-accessibility",
     title: "Include app text",
     to: "/settings/snap-shot",
+    section: "shortcuts",
     targetId: "snap-shot-enabled",
     searchTerms: [
       "capture accessibility data text UI structure elements privacy omit agent context",
@@ -1065,12 +1157,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "snap-shot-shortcut",
     title: "Capture shortcut",
     to: "/settings/snap-shot",
+    section: "shortcuts",
     targetId: "snap-shot-enabled",
   },
   {
     id: "snap-shot-sound",
     title: "Capture sound",
     to: "/settings/snap-shot",
+    section: "shortcuts",
     targetId: "snap-shot-enabled",
     searchTerms: ["audio style off whoosh click"],
   },
@@ -1078,19 +1172,22 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "snap-shot-flash",
     title: "Capture flash",
     to: "/settings/snap-shot",
+    section: "shortcuts",
     targetId: "snap-shot-enabled",
   },
   {
     id: "snap-shot-animations",
     title: "Capture animations",
     to: "/settings/snap-shot",
+    section: "shortcuts",
     targetId: "snap-shot-enabled",
   },
   {
     id: "providers",
     // The page is already titled Providers, so its first section names what the rows are.
     title: "Connected agents",
-    to: "/settings/providers",
+    to: "/settings/connections",
+    section: "agents",
     searchTerms: [
       "providers agents cli local models self-hosted ollama lm studio llama.cpp vllm sglang codex claude cursor grok fx kiro opencode antigravity google sign in sign out install subscription instances authentication api key models configuration binary path config directory codex_home shadow home endpoint arguments environment variables display name accent color custom favorite hidden auto compact native sessions import resume",
     ],
@@ -1098,7 +1195,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "usage",
     title: "Usage",
-    to: "/settings/usage",
+    to: "/usage",
     searchTerms: [
       "usage tokens cost spend limits stats analytics period metric day week month sessions models api price",
     ],
@@ -1106,14 +1203,15 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "usage-history-retention",
     title: "Usage history retention",
-    to: "/settings/usage",
+    to: "/usage",
     targetId: "usage-history-retention",
     searchTerms: ["usage history retention days purge delete older records year keep all"],
   },
   {
     id: "usage-providers",
     title: "Usage providers",
-    to: "/settings/providers",
+    to: "/settings/connections",
+    section: "agents",
     searchTerms: [
       "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
     ],
@@ -1122,7 +1220,8 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "cursor-keychain-usage",
     title: "Cursor account usage",
-    to: "/settings/providers",
+    to: "/settings/connections",
+    section: "agents",
     searchTerms: ["cursor macOS keychain usage tokens cost limits permission"],
     providerSettingsOnly: true,
     macProviderSettingsOnly: true,
@@ -1130,103 +1229,120 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "provider-health-check-interval",
     title: "Health check interval",
-    to: "/settings/providers",
+    to: "/settings/connections",
+    section: "agents",
     searchTerms: ["refresh availability versions auth state models background probes seconds off"],
     providerSettingsOnly: true,
   },
   {
     id: "agent-browser-access",
-    title: "Agent browser access",
-    to: "/settings/browser",
+    title: "Agent tools",
+    to: "/settings/threads",
+    section: "new-threads",
     scope: "project-defaults",
-    searchTerms: ["allow disable enable open drive preview tools sessions project override"],
+    searchTerms: [
+      "agent browser access allow disable enable open drive preview sessions project override",
+    ],
   },
   {
     id: "device-sources",
     title: "Device sources",
     to: "/settings/devices",
+    section: "devices",
     searchTerms: [
       "device hosts ssh remote mac mini identity key connection eas expo cloud simlock pool gateway local simulators xcode android studio avd",
     ],
   },
   {
     id: "agent-device-access",
+    targetId: "agent-browser-access",
     title: "Agents can use devices",
-    to: "/settings/devices",
-    targetId: "devices",
+    to: "/settings/threads",
+    section: "new-threads",
     scope: "project-defaults",
     searchTerms: ["allow simulator emulator ios android drive tools sessions"],
   },
   {
     id: "device-hub",
+    targetId: "devices",
     title: "Use devices",
     to: "/settings/devices",
-    targetId: "devices",
+    section: "devices",
     searchTerms: ["device hub simulator emulator ios android install start version"],
   },
   {
     id: "browser-profiles",
+    targetId: "browser",
     title: "Browser profiles",
     to: "/settings/browser",
-    targetId: "browser",
+    section: "browser",
   },
   {
     id: "browser-default-profile",
     title: "Default browser profile",
-    to: "/settings/browser",
-    targetId: "browser-profiles",
+    to: "/settings/app",
+    section: "browser",
   },
   {
     id: "browser-default-viewport",
     title: "Default browser viewport",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
     searchTerms: ["preview size width height device desktop mobile rotate"],
   },
   {
     id: "browser-default-zoom",
     title: "Default browser zoom",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
     searchTerms: ["preview page scale tabs percent"],
   },
   {
     id: "browser-default-appearance",
     title: "Default browser appearance",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
     searchTerms: ["preview color scheme light dark system os"],
   },
   {
     id: "browser-recording-frame-rate",
     title: "Browser recording frame rate",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
   },
   {
     id: "browser-recording-key-presses",
     title: "Show key presses in recordings",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
     searchTerms: ["browser preview keyboard shortcuts keystrokes overlay capture"],
   },
   {
     id: "browser-recording-mouse-presses",
     title: "Show mouse presses in recordings",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
     searchTerms: ["browser preview clicks buttons drag overlay capture"],
   },
   {
     id: "browser-link-target",
     title: "Open links in",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
     searchTerms: ["links default browser in-app browser external open"],
   },
   {
     id: "browser-search-engine",
     title: "Search engine",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
     searchTerms: ["address bar duckduckgo google bing brave kagi ecosia custom url"],
   },
   {
     id: "pull-request-links-open-in-app",
     title: "Open pull requests in Houston",
-    to: "/settings/diffs",
+    to: "/settings/app",
+    section: "diffs",
     searchTerms: [
       `pr commit links ${SOURCE_CONTROL_HOST_LABELS} browser external click default pull request view panel`,
     ],
@@ -1234,42 +1350,50 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "browser-auto-show-floating-preview",
     title: "Auto-show floating preview",
-    to: "/settings/browser",
+    to: "/settings/app",
+    section: "browser",
     searchTerms: ["agent opens browser device simulator pop into view hide"],
   },
   {
     id: "automatic-pull",
     title: "Automatically pull",
-    to: "/settings/source-control",
+    to: "/settings/threads",
+    section: "new-threads",
     scope: "project-defaults",
     searchTerms: ["auto pull default branch current checkout fast forward upstream"],
   },
   {
     id: "remove-agent-credits-on-merge",
-    title: "Remove agent credits when merging",
-    to: "/settings/source-control",
+    title: "Agent credits in commits",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     scope: "project-defaults",
-    searchTerms: ["pull request github squash co-authored-by attribution claude codex generated"],
+    searchTerms: [
+      "remove agent credits when merging pull request github squash co-authored-by attribution claude codex generated",
+    ],
   },
   {
     id: "pull-request-merge-method",
-    title: "Default merge method",
-    to: "/settings/source-control",
+    title: "Merge method",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     scope: "project-defaults",
-    searchTerms: ["pull request merge squash rebase last selected"],
+    searchTerms: ["default merge method pull request merge squash rebase last selected"],
   },
   {
     id: "issue-trackers",
+    scope: "environment-defaults",
     title: "Issue trackers",
     to: "/settings/source-control",
-    scope: "environment-defaults",
+    section: "tools",
     searchTerms: ["linear issues tracker team api key connect bind project"],
   },
   {
     id: "source-control",
+    scope: "environment-defaults",
     title: "Source control",
     to: "/settings/source-control",
-    scope: "environment-defaults",
+    section: "tools",
     searchTerms: [
       `version control git ${SOURCE_CONTROL_HOST_TERMS} hosting integrations credentials scan server environment`,
     ],
@@ -1277,8 +1401,8 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "git-fetch-interval",
     title: "Git fetch interval",
-    to: "/settings/maintenance",
-    targetId: "background-activity",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     searchTerms: [
       "automatic remote branch refresh background credentials security keys seconds off",
     ],
@@ -1287,50 +1411,59 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "worktree-branch-naming",
+    scope: "project-defaults",
     title: "Worktree branch naming",
-    to: "/settings/worktrees",
+    to: "/settings/threads",
+    section: "new-threads",
     searchTerms: ["static semantic prefix custom prompt instructions feat fix refactor chore"],
     environmentOnly: true,
-    scope: "project-defaults",
   },
   ...sourceControlHostSearchItems(sourceControlClients.definitions),
   {
     id: "source-control-writing-style",
-    title: "Source control writing style",
-    to: "/settings/source-control",
+    scope: "project-defaults",
+    title: "Commit message style",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     searchTerms: [
-      "repository conventions conventional commits custom instructions change descriptions request titles",
+      "source control writing style repository conventions conventional commits custom instructions change descriptions request titles",
     ],
     environmentOnly: true,
   },
   {
     id: "follow-change-request-templates",
+    scope: "project-defaults",
     title: "Follow change request templates",
-    to: "/settings/source-control",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     searchTerms: ["repository pr pull request description structure"],
     environmentOnly: true,
   },
   {
     id: "source-control-writer-model",
-    title: "Source control writer model",
-    to: "/settings/source-control",
+    title: "Commit messages written by",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     searchTerms: [
-      "override generated commit change request pr titles descriptions branch bookmark",
+      "source control writer model override generated commit change request pr titles descriptions branch bookmark",
     ],
     environmentOnly: true,
     scope: "project-defaults",
   },
   {
     id: "review-guides",
+    scope: "environment-defaults",
     title: "Review guides (beta)",
-    to: "/settings/source-control",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     searchTerms: ["pull request pr guided review guide tour beta experimental"],
     environmentOnly: true,
   },
   {
     id: "review-guide-model",
     title: "Review guide model",
-    to: "/settings/source-control",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     // Hidden until review guides are on, so a search lands on the switch that shows it.
     targetId: "review-guides",
     searchTerms: ["pull request pr guided review guide brief maintainer"],
@@ -1340,7 +1473,8 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "review-guide-instructions",
     title: "Review guide instructions",
-    to: "/settings/source-control",
+    to: "/settings/threads",
+    section: "commits-and-merging",
     targetId: "review-guides",
     searchTerms: ["pull request pr guided review guide preferences taste prompt custom"],
     environmentOnly: true,
@@ -1348,29 +1482,37 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "project-actions",
+    scope: "project",
     title: "Actions",
     to: "/settings/projects",
+    section: "new-threads",
     searchTerms: ["commands scripts setup run dev server checkout worktree houston.json import"],
   },
   {
     id: "environment-icon",
+    scope: "connections",
     title: "Environment icon",
     to: "/settings/access",
+    section: "access",
     targetId: "connections-environment",
     searchTerms: ["machine glyph sidebar mac mini studio laptop desktop server cloud vm"],
   },
   {
     id: "network-access",
+    scope: "connections",
     title: "Network access",
     to: "/settings/access",
+    section: "access",
     targetId: "connections-environment",
-    searchTerms: ["expose backend remote pairing local machine interfaces host restart"],
+    searchTerms: ["expose backend remote pairing sharing local machine interfaces host restart"],
     localBackendManagementOnly: true,
   },
   {
     id: "require-device-approval",
+    scope: "connections",
     title: "Require approval for new devices",
     to: "/settings/access",
+    section: "access",
     targetId: "authorized-clients",
     searchTerms: [
       "pending approve deny new device pair pairing link code wait authorized clients approval",
@@ -1378,8 +1520,10 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "tailscale-https",
+    scope: "connections",
     title: "Tailscale HTTPS",
     to: "/settings/access",
+    section: "access",
     targetId: "connections-environment",
     searchTerms: ["serve magicdns endpoint remote secure network"],
     desktopOnly: true,
@@ -1387,8 +1531,10 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "wsl-backend",
+    scope: "connections",
     title: "WSL backend",
     to: "/settings/access",
+    section: "access",
     searchTerms: [
       "windows subsystem linux distro second server projects stop windows backend restart wsl only",
     ],
@@ -1399,46 +1545,58 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "connections-environment",
+    scope: "connections",
     title: "This machine",
     to: "/settings/access",
+    section: "access",
     searchTerms: [
       "connections server backend local remote access administrative permissions scope pairing links qr code authorized clients sessions revoke endpoint",
     ],
   },
   {
     id: "linked-environments",
+    scope: "connections",
     peerLinksOnly: true,
     title: "Linked environments",
-    to: "/settings/connections",
+    to: "/settings/machines",
+    section: "machines",
     targetId: "linked-environments",
     searchTerms: ["link peer another machine vps agents work there handoff pairing code"],
   },
   {
     id: "remote-environments",
+    scope: "connections",
     title: "Environments",
-    to: "/settings/connections",
+    to: "/settings/machines",
+    section: "machines",
     searchTerms: ["add pair backend host code ssh config agent tunnel saved"],
   },
   {
     id: "load-balancing",
+    scope: "connections",
     title: "Load balancing",
-    to: "/settings/connections",
+    to: "/settings/machines",
+    section: "machines",
     searchTerms: [
       "automatic machine environment resources cpu memory capacity preference weight shared projects",
     ],
   },
   {
     id: "pull-request-routing",
+    scope: "connections",
     title: "Pull request sharing",
-    to: "/settings/connections",
+    to: "/settings/machines",
+    section: "machines",
     searchTerms: [
       `pull request routing trusted environments shared credentials permissions read actions source control ${SOURCE_CONTROL_HOST_LABELS}`,
     ],
   },
   {
     id: "task-sources-slack",
+    scope: "connections",
     title: "Slack intake",
     to: "/settings/task-sources",
+    section: "task-sources",
     targetId: "task-sources-slack",
     searchTerms: [
       "slack app mention channel owner reaction request intake bot token app token socket mode",
@@ -1448,19 +1606,23 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "secret-providers",
     title: "Secret providers",
     to: "/settings/secrets",
+    section: "secrets",
     searchTerms: ["1password vault credentials api key"],
   },
   {
     id: "secret-providers-add",
     title: "Add secret provider",
     to: "/settings/secrets",
+    section: "secrets",
     targetId: "secret-providers",
     searchTerms: ["new 1password vault op cli account"],
   },
   {
     id: "archive",
+    scope: "project-defaults",
     title: "Archived threads",
     to: "/settings/archived",
+    section: "cleanup",
     searchTerms: ["restore reopen deleted history projects"],
   },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
@@ -1469,65 +1631,72 @@ export type SettingsSearchItemId = (typeof SETTINGS_SEARCH_ITEMS)[number]["id"];
 
 const SEARCH_ITEMS_BY_ID = new Map(SETTINGS_SEARCH_ITEMS.map((item) => [item.id, item] as const));
 
-const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScope | null>> = {
+const SETTINGS_CATEGORY_SCOPES: Readonly<
+  Partial<Record<SettingsPath | "/usage", SettingsSearchScope>>
+> = {
   "/settings/diagnostics": "environment",
   "/settings/projects": "project",
-  "/settings/general": null,
-  "/settings/voice": null,
-  "/settings/appearance": null,
-  "/settings/chat": null,
-  "/settings/diffs": null,
-  "/settings/snap-shot": null,
-  "/settings/keybindings": null,
-  "/settings/providers": null,
   "/settings/tools": "project-defaults",
   "/settings/inference": "environment",
-  "/settings/usage": null,
-  "/settings/threads": null,
-  "/settings/browser": null,
-  "/settings/devices": null,
   "/settings/source-control": "environment-defaults",
-  "/settings/worktrees": "project-defaults",
+  "/settings/storage": "environment-defaults",
   "/settings/connections": "connections",
+  "/settings/machines": "connections",
   "/settings/task-sources": "connections",
   "/settings/access": "connections",
-  "/settings/secrets": null,
-  "/settings/scheduled-tasks": null,
-  "/settings/maintenance": null,
-  "/settings/labs": null,
-  "/settings/about": null,
   "/settings/archived": "project-defaults",
 };
 
-const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
-  "/settings/integrations": "/settings/browser",
-  "/settings/storage": "/settings/maintenance",
-  "/settings/beta": "/settings/labs",
+// Where a removed path lands when its anchor names no row of its own.
+const REMOVED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
+  "/settings/general": "/settings/app",
+  "/settings/chat": "/settings/app",
+  "/settings/diffs": "/settings/app",
+  "/settings/worktrees": "/settings/threads",
+  "/settings/labs": "/settings/app",
+  "/settings/beta": "/settings/app",
+  "/settings/maintenance": "/settings/threads",
+  "/settings/integrations": "/settings/app",
+  "/settings/scheduled-tasks": "/settings/automations",
+  "/settings/workflows": "/settings/automations",
 };
-const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
-  "/settings/general",
-  "/settings/appearance",
-  "/settings/source-control",
-  "/settings/connections",
-  ...Object.keys(RENAMED_SETTINGS_PATHS),
-]);
-// Section anchors that moved but are not search results themselves.
-const MOVED_SECTION_ANCHORS: Readonly<Record<string, SettingsPath>> = {
+// Section anchors that are not search results themselves.
+const SECTION_ANCHOR_PATHS: Readonly<Record<string, SettingsPath>> = {
+  appearance: "/settings/app",
+  "appearance-interface": "/settings/appearance",
+  "appearance-chat": "/settings/appearance",
+  typography: "/settings/appearance",
   "authorized-clients": "/settings/access",
-  "legacy-features": "/settings/labs",
+  "legacy-features": "/settings/app",
   "text-generation": "/settings/threads",
+  "stopped-threads": "/settings/threads",
+  load: "/settings/threads",
+  "usage-limits": "/settings/threads",
+  "auto-settle": "/settings/threads",
+  "source-control-defaults": "/settings/threads",
+  "storage-cleanup": "/settings/storage",
+  "browser-links": "/settings/app",
+  "browser-agent-access": "/settings/threads",
+  "browser-recordings": "/settings/app",
+  "quick-composer": "/settings/app",
   about: "/settings/about",
 };
 
-/** Where an old settings link now lives. Its anchor finds the page its row moved to. */
-export function movedSettingsPath(pathname: string, hash: string): SettingsPath | null {
-  if (!SPLIT_SETTINGS_PATHS.has(pathname)) return null;
+/**
+ * Where an old settings link now lives, or null when it still opens its own page. The anchor wins:
+ * it finds the page its row moved to.
+ */
+export function movedSettingsPath(pathname: string, hash: string): SettingsPath | "/usage" | null {
   const items: readonly SettingsSearchItem[] = SETTINGS_SEARCH_ITEMS;
   const anchored = hash
-    ? (items.find((item) => item.id === hash) ?? items.find((item) => item.targetId === hash))
-    : undefined;
+    ? [
+        ...items.filter((item) => item.id === hash),
+        ...items.filter((item) => item.targetId === hash),
+      ]
+    : [];
+  if (anchored.some((item) => item.to === pathname)) return null;
   const to =
-    anchored?.to ?? MOVED_SECTION_ANCHORS[hash] ?? RENAMED_SETTINGS_PATHS[pathname] ?? null;
+    anchored[0]?.to ?? SECTION_ANCHOR_PATHS[hash] ?? REMOVED_SETTINGS_PATHS[pathname] ?? null;
   return to === pathname ? null : to;
 }
 
@@ -1539,7 +1708,7 @@ export function getSettingsSearchTargetScope(targetId: string) {
   return item
     ? {
         title: item.title,
-        scope: item.scope ?? SETTINGS_CATEGORY_SCOPES[item.to],
+        scope: item.scope ?? SETTINGS_CATEGORY_SCOPES[item.to] ?? null,
         ...(item.requiresThreadAutoSettlement ? { requiresThreadAutoSettlement: true } : {}),
       }
     : null;
@@ -1596,6 +1765,12 @@ export function isSettingsSearchScopeAvailable(
         scopeKind === "checkout"
       );
   }
+}
+
+/** Whether a chosen project has its own value for the setting a result opens. */
+export function keepsProjectScope(item: Pick<SettingsSearchItem, "id">): boolean {
+  const scope = getSettingsSearchTargetScope(item.id)?.scope;
+  return scope === "project-defaults" || scope === "project" || scope === "checkout";
 }
 
 export function searchableSetting(id: SettingsSearchItemId): {
@@ -1658,25 +1833,28 @@ export function searchSettings(
       const fields = [
         title,
         normalizeSearchText(item.title),
-        normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
-        normalizeSearchText(SETTINGS_SECTION_LABELS[item.to]),
+        normalizeSearchText(settingsSearchItemLocation(item, translate)),
+        normalizeSearchText(settingsSearchItemLocation(item)),
+        normalizeSearchText(item.to === "/usage" ? "" : SETTINGS_SECTION_LABELS[item.to]),
+        normalizeSearchText(item.formerTitle ?? ""),
         ...(item.searchTerms ?? []).map(normalizeSearchText),
       ];
       if (!queryTokens.every((token) => fields.some((field) => field.includes(token)))) return [];
 
       const exactPhraseField = fields.findIndex((field) => field.includes(normalizedQuery));
-      const rank =
-        title === normalizedQuery
+      const titleRank = (name: string) =>
+        name === normalizedQuery
           ? 5
-          : title.startsWith(normalizedQuery)
+          : name.startsWith(normalizedQuery)
             ? 4
-            : title.includes(normalizedQuery)
+            : name.includes(normalizedQuery)
               ? 3
-              : queryTokens.every((token) => title.includes(token))
+              : queryTokens.every((token) => name.includes(token))
                 ? 2
-                : exactPhraseField >= 0
-                  ? 1
-                  : 0;
+                : 0;
+      const rank =
+        Math.max(titleRank(title), titleRank(normalizeSearchText(item.formerTitle ?? ""))) ||
+        (exactPhraseField >= 0 ? 1 : 0);
       return [{ item, index, rank }];
     })
     .toSorted(

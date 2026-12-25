@@ -108,7 +108,7 @@ const make = Effect.fn("PeerLinkSearch.make")(function* (options?: PeerLinkSearc
         status: off ? "off" : "unreachable",
         matches: [],
         message: off
-          ? `${link.label} has Linked environments turned off. Turn it on there in Settings → Labs.`
+          ? `${link.label} has Linked environments turned off. Turn it on there in Settings → App → Labs.`
           : result.failure.message,
         limits: [],
       });

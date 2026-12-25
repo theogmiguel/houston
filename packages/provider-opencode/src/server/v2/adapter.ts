@@ -142,7 +142,7 @@ const OpenCode2ProviderCapabilities = {
     emitsToolStarted: true,
     emitsToolCompleted: true,
     emitsToolOutput: true,
-    supportsMcpTools: false,
+    supportsMcpTools: true,
     supportsDynamicToolCallbacks: false,
   },
   approvals: {
@@ -452,11 +452,21 @@ export const sessionRules = (
     ? [
         ...READ_ONLY_RULES,
         // Houston: a task planner or reviewer may call its own submit, and no other Houston tool.
-        ...(policy.houstonTaskSubmitTool === undefined || mcpServerName === null
+        // Any run may hand back the result it was asked for, which writes only its own run.
+        ...(mcpServerName === null
           ? []
           : [
+              ...(policy.houstonTaskSubmitTool === undefined
+                ? []
+                : [
+                    {
+                      action: `${mcpServerName}_${policy.houstonTaskSubmitTool}`,
+                      resource: "*",
+                      effect: "allow" as const,
+                    },
+                  ]),
               {
-                action: `${mcpServerName}_${policy.houstonTaskSubmitTool}`,
+                action: `${mcpServerName}_houston_submit_output`,
                 resource: "*",
                 effect: "allow" as const,
               },
@@ -691,6 +701,9 @@ const CLEAR_PROMPT_REJECTIONS: ReadonlySet<string> = new Set([
   "SkillNotFoundError",
 ]);
 
+export const OPENCODE_2_RESULT_NEEDS_MCP =
+  "OpenCode could not attach Houston's MCP server to this turn, so it cannot hand back the result this run was asked for (houston_submit_output). Send the message again, or without an outputSchema.";
+
 export const OPENCODE_2_STILL_STOPPING =
   "OpenCode is still stopping the previous turn. Send the message again in a moment.";
 const REQUEST_REPLY_TIMEOUT = "10 seconds";
@@ -794,6 +807,18 @@ const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["s
         hasSubagents: turn.usedSubagents,
       };
 
+/**
+ * An external server may not reach Houston's MCP endpoint, so its agent cannot call Houston's
+ * tools, and a run asked for a result needs one of them to hand it back.
+ */
+const capabilitiesFor = (external: boolean): OrchestrationV2ProviderCapabilities =>
+  external
+    ? {
+        ...OpenCode2ProviderCapabilities,
+        tools: { ...OpenCode2ProviderCapabilities.tools, supportsMcpTools: false },
+      }
+    : OpenCode2ProviderCapabilities;
+
 export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
   const server = yield* OpenCode2Server.OpenCode2Server;
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -848,7 +873,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       status: "ready",
       cwd: input.runtimePolicy.cwd ?? host.paths.cwd,
       model: input.modelSelection.model,
-      capabilities: OpenCode2ProviderCapabilities,
+      capabilities: capabilitiesFor(initial.connection.external),
       createdAt: now,
       updatedAt: now,
       lastError: null,
@@ -882,6 +907,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       };
     const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
       Queue.offer(events, event).pipe(Effect.asVoid);
+    const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+      Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
     const ownerOf = (sessionId: string) => childOwners.get(sessionId) ?? threads.get(sessionId);
     const markUnsettled = (state: ThreadState) => {
       state.unsettled = true;
@@ -1023,7 +1050,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       updatedAt,
     });
 
-    const emitNode = (
+    const nodeEvent = (
       state: ThreadState,
       turn: ActiveTurn,
       nativeId: string,
@@ -1031,28 +1058,27 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       status: OrchestrationV2ExecutionNode["status"],
       startedAt: DateTime.Utc,
       completedAt: DateTime.Utc | null,
-    ) =>
-      emit({
-        type: "node.updated",
-        driver,
-        node: {
-          id: idAllocator.derive.nodeFromProviderItem({ driver, nativeItemId: nativeId }),
-          threadId: turn.input.threadId,
-          runId: turn.input.runId,
-          parentNodeId: turn.input.rootNodeId,
-          rootNodeId: turn.input.rootNodeId,
-          kind,
-          status,
-          countsForRun: false,
-          providerThreadId: state.providerThread.id,
-          providerTurnId: turn.providerTurn.id,
-          nativeItemRef: ref(nativeId),
-          runtimeRequestId: null,
-          checkpointScopeId: null,
-          startedAt,
-          completedAt,
-        },
-      });
+    ): ProviderAdapter.ProviderAdapterV2ItemEvent => ({
+      type: "node.updated",
+      driver,
+      node: {
+        id: idAllocator.derive.nodeFromProviderItem({ driver, nativeItemId: nativeId }),
+        threadId: turn.input.threadId,
+        runId: turn.input.runId,
+        parentNodeId: turn.input.rootNodeId,
+        rootNodeId: turn.input.rootNodeId,
+        kind,
+        status,
+        countsForRun: false,
+        providerThreadId: state.providerThread.id,
+        providerTurnId: turn.providerTurn.id,
+        nativeItemRef: ref(nativeId),
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt,
+        completedAt,
+      },
+    });
 
     const emitText = Effect.fnUntraced(function* (
       state: ThreadState,
@@ -1081,14 +1107,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       const status = completed ? "completed" : "running";
       const completedAt = completed ? updatedAt : null;
       const nodeKind = kind === "text" ? "assistant_message" : "reasoning";
-      yield* emitNode(state, turn, nativeId, nodeKind, status, entry.startedAt, completedAt);
+      const node = nodeEvent(state, turn, nativeId, nodeKind, status, entry.startedAt, completedAt);
       const base = itemBase(state, turn, nativeId, status, entry.startedAt, completedAt, updatedAt);
       if (kind === "reasoning") {
-        yield* emit({
-          type: "turn_item.updated",
-          driver,
-          turnItem: { ...base, type: "reasoning", text: entry.text, streaming: !completed },
-        });
+        yield* emitUpdate([
+          node,
+          {
+            type: "turn_item.updated",
+            driver,
+            turnItem: { ...base, type: "reasoning", text: entry.text, streaming: !completed },
+          },
+        ]);
         return;
       }
       const messageId = idAllocator.derive.messageFromProviderItem({
@@ -1109,18 +1138,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         createdAt: entry.startedAt,
         updatedAt,
       };
-      yield* emit({ type: "message.updated", driver, message });
-      yield* emit({
-        type: "turn_item.updated",
-        driver,
-        turnItem: {
-          ...base,
-          type: "assistant_message",
-          messageId,
-          text: entry.text,
-          streaming: !completed,
+      yield* emitUpdate([
+        node,
+        { type: "message.updated", driver, message },
+        {
+          type: "turn_item.updated",
+          driver,
+          turnItem: {
+            ...base,
+            type: "assistant_message",
+            messageId,
+            text: entry.text,
+            streaming: !completed,
+          },
         },
-      });
+      ]);
     });
 
     const emitTool = Effect.fnUntraced(function* (
@@ -1140,20 +1172,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         status === "completed" && openCodeCommandFailed(tool.name, result?.metadata)
           ? "failed"
           : status;
-      yield* emitNode(state, turn, nativeId, "tool_call", settled, startedAt, completedAt);
-      yield* emit({
-        type: "turn_item.updated",
-        driver,
-        turnItem: openCodeToolTurnItem(
-          itemBase(state, turn, nativeId, settled, startedAt, completedAt, updatedAt),
-          {
-            name: tool.name,
-            input: tool.input,
-            output: result?.output,
-            completedMetadata: status === "completed" ? result?.metadata : undefined,
-          },
-        ),
-      });
+      yield* emitUpdate([
+        nodeEvent(state, turn, nativeId, "tool_call", settled, startedAt, completedAt),
+        {
+          type: "turn_item.updated",
+          driver,
+          turnItem: openCodeToolTurnItem(
+            itemBase(state, turn, nativeId, settled, startedAt, completedAt, updatedAt),
+            {
+              name: tool.name,
+              input: tool.input,
+              output: result?.output,
+              completedMetadata: status === "completed" ? result?.metadata : undefined,
+            },
+          ),
+        },
+      ]);
     });
 
     const emitCompaction = Effect.fnUntraced(function* (
@@ -1655,8 +1689,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           ordinal: ordinalOf(turn, nativeId),
           now: startedAt,
         });
-        yield* emit({ type: "message.updated", driver, message: artifacts.message });
-        yield* emit({ type: "turn_item.updated", driver, turnItem: artifacts.turnItem });
+        yield* emitUpdate([
+          { type: "message.updated", driver, message: artifacts.message },
+          { type: "turn_item.updated", driver, turnItem: artifacts.turnItem },
+        ]);
       }
     });
 
@@ -1862,16 +1898,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         threadId: entry.turn.input.threadId,
         runtimeRequest: { ...entry.request, status, resolvedAt: now },
       });
-      yield* emit({
-        type: "node.updated",
-        driver,
-        node: { ...entry.node, status: itemStatus, completedAt: now },
-      });
-      yield* emit({
-        type: "turn_item.updated",
-        driver,
-        turnItem: { ...entry.item, status: itemStatus, completedAt: now, updatedAt: now },
-      });
+      yield* emitUpdate([
+        {
+          type: "node.updated",
+          driver,
+          node: { ...entry.node, status: itemStatus, completedAt: now },
+        },
+        {
+          type: "turn_item.updated",
+          driver,
+          turnItem: { ...entry.item, status: itemStatus, completedAt: now, updatedAt: now },
+        },
+      ]);
     });
 
     const stopStaleRequest = (
@@ -3365,7 +3403,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
       const instructions = [
-        buildRuntimeInstructions({ harness: "OpenCode", model: turnInput.modelSelection.model }),
+        buildRuntimeInstructions({
+          harness: "OpenCode",
+          model: turnInput.modelSelection.model,
+          runtimePolicy: turnInput.runtimePolicy,
+        }),
         houstonOrchestrationSystemPrompt(
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,
@@ -3381,6 +3423,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         });
         state.instructions = instructions;
       }
+      return { mcpAvailable };
     });
 
     const markBefore = (sessionId: string, before: string | null) =>
@@ -3904,7 +3947,19 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               // Old undelivered steers would run first; failed rollback stages would commit on this prompt.
               yield* cancelStrandedSteers(state);
               if (stagedReverts.has(sessionId)) yield* clearRevert(sessionId);
-              yield* prepareTurn(sessionId, state, turnInput);
+              const prepared = yield* prepareTurn(sessionId, state, turnInput);
+              // A run asked for a result hands it back through Houston's MCP tool; without the
+              // server attached, the turn would run and never be able to answer.
+              if (turnInput.requiresHoustonMcp === true && !prepared.mcpAvailable) {
+                yield* begin;
+                return yield* finishTurn(state, {
+                  status: "failed",
+                  failure: makeProviderFailure({
+                    message: OPENCODE_2_RESULT_NEEDS_MCP,
+                    class: "provider_error",
+                  }),
+                });
+              }
               const turn = yield* begin;
               turn.unsent = true;
               yield* lock.withPermit(takeRunningWake(state));
@@ -4378,7 +4433,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     instanceId,
     driver,
     getCapabilities: Effect.fn("OpencodeAdapter.getCapabilities")(function () {
-      return Effect.succeed(OpenCode2ProviderCapabilities);
+      return Effect.succeed(capabilitiesFor(server.external));
     }),
     planSelectionTransition: Effect.fn("OpencodeAdapter.planSelectionTransition")(function () {
       return Effect.succeed(turnScopedSelectionTransition());

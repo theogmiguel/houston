@@ -79,17 +79,20 @@ export function createIncrementalHighlightedDocument(
         dispose();
         return highlightCodeToHast(highlighter, code, language, theme);
       }
-      if (!code.startsWith(previous)) dispose();
+      // A streaming fence always ends in a line break, which the next chunk writes before. The
+      // tokenizer takes only the text ahead of it, so that chunk still extends what it has seen.
+      const input = code.endsWith("\n") ? code.slice(0, -1) : code;
+      if (!input.startsWith(previous)) dispose();
       // Created on first use so an unknown language throws inside the caller's fallback.
       shell ??= highlighter.codeToTokens("", options);
       tokenizer ??= highlighter.createStreamTokenizer(options);
-      const update = tokenizer.enqueue(code.slice(previous.length));
+      const update = tokenizer.enqueue(input.slice(previous.length));
       if (update instanceof Promise) {
         dispose();
         void update.catch(() => {});
         return highlightCodeToHast(highlighter, code, language, theme);
       }
-      previous = code;
+      previous = input;
       let line: ThemedToken[] = [];
       for (const token of update.stable) {
         if (token.content === "\n") {
@@ -97,11 +100,9 @@ export function createIncrementalHighlightedDocument(
           line = [];
         } else line.push(token);
       }
+      const tail = input === code ? [update.unstable] : [tokenizer.peekLineBreak(), []];
       // Completed line nodes retain their identity while the final line changes.
-      return highlightedDocument(shell, [
-        ...completedLines,
-        ...renderTokenLines([update.unstable], {}),
-      ]);
+      return highlightedDocument(shell, [...completedLines, ...renderTokenLines(tail, {})]);
     },
     { dispose },
   );

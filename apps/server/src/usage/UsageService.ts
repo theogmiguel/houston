@@ -20,6 +20,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FiberHandle from "effect/FiberHandle";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -27,10 +28,12 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { writeFileStringAtomically } from "@houston-app/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@houston-app/shared/usageFormat";
 import * as ServerConfig from "../config.ts";
+import { readUsageThreadLookup } from "../houston/usageThreadIndex.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { BUILT_IN_USAGE_DRIVERS, type BuiltInUsageReadersEnv } from "../provider/builtInDrivers.ts";
 import type { ProviderDriver } from "@houston-app/provider-core/server/driver";
@@ -75,6 +78,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const TRANSCRIPT_READ_CONCURRENCY = 4;
 
+// Outlasts switching windows on the Usage page, so only a later visit reads the cache file again.
+const SCAN_CACHE_IDLE_RELEASE = "5 minutes";
+
 const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
   driver.usage?.kind === "transcripts" ? [{ driver, reader: driver.usage }] : [],
 );
@@ -85,6 +91,12 @@ const scanReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
 
 const transcriptFormats = new Map(
   transcriptReaders.map(({ reader }) => [reader.provider, reader.format] as const),
+);
+
+const providerOfDriver: ReadonlyMap<string, UsageProviderKind> = new Map(
+  BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
+    driver.usage === undefined ? [] : [[driver.driverKind, driver.usage.provider] as const],
+  ),
 );
 
 interface TranscriptSource {
@@ -154,6 +166,7 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
   const httpClient = yield* HttpClient.HttpClient;
+  const sql = yield* SqlClient.SqlClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostname = yield* HostProcess.Hostname;
   const readerContext = yield* Effect.context<BuiltInUsageReadersEnv>();
@@ -378,21 +391,46 @@ export const make = Effect.gen(function* () {
     return dirs;
   });
 
-  // Share first loads so concurrent readers cannot scan against a still-empty cache.
-  const ensureScanCacheLoaded = yield* Effect.cached(
-    Effect.gen(function* () {
-      const readDocument = (filePath: string) =>
-        fileSystem.readFileString(filePath).pipe(
-          Effect.flatMap((raw) => decodeScanCacheFile(raw)),
-          Effect.catchCause(() => Effect.succeed(null)),
-        );
-      let document = yield* readDocument(scanCachePath);
-      for (const fileName of LEGACY_SCAN_CACHE_FILE_NAMES) {
-        if (document !== null) break;
-        document = yield* readDocument(path.join(config.stateDir, fileName));
-        cacheDirty = document !== null;
-      }
-      if (document === null) return;
+  // Held to read, write or release the cache file's records, so none of these overlaps another.
+  const cacheLock = yield* Semaphore.make(1);
+  let scanCacheState: "unread" | "loaded" | "released" = "unread";
+
+  const loadScanCache = Effect.gen(function* () {
+    // Another scan may have loaded it while this one waited for the lock.
+    if (scanCacheState === "loaded") return;
+    const decodeDocument = (raw: string) =>
+      decodeScanCacheFile(raw).pipe(Effect.catchCause(() => Effect.succeed(null)));
+    const readDocument = (filePath: string) =>
+      fileSystem.readFileString(filePath).pipe(
+        Effect.flatMap(decodeDocument),
+        Effect.catchCause(() => Effect.succeed(null)),
+      );
+    // A released cache was on disk. Going on without it after a failed read would
+    // overwrite the saved usage of deleted transcripts, so fail and retry later.
+    let document =
+      scanCacheState === "released"
+        ? yield* fileSystem.readFileString(scanCachePath).pipe(
+            Effect.flatMap(decodeDocument),
+            Effect.catchIf(
+              (error) => error.reason._tag === "NotFound",
+              () => Effect.succeed(null),
+            ),
+            Effect.mapError(
+              (cause) =>
+                new UsageReadError({
+                  reason: "scanFailed",
+                  detail: `Saved usage in ${SCAN_CACHE_FILE_NAME} could not be read.`,
+                  cause,
+                }),
+            ),
+          )
+        : yield* readDocument(scanCachePath);
+    for (const fileName of LEGACY_SCAN_CACHE_FILE_NAMES) {
+      if (document !== null) break;
+      document = yield* readDocument(path.join(config.stateDir, fileName));
+      cacheDirty = document !== null;
+    }
+    if (document !== null) {
       for (const [path, entry] of decodeScanCache(document, transcriptFormats)) {
         fileCache.set(path, entry);
       }
@@ -401,12 +439,14 @@ export const make = Effect.gen(function* () {
         for (const [key, source] of Object.entries(sources.value.sources))
           sourceCache.set(key, source);
       }
-    }),
+    }
+    scanCacheState = "loaded";
+  }).pipe(cacheLock.withPermit);
+  const ensureScanCacheLoaded = Effect.suspend(() =>
+    scanCacheState === "loaded" ? Effect.void : loadScanCache,
   );
 
-  const writeScanCache = makeScanCacheWriter();
-  // Serialize writes so concurrently finished window scans cannot overwrite newer snapshots.
-  const persistLock = yield* Semaphore.make(1);
+  let writeScanCache = makeScanCacheWriter();
 
   // Clear dirty before encoding to retain concurrent changes; restore it on failure for retry.
   const persistCaches = Effect.gen(function* () {
@@ -423,7 +463,7 @@ export const make = Effect.gen(function* () {
         ),
       );
     }
-  }).pipe(persistLock.withPermit, Effect.withSpan("UsageService.persistCaches"));
+  }).pipe(cacheLock.withPermit, Effect.withSpan("UsageService.persistCaches"));
 
   const pendingPersists = new Set<Fiber.Fiber<void>>();
   const schedulePersist = Effect.forkDetach(persistCaches).pipe(
@@ -725,6 +765,20 @@ export const make = Effect.gen(function* () {
       { concurrency: 2 },
     );
 
+    // Read after the scan, so sessions that started while it ran are matched.
+    const threadOf = input.threadBreakdown
+      ? yield* readUsageThreadLookup(sql, providerOfDriver).pipe(
+          Effect.mapError(
+            (cause) =>
+              new UsageReadError({
+                reason: "scanFailed",
+                detail: "Thread sessions could not be read for the usage breakdown.",
+                cause,
+              }),
+          ),
+        )
+      : undefined;
+
     const aggregator = new UsageAggregator({
       timeZone: input.timeZone,
       sinceDay: input.sinceDay,
@@ -735,6 +789,7 @@ export const make = Effect.gen(function* () {
       priceOverrides: createOverrideRateTable(settings.usagePriceOverrides),
       modelAliases: resolveModelAliases(settings.usageModelAliases),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+      ...(threadOf === undefined ? {} : { threadOf }),
     });
 
     const sources: UsageSource[] = [];
@@ -843,7 +898,7 @@ export const make = Effect.gen(function* () {
             eventOccurrences.set(key, occurrence);
             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
           }
-          if (aggregator.add(usageRecord, dir) && record.sessionId.length > 0) {
+          if (aggregator.add(usageRecord, dir, file.path) && record.sessionId.length > 0) {
             sessionIds.add(record.sessionId);
           }
         }
@@ -873,10 +928,18 @@ export const make = Effect.gen(function* () {
             : sourceMessage,
         ...(action ? { action } : {}),
         ...(refreshing ? { refreshing } : {}),
+        ...(threadOf === undefined ? {} : { breakdownKey: index }),
       });
     }
 
     const aggregated = aggregator.finish();
+    const sourceKeys = new Map(
+      scannedDirs.map(({ provider, dir }, index) => [JSON.stringify([provider, dir]), index]),
+    );
+    const threadRows = aggregated.threadRows.map(({ sourcePath, ...row }) => ({
+      ...row,
+      sourceKey: sourceKeys.get(JSON.stringify([row.provider, sourcePath]))!,
+    }));
     const readAt = yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
 
@@ -891,10 +954,25 @@ export const make = Effect.gen(function* () {
       pricing: pricing(),
       scanDurationMs: Math.max(0, finishedAtMs - startedAtMs),
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+      ...(threadOf === undefined ? {} : { threadRows }),
     } satisfies UsageSummary;
   });
 
   const inflightScans = new Map<string, Deferred.Deferred<UsageSummary, UsageReadError>>();
+
+  const releaseScanCache = Effect.sync(() => {
+    // A running scan needs the records, and unsaved ones exist nowhere else.
+    if (scanCacheState !== "loaded" || inflightScans.size > 0 || cacheDirty) return;
+    fileCache.clear();
+    // The writer keeps every model and session name it has encoded.
+    writeScanCache = makeScanCacheWriter();
+    scanCacheState = "released";
+  }).pipe(cacheLock.withPermit);
+  const releaseTimer = yield* FiberHandle.make<void>();
+  const scheduleRelease = FiberHandle.run(
+    releaseTimer,
+    Effect.sleep(SCAN_CACHE_IDLE_RELEASE).pipe(Effect.andThen(releaseScanCache)),
+  );
 
   const scanKey = (input: UsageSummaryInput, settings: ServerSettingsValue): string =>
     JSON.stringify([
@@ -907,6 +985,7 @@ export const make = Effect.gen(function* () {
       settings,
       input.awaitRefresh === true,
       input.modelFilter ?? null,
+      input.threadBreakdown === true,
     ]);
 
   const readSummary = Effect.fn("UsageService.readSummary")(function* (
@@ -931,6 +1010,7 @@ export const make = Effect.gen(function* () {
           Effect.onExit((exit) =>
             Effect.sync(() => inflightScans.delete(key)).pipe(
               Effect.andThen(Exit.isSuccess(exit) ? schedulePersist : Effect.void),
+              Effect.andThen(scheduleRelease),
               Effect.andThen(Deferred.done(created, exit)),
             ),
           ),

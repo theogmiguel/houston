@@ -1,5 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import type { ServerProvider } from "@houston-app/contracts";
+import type { ServerProvider, ThreadPullRequestLink } from "@houston-app/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -9,6 +9,7 @@ import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { usePromptStashStore } from "~/promptStashStore";
 import { getRouter } from "~/router";
 import {
   advertiseFileUploads,
@@ -51,6 +52,7 @@ const reasoningCapabilities = {
         { id: "low", label: "Low" },
         { id: "medium", label: "Medium", isDefault: true },
         { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra High (preview)" },
       ],
       currentValue: "medium",
     },
@@ -75,11 +77,37 @@ function runningThread(name: string) {
   };
 }
 
+const crowdedPullRequest: ThreadPullRequestLink = {
+  host: "github.com",
+  repository: "acme/app",
+  number: 1204,
+  url: "https://github.com/acme/app/pull/1204",
+  source: "created",
+  linkedAt: "2026-01-01T00:00:00.000Z",
+  stack: null,
+  snapshot: {
+    state: "open",
+    title: "feat: a calmer composer",
+    headBranch: "feature/crowded",
+    baseBranch: "main",
+    isDraft: false,
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    syncedAt: "2026-01-01T00:00:00.000Z",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    reviewDecision: null,
+    checksState: "passing",
+    mergeability: "mergeable",
+  },
+};
+
 installFakeEnvironment(
   [
     threadWithHistory("phone-composer", 2),
     threadWithHistory("phone-add", 1),
     threadWithHistory("phone-send", 1),
+    { ...threadWithHistory("phone-plan", 1), proposedPlan: "# Calm the composer\n\n1. Rest it." },
     withPendingChanges({ ...threadWithHistory("phone-changes", 1), branch: "feature/phone" }, [
       { path: "src/App.tsx", additions: 3, deletions: 1 },
     ]),
@@ -89,6 +117,13 @@ installFakeEnvironment(
     threadWithPendingQuestion("phone-question-dark"),
     runningThread("phone-queue"),
     runningThread("phone-steer"),
+    {
+      ...runningThread("phone-crowded"),
+      branch: "feature/crowded",
+      worktreePath: "/work/crowded",
+      contextUsage: { usedTokens: 84_000, maxTokens: 200_000 },
+      pullRequests: [crowdedPullRequest],
+    },
   ],
   { providerModels },
 );
@@ -101,6 +136,7 @@ async function openThread(
 ) {
   // The layout store outlives one test's app; a leftover tab would mount extra hidden composers.
   loadEmptyLayout();
+  usePromptStashStore.setState({ entries: [] });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -354,6 +390,26 @@ it("sends a message from the phone composer", async () => {
   await expect.element(page.getByText("Summarize the notes")).toBeVisible();
 });
 
+it("implements a waiting plan from the resting composer", async () => {
+  const { screen } = await openThread(390, "phone-plan", { planModeEnabled: true });
+  await using _screen = screen;
+  const implement = page.getByRole("button", { name: "Implement", exact: true });
+  await expect.element(implement).toBeEnabled();
+  expect(document.querySelector('[aria-label="Expand composer"]')).not.toBeNull();
+
+  await implement.click();
+  // The fake server never answers a write, so the send stops at its first one: leaving plan mode.
+  await vi.waitFor(() =>
+    expect(dispatchedCommands).toContainEqual(
+      expect.objectContaining({
+        type: "thread.interaction-mode.set",
+        threadId: "phone-plan",
+        interactionMode: "default",
+      }),
+    ),
+  );
+});
+
 it("approves a pending approval from the phone composer", async () => {
   const { screen } = await openThread(390, "phone-approve");
   await using _screen = screen;
@@ -487,7 +543,7 @@ it("keeps the desktop composer at 1024px", async () => {
   await vi.waitFor(() =>
     expect(document.querySelector("[data-chat-provider-model-picker]")).not.toBeNull(),
   );
-  await expect.element(page.getByRole("button", { name: "Attach files" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Add to the message" })).toBeVisible();
 });
 
 const GUTTER = 16;
@@ -641,10 +697,8 @@ it.each([390, 320])(
       return found!;
     });
     const form = document.querySelector<HTMLElement>('[data-chat-composer-form="true"]')!;
-    const headerText = toggle.querySelector<HTMLElement>(
-      '[data-slot="composer-banner-content"] > span',
-    )!;
-    const radio = document.querySelector<HTMLElement>("button[aria-pressed] > span")!;
+    const headerText = toggle.closest("section")!.querySelector<HTMLElement>("p")!;
+    const radio = document.querySelector<HTMLElement>("button[aria-pressed] > div > span")!;
     expect(rect(headerText).left).toBeCloseTo(rect(radio).left, 0);
     expect(rect(radio).left - rect(form).left).toBeGreaterThanOrEqual(GUTTER);
 
@@ -778,6 +832,83 @@ it.each([390, 320])(
   },
 );
 
+it("stops the running turn from the resting composer, and sends once there is text", async () => {
+  const { screen } = await openThread(390, "phone-queue");
+  await using _screen = screen;
+  const stop = page.getByRole("button", { name: /^Stop generation/u });
+  await expect.element(stop).toBeEnabled();
+  expect(document.querySelector("[data-chat-composer-transition-actions]")).toBeNull();
+
+  await expandComposer();
+  await userEvent.click(editor());
+  await userEvent.keyboard("One more thing");
+  await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
+  await expect.element(stop).not.toBeInTheDocument();
+});
+
+it.each([390, 320])("never stacks the footer's controls on each other at %ipx", async (width) => {
+  const { screen } = await openThread(width, "phone-crowded");
+  await using _screen = screen;
+  await expandComposer();
+  await userEvent.click(editor());
+  await userEvent.keyboard("Come back to this");
+  await userEvent.keyboard("{Control>}s{/Control}");
+  await expect.element(page.getByRole("button", { name: /^Stashed prompts/u })).toBeVisible();
+
+  const expectApart = () => {
+    const footer = document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!;
+    const boxes = [...footer.querySelectorAll<HTMLElement>("button")]
+      .filter((button) => button.getClientRects().length > 0)
+      .map((button) => ({
+        name: button.getAttribute("aria-label") ?? button.textContent,
+        box: rect(button),
+      }))
+      .sort((a, b) => a.box.left - b.box.left);
+    expect(boxes.length).toBeGreaterThan(3);
+    for (const [index, { name, box }] of boxes.slice(1).entries()) {
+      const previous = boxes[index]!;
+      expect(box.left, `"${name}" after "${previous.name}"`).toBeGreaterThanOrEqual(
+        previous.box.right - 0.5,
+      );
+    }
+  };
+  await vi.waitFor(expectApart);
+  const footerHeight = () =>
+    rect(document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!).height;
+  const restingHeight = footerHeight();
+
+  await userEvent.click(editor());
+  await userEvent.keyboard("One more thing");
+  await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
+  await vi.waitFor(expectApart);
+  expect(footerHeight()).toBeCloseTo(restingHeight, 0);
+});
+
+it.each([
+  [430, true],
+  [390, false],
+])("drops the effort word before it cuts the model's name at %ipx", async (width, effortFits) => {
+  const { screen } = await openThread(width, "phone-crowded");
+  await using _screen = screen;
+  await expandComposer();
+  await userEvent.click(modelTrigger()!);
+  await page.getByRole("radio", { name: "Extra High (preview)" }).click();
+  await userEvent.keyboard("{Escape}");
+  await userEvent.click(editor());
+  await userEvent.keyboard("One more thing");
+  await expect.element(page.getByRole("button", { name: "Send options" })).toBeVisible();
+
+  const label = (text: string) =>
+    [...modelTrigger()!.querySelectorAll<HTMLElement>("span")].findLast(
+      (span) => span.textContent === text,
+    )!;
+  await vi.waitFor(() => {
+    const name = label("GPT-5.4");
+    expect(name.scrollWidth).toBeLessThanOrEqual(name.clientWidth);
+    expect(label("Extra High (preview)").getClientRects().length > 0).toBe(effortFits);
+  });
+});
+
 it("puts the running status row on the message gutter", async () => {
   const { screen } = await openThread(390, "phone-queue");
   await using _screen = screen;
@@ -795,6 +926,8 @@ it("puts the running status row on the message gutter", async () => {
     return found!;
   });
   expect(rect(row).left).toBeCloseTo(rect(prose).left, 0);
+  // A turned glyph has a wider bounding box than its layout box, so measure it at rest.
+  for (const animation of glyph.getAnimations({ subtree: true })) animation.cancel();
   expect(rect(glyph).left).toBeCloseTo(rect(prose).left, 0);
 });
 

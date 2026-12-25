@@ -2,12 +2,19 @@ import { EnvironmentHttpApi } from "@houston-app/contracts";
 import * as ByteSize from "effect/ByteSize";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import {
+  storedHeaders,
+  WORKFLOW_HOOK_MAX_BODY_BYTES,
+  WORKFLOW_HOOK_MAX_QUERY_BYTES,
+} from "../houston/workflows/hookRequest.ts";
 import * as Metrics from "../observability/Metrics.ts";
+import * as Workflows from "../workflows/Workflows.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 
 export const WEBHOOK_MAX_BODY_BYTES = 1024 * 1024;
@@ -30,6 +37,105 @@ export const layer = HttpApiBuilder.group(
   "webhooks",
   Effect.fnUntraced(function* (handlers) {
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+    const workflows = yield* Workflows.Workflows;
+    /**
+     * A workflow's hook is trusted in steps: the method and the token are checked before a byte
+     * of the body is read, and what is kept of the request is bounded and holds no credential.
+     */
+    const workflowHook = Effect.fnUntraced(function* (
+      params: { readonly hookId: string; readonly token: string },
+      request: HttpServerRequest.HttpServerRequest,
+      query: string,
+    ) {
+      // A GET is a link a crawler or a preview may follow: only a POST starts a run.
+      if (request.method !== "POST") {
+        return json(405, { error: "method_not_allowed" }, "method_not_allowed", {
+          allow: "POST",
+        });
+      }
+      // The same answer for a wrong token and an unknown hook, before the body is read.
+      if (!(yield* workflows.verifyHook(params.hookId, params.token))) {
+        return json(404, { error: "hook_not_found" }, "not_found");
+      }
+      const queryBytes = new TextEncoder().encode(query).byteLength;
+      if (queryBytes > WORKFLOW_HOOK_MAX_QUERY_BYTES) {
+        return json(
+          414,
+          {
+            error: "query_too_long",
+            problem: `The query is ${queryBytes} bytes; a workflow hook keeps at most ${WORKFLOW_HOOK_MAX_QUERY_BYTES}.`,
+          },
+          "query_too_long",
+        );
+      }
+      const tooLarge = (size: string) =>
+        Metrics.increment(Metrics.webhookDeliveriesTotal, {
+          outcome: "body_too_large",
+          source: "direct",
+        }).pipe(
+          Effect.as(
+            json(
+              413,
+              {
+                error: "body_too_large",
+                problem: `The body is ${size}; a workflow hook keeps at most ${WORKFLOW_HOOK_MAX_BODY_BYTES} bytes.`,
+              },
+              "body_too_large",
+            ),
+          ),
+        );
+      const contentLength = Number(request.headers["content-length"] ?? "0");
+      if (!Number.isFinite(contentLength) || contentLength > WORKFLOW_HOOK_MAX_BODY_BYTES) {
+        return yield* tooLarge(`${request.headers["content-length"]} bytes`);
+      }
+      // Chunked requests carry no content-length, so the reader itself is capped.
+      const body = yield* request.arrayBuffer.pipe(
+        Effect.map((buffer) => new Uint8Array(buffer)),
+        Effect.provideService(
+          HttpIncomingMessage.MaxBodySize,
+          ByteSize.bytes(WORKFLOW_HOOK_MAX_BODY_BYTES),
+        ),
+        Effect.option,
+      );
+      if (Option.isNone(body)) return yield* tooLarge("past the limit, or could not be read");
+      if (body.value.byteLength > WORKFLOW_HOOK_MAX_BODY_BYTES) {
+        return yield* tooLarge(`${body.value.byteLength} bytes`);
+      }
+      const all: Record<string, string> = {};
+      for (const [name, value] of Object.entries(request.headers)) {
+        if (typeof value === "string") all[name] = value;
+      }
+      // Answered only once the run is stored, so a sender that hears nothing may send again.
+      const started = yield* workflows
+        .deliver({
+          hookId: params.hookId,
+          token: params.token,
+          request: {
+            method: request.method,
+            headers: storedHeaders(all),
+            query,
+            body: new TextDecoder().decode(body.value),
+          },
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(started)) {
+        if (started.failure._tag === "WorkflowInputError") {
+          return json(
+            400,
+            { error: "invalid_request", problem: started.failure.problem },
+            "invalid",
+          );
+        }
+        if (started.failure._tag === "WorkflowHookBusyError") {
+          return json(429, { error: "rate_limited" }, "rate_limited", { "retry-after": "60" });
+        }
+        yield* Effect.logWarning("Workflow hook delivery failed", { hookId: params.hookId });
+        return json(500, { error: "internal_error" }, "error");
+      }
+      return Option.isNone(started.success)
+        ? json(404, { error: "hook_not_found" }, "not_found")
+        : json(202, { runId: started.success.value.runId }, "accepted");
+    });
     /**
      * The endpoint is raw so the signature is checked over the exact body
      * bytes; the service checks the token and signature.
@@ -41,6 +147,12 @@ export const layer = HttpApiBuilder.group(
       readonly params: { readonly hookId: string; readonly token: string };
       readonly request: HttpServerRequest.HttpServerRequest;
     }) {
+      const queryIndex = request.url.indexOf("?");
+      const query = queryIndex === -1 ? "" : request.url.slice(queryIndex + 1);
+      // A workflow hook answers every method but POST itself, HEAD included.
+      if (params.hookId.startsWith(Workflows.HOOK_PREFIX)) {
+        return yield* workflowHook(params, request, query);
+      }
       // The router answers HEAD with the GET route; link checkers probe with HEAD.
       if (request.method === "HEAD") {
         return json(405, { error: "method_not_allowed" }, "method_not_allowed", {
@@ -74,14 +186,13 @@ export const layer = HttpApiBuilder.group(
       for (const [name, value] of Object.entries(request.headers)) {
         if (typeof value === "string") headers[name.toLowerCase()] = value;
       }
-      const queryIndex = request.url.indexOf("?");
       const result = yield* scheduledTasks
         .triggerWebhook({
           hookId: params.hookId,
           token: params.token,
           method: request.method,
           path: `${ScheduledTaskService.WEBHOOK_ROUTE_PREFIX}/${encodeURIComponent(params.hookId)}`,
-          query: queryIndex === -1 ? "" : request.url.slice(queryIndex + 1),
+          query,
           headers,
           body: body.value,
           bodyText: new TextDecoder().decode(body.value),

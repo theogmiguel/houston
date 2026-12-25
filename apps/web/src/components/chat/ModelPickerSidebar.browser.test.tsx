@@ -74,7 +74,7 @@ it("gives only the unavailable provider a reason line on the phone", async () =>
   expect(ready?.textContent).toBe("Claude");
 });
 
-it("draws square icon-only tabs that keep each provider's name and say why one is unavailable", async () => {
+it("draws icon tabs, names the open one, and keeps each provider's name and say why one is unavailable", async () => {
   await using screen = await render(sidebar(ProviderInstanceId.make("claude")));
 
   const tabs = Array.from(screen.container.querySelectorAll<HTMLButtonElement>("button"));
@@ -83,9 +83,14 @@ it("draws square icon-only tabs that keep each provider's name and say why one i
   expect(names[1]).toContain("Antigravity");
   expect(names[1]).toContain("Sign in with Google to use Antigravity.");
   for (const tab of tabs) {
-    expect(tab.textContent?.trim()).toBe("");
     const box = tab.getBoundingClientRect();
-    expect(box.width).toBe(box.height);
+    if (tab.getAttribute("aria-pressed") === "true") {
+      expect(tab.textContent?.trim()).toBe("Claude");
+      expect(box.width).toBeGreaterThan(box.height);
+    } else {
+      expect(tab.textContent?.trim()).toBe("");
+      expect(box.width).toBe(box.height);
+    }
   }
   expect(tabs[0]!.getAttribute("aria-pressed")).toBe("true");
   expect(tabs[1]!.disabled).toBe(true);

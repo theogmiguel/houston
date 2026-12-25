@@ -1,3 +1,4 @@
+// @effect-diagnostics nodeBuiltinImport:off - the SDK's custom spawner is synchronous and returns a Node ChildProcess.
 import {
   type ClaudeSettings,
   type ModelCapabilities,
@@ -6,6 +7,7 @@ import {
   type ServerProviderSlashCommand,
   type ServerProviderResetCredits,
 } from "@houston-app/contracts";
+import * as NodeChildProcess from "node:child_process";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -15,6 +17,7 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import { createModelCapabilities } from "@houston-app/shared/model";
 import { resolveSpawnCommand } from "@houston-app/shared/shell";
 import {
@@ -25,6 +28,8 @@ import {
   type SDKControlGetUsageResponse,
   type SDKUserMessage,
   type SettingSource,
+  type SpawnedProcess as ClaudeSpawnedProcess,
+  type SpawnOptions as ClaudeSpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
 
 import {
@@ -37,6 +42,7 @@ import {
   spawnAndCollect,
   type ServerProviderDraft,
 } from "@houston-app/provider-core/server/snapshotProbe";
+import { envTrampoline } from "../houston/nonBlockingSpawner.ts";
 import { resolveClaudeSdkExecutablePath } from "./Drivers/ClaudeExecutable.ts";
 import {
   hasClaudeManagedMcpConfig,
@@ -226,12 +232,28 @@ const CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES = [
   "local",
 ] as const satisfies ReadonlyArray<SettingSource>;
 
+/**
+ * Starts the probed CLI through `env`, which execs far sooner than the CLI and then becomes it,
+ * with the same pid, environment and folder. No process group, unlike a session's launcher: a
+ * sign-in the CLI started (`awsAuthRefresh`) has to outlive the probe's deadline.
+ */
+export function spawnClaudeProbeCli(options: ClaudeSpawnOptions): ClaudeSpawnedProcess {
+  const launch = envTrampoline(options.command, options.args, undefined) ?? options;
+  return NodeChildProcess.spawn(launch.command, launch.args, {
+    cwd: options.cwd,
+    env: options.env,
+    signal: options.signal,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+}
+
 export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly executablePath: string;
   readonly abortController: AbortController;
   readonly environment: NodeJS.ProcessEnv;
   readonly cwd: string | undefined;
   readonly managedMcpConfig: boolean;
+  readonly platform: NodeJS.Platform;
 }): ClaudeQueryOptions {
   return {
     persistSession: false,
@@ -255,6 +277,8 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     },
     ...(input.cwd ? { cwd: input.cwd } : {}),
     stderr: () => {},
+    // The SDK's own spawn holds the server's main thread until the CLI has exec'd.
+    ...(input.platform === "win32" ? {} : { spawnClaudeCodeProcess: spawnClaudeProbeCli }),
   };
 }
 
@@ -475,6 +499,7 @@ const probeClaudeCapabilities = (
       claudeEnvironment,
     );
     const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+    const platform = yield* HostProcess.Platform;
     // Workspace probes (no usage) discard models; the machine probe refreshes the shared cache.
     const graceMs = includeStatus
       ? claudeGatewayDiscoveryGraceMs({
@@ -494,6 +519,7 @@ const probeClaudeCapabilities = (
           environment: claudeEnvironment,
           cwd,
           managedMcpConfig,
+          platform,
         }),
       });
       const init = await q.initializationResult();

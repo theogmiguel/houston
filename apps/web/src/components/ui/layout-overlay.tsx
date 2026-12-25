@@ -11,6 +11,7 @@ import type {
 } from "react";
 
 import { cn } from "../../lib/utils";
+import { BAR_HEIGHT_CLS } from "./layout-pane";
 import { Text } from "./text";
 
 /**
@@ -270,19 +271,24 @@ export function LayoutSectionTitle(props: HTMLAttributes<HTMLHeadingElement>) {
 }
 
 /**
- * The overview's footer: a quiet line over the window chrome that fades in and never takes the
- * pointer. The caller sets the zoom transition's timing through `style`.
+ * The overview's footer: the keys it answers, over the window chrome. It fades in and never takes
+ * the pointer. The caller sets the zoom transition's timing through `style`.
  */
 export function LayoutOverviewFooter({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        "pointer-events-none fixed inset-x-0 bottom-0 z-40 flex h-(--h-top) items-center justify-center bg-(--app-chrome-background) text-caption text-muted-foreground motion-safe:transition-opacity motion-safe:duration-(--motion-overlay-in) motion-safe:ease-standard motion-safe:starting:opacity-0",
+        "pointer-events-none fixed inset-x-0 bottom-0 z-40 flex min-h-(--h-top) flex-wrap items-center justify-center gap-x-5 gap-y-1 bg-(--app-chrome-background) px-2 py-2 text-callout text-muted-foreground motion-safe:transition-opacity motion-safe:duration-(--motion-overlay-in) motion-safe:ease-standard motion-safe:starting:opacity-0",
         className,
       )}
       {...props}
     />
   );
+}
+
+/** One action of the overview footer: its key caps, then what they do. */
+export function LayoutOverviewKeys({ children }: { children: ReactNode }) {
+  return <span className="flex items-center gap-1.5 whitespace-nowrap">{children}</span>;
 }
 
 /**
@@ -364,7 +370,10 @@ export function LayoutOverviewRoot({
   ...props
 }: HTMLAttributes<HTMLDivElement> & { open: boolean }) {
   return (
-    <div className={cn("absolute inset-0", !open && "pointer-events-none", className)} {...props} />
+    <div
+      className={cn("absolute inset-0 z-30", !open && "pointer-events-none", className)}
+      {...props}
+    />
   );
 }
 
@@ -386,20 +395,127 @@ export function LayoutOverviewPane({
   );
 }
 
+export type LayoutOverviewRingTone = "plain" | "focused" | "waiting" | "failed";
+
+const OVERVIEW_RING_CLASS: Record<LayoutOverviewRingTone, string> = {
+  plain: "border-(--card-edge)",
+  focused: "border-(--accent)",
+  waiting: "border-(--warn)",
+  failed: "border-status-failed",
+};
+
 /**
- * The ring around the focused pane or empty row. The caller sets its inset and `borderWidth` in
- * screen pixels, since the stage is scaled.
+ * The edge of a pane or empty row, coloured by what it says. The caller sets its inset and
+ * `borderWidth` in screen pixels, since the stage is scaled.
  */
-export function LayoutOverviewFocusRing({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+export function LayoutOverviewRing({
+  tone,
+  mask,
+  className,
+  style,
+  ...props
+}: HTMLAttributes<HTMLDivElement> & { tone: LayoutOverviewRingTone; mask: string }) {
   return (
     <div
       aria-hidden
+      data-overview-ring={tone}
       className={cn(
-        "pointer-events-none absolute rounded-(--r-group) border-foreground/70",
+        "pointer-events-none absolute text-(--app-chrome-background)",
+        OVERVIEW_RING_CLASS[tone],
+        className,
+      )}
+      style={{ ...style, outline: `${mask} solid currentColor` }}
+      {...props}
+    />
+  );
+}
+
+/**
+ * A screen-sized box on the scaled stage: it keeps its text at reading size while the zoom moves.
+ * The caller places it and sets the scale transform through `style`, and fades it with the zoom.
+ */
+export function LayoutOverviewScreenBox({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+  return (
+    <div
+      className={cn(
+        "absolute motion-safe:transition-opacity motion-safe:starting:opacity-0",
         className,
       )}
       {...props}
     />
+  );
+}
+
+/**
+ * What an overview pane shows of itself: its surface, with `children` drawn over it, and its tab
+ * strip covered. Too small to read zoomed out, the strip is cropped rather than cut by the edge.
+ */
+export function LayoutOverviewPaneFace({
+  placement,
+  children,
+}: {
+  placement: "window" | "pane";
+  children: ReactNode;
+}) {
+  return (
+    <div className="pointer-events-none absolute inset-0 flex flex-col motion-safe:transition-opacity motion-safe:starting:opacity-0">
+      <div
+        data-overview-bar-cover=""
+        className={cn("shrink-0 bg-(--app-chrome-background)", BAR_HEIGHT_CLS[placement])}
+      />
+      <div className="relative min-h-0 flex-1">{children}</div>
+    </div>
+  );
+}
+
+/** Under a pane: state mark, tab title on up to two lines, its other tabs, and a short note. */
+export function LayoutOverviewPaneLabel({
+  mark,
+  title,
+  more,
+  note,
+}: {
+  mark: ReactNode;
+  title: string;
+  more: number;
+  note: string | null;
+}) {
+  return (
+    <div className="@container">
+      <div className="flex min-w-0 flex-wrap items-start gap-x-2 px-1 pt-1 text-body text-foreground">
+        <span className="flex min-w-0 flex-1 basis-full items-start gap-1.5 @xs:basis-0">
+          {mark ? <span className="flex h-5 shrink-0 items-center">{mark}</span> : null}
+          <span className="line-clamp-2 min-w-0 leading-5 wrap-break-word">{title}</span>
+          {more > 0 ? (
+            <span className="shrink-0 text-caption leading-5 text-muted-foreground">+{more}</span>
+          ) : null}
+        </span>
+        {note ? (
+          <span className="min-w-0 truncate text-caption leading-5 text-muted-foreground @xs:max-w-1/2">
+            {note}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** A row's name, one line above it: the workspace's icon and name, and how many tabs it has open. */
+export function LayoutOverviewRowName({
+  icon,
+  name,
+  count,
+}: {
+  icon: ReactNode;
+  name: string;
+  count: string;
+}) {
+  return (
+    <div className="flex min-w-0 items-center gap-2 px-1">
+      {icon}
+      <span className="min-w-0 truncate text-body font-medium text-foreground">{name}</span>
+      <span className="shrink-0 text-caption text-muted-foreground">{count}</span>
+    </div>
   );
 }
 

@@ -86,7 +86,8 @@ export function threadStatusKindTextClass(kind: ThreadStatusKind): string {
   return THREAD_STATUS_KIND_TEXT_CLASS[kind];
 }
 
-const CALM_KINDS: ReadonlySet<ThreadStatusKind> = new Set(["ready", "idle", "closed"]);
+// A plain run needs nothing from you, so its clock stays muted beside the coloured glyph.
+const CALM_KINDS: ReadonlySet<ThreadStatusKind> = new Set(["ready", "idle", "closed", "running"]);
 
 /** The status word's class: a calm kind names itself in the muted ink, every other in its hue. */
 export function threadStatusWordClass(kind: ThreadStatusKind): string {
@@ -202,6 +203,11 @@ export function ThreadStatusKindGlyph({
       {STATUS_KIND_SHAPE[kind]}
     </svg>
   );
+}
+
+/** A status kind's mark in that kind's own ink, for rows that carry no other colour. */
+export function ThreadStatusKindInkGlyph({ kind }: { kind: ThreadStatusKind }) {
+  return <ThreadStatusKindGlyph kind={kind} className={threadStatusKindGlyphClass(kind)} />;
 }
 
 /** The coarse state's mark, for callers that only know a status pill. */

@@ -70,17 +70,17 @@ export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
     const name = CLOUD_SPEECH_PROVIDER_NAMES[this.provider];
     switch (this.reason) {
       case "missing-key":
-        return `No ${name} API key is saved. Add one in Settings → Voice.`;
+        return `No ${name} API key is saved. Add one in Settings → App → Writing → Dictation.`;
       case "key-changed":
         return `The ${name} key changed before your recording was sent. Try again.`;
       case "unreadable-key":
-        return `Couldn't read the ${name} API key. Unlock the secret provider on the selected environment or update the key in Settings → Voice. No audio was sent to ${name}.`;
+        return `Couldn't read the ${name} API key. Unlock the secret provider on the selected environment or update the key in Settings → App → Writing → Dictation. No audio was sent to ${name}.`;
       case "rejected-key":
-        return `${name} rejected this API key. Check its permissions and billing in Settings → Voice.`;
+        return `${name} rejected this API key. Check its permissions and billing in Settings → App → Writing → Dictation.`;
       case "rate-limit":
         return `${name} reached a usage limit. Check the account's quota or try again later.`;
       case "model-unavailable":
-        return `The chosen model isn't available on ${name}. Choose another model in Settings → Voice.`;
+        return `The chosen model isn't available on ${name}. Choose another model in Settings → App → Writing → Dictation.`;
       case "response-too-large":
         return `${name} sent a transcription response of ${this.bytes ?? "more than the limit"} bytes; the limit is ${this.limitBytes ?? "unknown"} bytes. The text was discarded.`;
       case "unavailable":

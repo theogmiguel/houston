@@ -20,6 +20,7 @@ import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
+import { outputRequestProblem } from "../../../houston/runOutput.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectRequests from "../../../houston/projects/ProjectRequests.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
@@ -107,6 +108,20 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         const threadId = ThreadId.make(commandId);
         const messageId = MessageId.make(commandId);
         const attachments = input.attachments ?? [];
+        const schemaProblem =
+          input.outputSchema === undefined
+            ? null
+            : outputRequestProblem(input.outputSchema, {
+                text: input.message ?? "",
+                attachments: input.attachments,
+              });
+        if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message?.trim()))
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              schemaProblem ??
+              "outputSchema needs a message that asks for the result; got none. No thread was created.",
+          });
         if (attachments.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -165,16 +180,17 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             Effect.flatMap((launches) =>
               launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
             ),
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "invalid_request",
-                  message: `${error.message} No thread was created. Pass a branch, tag, or commit that exists there${
-                    strategy.startFromOrigin === true
-                      ? "; the project has no usable remote to fetch it from."
-                      : ", or set startFromOrigin:true if it exists only on a remote."
-                  }`,
-                }),
+            Effect.mapError((error) =>
+              error._tag === "ThreadLaunchNotARepositoryError"
+                ? new OrchestratorMcpFailure({ code: "invalid_request", message: error.message })
+                : new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: `${error.message} No thread was created. Pass a branch, tag, or commit that exists there${
+                      strategy.startFromOrigin === true
+                        ? "; the project has no usable remote to fetch it from."
+                        : ", or set startFromOrigin:true if it exists only on a remote."
+                    }`,
+                  }),
             ),
           );
         // A caller outside a thread has nothing to inherit, so it starts with the
@@ -248,6 +264,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   ...(caller === undefined ? {} : { senderThreadId: caller.id }),
                   text: input.message ?? "",
                   attachments,
+                  ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
                 },
               }),
           createdBy: "agent",
@@ -263,10 +280,20 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                 message: error.message,
               });
             }
-            if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+            if (
+              error._tag === "ThreadManagementProviderInstanceDisabledError" ||
+              error._tag === "ThreadLaunchNotARepositoryError"
+            ) {
               return new OrchestratorMcpFailure({
                 code: "invalid_request",
                 message: error.message,
+              });
+            }
+            // The caller asked for a result that cannot be delivered; say why, and that nothing was made.
+            if (error._tag === "ThreadLaunchError" && error.operation === "check-output-request") {
+              return new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: error.cause instanceof Error ? error.cause.message : String(error.cause),
               });
             }
             // The administrator's ceiling refuses the mode; say so rather than "unavailable".

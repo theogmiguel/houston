@@ -2,49 +2,42 @@ import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
 
+/** One band of the details card. A hairline separates it from an earlier band with content. */
+export function ThreadDetailsGroup({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-details-group=""
+      className={cn(
+        "mx-1.5 flex min-w-0 flex-col py-1.5 empty:hidden max-phone:mx-0 [[data-details-group]:not(:empty)~&]:border-t [[data-details-group]:not(:empty)~&]:border-(--card-edge)",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 export function ThreadDetailsSection({
-  headingId,
   title,
   actions,
-  separated = true,
-  showHeading = true,
   children,
   ...props
-}: Omit<ComponentProps<"section">, "className" | "style" | "title" | "aria-labelledby"> & {
-  headingId: string;
+}: Omit<ComponentProps<"section">, "className" | "style" | "title" | "aria-label"> & {
   title: string;
+  /** Kept out of the flow, over the first row's end, and shown on hover or focus. */
   actions?: ReactNode;
-  separated?: boolean;
-  showHeading?: boolean;
 }) {
   return (
     <section
       {...props}
-      aria-labelledby={showHeading ? headingId : undefined}
-      aria-label={showHeading ? undefined : title}
-      // A row can still render nothing (a fresh draft quiets Git actions), so an empty section
-      // collapses, and a divider only follows a section that has content.
-      className={cn(
-        "px-1.5 py-1 max-phone:px-0 has-[>div:last-child:empty]:hidden",
-        separated &&
-          "border-border [section:not(:has(>div:last-child:empty))~&]:mt-1 [section:not(:has(>div:last-child:empty))~&]:border-t [section:not(:has(>div:last-child:empty))~&]:pt-2",
-      )}
+      aria-label={title}
+      className="group/details-section relative flex min-w-0 flex-col empty:hidden"
     >
-      <div
-        className={cn(
-          "mb-0.5 flex min-w-0 items-center justify-between gap-2 px-2 pt-0.5 pb-1",
-          !showHeading && "hidden",
-        )}
-      >
-        <h3
-          id={headingId}
-          className="min-w-0 truncate text-2xs font-semibold text-muted-foreground select-none"
-        >
-          {title}
-        </h3>
-        {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
-      </div>
       {children}
+      {actions ? (
+        <div className="absolute end-1 top-0.5 flex shrink-0 items-center gap-1 opacity-0 group-focus-within/details-section:opacity-100 group-hover/details-section:opacity-100 has-[[data-popup-open]]:opacity-100 pointer-coarse:opacity-100">
+          {actions}
+        </div>
+      ) : null}
     </section>
   );
 }

@@ -2,6 +2,7 @@
 import type { ReactNode } from "react";
 
 import { Button } from "../ui/button";
+import { ThreadDetailsRowButton, ThreadDetailsRowContent } from "../ui/thread-details-row";
 import {
   Combobox,
   ComboboxSearchInput,
@@ -34,6 +35,7 @@ export function PullRequestCandidatePicker<T>({
   candidateKey,
   disabled,
   onSelect,
+  row,
   children,
 }: {
   icon: ReactNode;
@@ -56,18 +58,25 @@ export function PullRequestCandidatePicker<T>({
   candidateKey: (candidate: T) => string;
   disabled: boolean;
   onSelect: (candidate: T) => void;
+  /** A card row naming the action, in place of the icon button. */
+  row?: string | undefined;
   children: (candidate: T) => ReactNode;
 }) {
+  const trigger = (props?: { "aria-disabled": "true" }) =>
+    row === undefined ? (
+      <Button size="icon-xs" variant="ghost" aria-label={label} {...props}>
+        {icon}
+      </Button>
+    ) : (
+      <ThreadDetailsRowButton aria-label={label} {...props}>
+        <ThreadDetailsRowContent icon={icon} label={row} />
+      </ThreadDetailsRowButton>
+    );
+
   if (!allowed) {
     return (
       <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button size="icon-xs" variant="ghost" aria-disabled="true" aria-label={label}>
-              {icon}
-            </Button>
-          }
-        />
+        <TooltipTrigger render={trigger({ "aria-disabled": "true" })} />
         <TooltipPopup side="bottom">{disabledReason}</TooltipPopup>
       </Tooltip>
     );
@@ -96,13 +105,7 @@ export function PullRequestCandidatePicker<T>({
         onOpenChange(nextOpen);
       }}
     >
-      <ComboboxTrigger
-        render={
-          <Button size="icon-xs" variant="ghost" aria-label={label}>
-            {icon}
-          </Button>
-        }
-      />
+      <ComboboxTrigger render={trigger()} />
       <ComboboxPopup align="start" side="bottom" className="w-72">
         <ComboboxSearchInput
           aria-label={searchLabel}

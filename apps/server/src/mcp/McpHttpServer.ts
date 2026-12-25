@@ -68,6 +68,8 @@ import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as IssuesHandlers from "./toolkits/issues/handlers.ts";
 import { IssuesToolkit } from "./toolkits/issues/tools.ts";
+import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
+import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as DeviceHandlers from "./toolkits/device/handlers.ts";
 import {
   DeviceScreenshotTool,
@@ -79,6 +81,8 @@ import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolki
 import { requestUrl } from "../requestUrl.ts";
 import * as HoustonMergeQueueHandlers from "../houston/mergeQueue/toolkit/handlers.ts";
 import { HoustonMergeQueueToolkit } from "../houston/mergeQueue/toolkit/tools.ts";
+import * as HoustonHelpHandlers from "../houston/help/toolkit/handlers.ts";
+import { HoustonHelpToolkit } from "../houston/help/toolkit/tools.ts";
 import * as HoustonSlackHandlers from "../houston/slack/toolkit/handlers.ts";
 import { HoustonSlackToolkit } from "../houston/slack/toolkit/tools.ts";
 import * as HoustonTaskHandlers from "../houston/tasks/toolkit/handlers.ts";
@@ -227,19 +231,22 @@ const withModeLimit = (
 const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   {
     error: "linked_environments_off",
-    message: "Linked environments is off on this machine. Turn it on in its Settings → Labs.",
+    message: "Linked environments is off on this machine. Turn it on in its Settings → App → Labs.",
   },
   { status: 403, headers: { "cache-control": "no-store" } },
 );
 
-// Houston: the only tools a task's planner or reviewer credential may call.
+// Houston: the only tools a task's planner or reviewer credential may call. `houston_submit_output`
+// is among them because it writes only the caller's own run, and a planner or reviewer sent a
+// message with an `outputSchema` must be able to answer it.
 const HOUSTON_TASK_SUBMIT_TOOLS: ReadonlySet<string> = new Set([
   "houston_task_plan_submit",
   "houston_task_review_submit",
+  "houston_submit_output",
 ]);
 
 const houstonTaskSubmitDenial = (scope: McpInvocationContext.McpInvocationScope, tool: string) =>
-  `capability_denied: thread ${scope.thread?.threadId ?? "unknown"} plans or reviews a Houston task, so its credential may call only ${[...HOUSTON_TASK_SUBMIT_TOOLS].join(" and ")}, not ${tool}.`;
+  `capability_denied: thread ${scope.thread?.threadId ?? "unknown"} plans or reviews a Houston task, so its credential may call only ${[...HOUSTON_TASK_SUBMIT_TOOLS].join(", ")}, not ${tool}.`;
 
 const parseJsonOrUndefined = (text: string): unknown => {
   try {
@@ -302,6 +309,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
   );
+  const workflowsOn = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.workflowsEnabled),
+    Effect.orElseSucceed(() => false),
+  );
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
@@ -335,7 +346,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       const refusal = yield* houstonTaskSubmitRefusal(request, limited);
       if (refusal !== undefined) return refusal;
     }
-    return { ...limited, linkedEnvironments };
+    return { ...limited, linkedEnvironments, workflowsEnabled: yield* workflowsOn };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {
@@ -1135,6 +1146,8 @@ export const layerPullRequestsToolkit = toolkitRegistration(
 
 const layerIssuesToolkit = toolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
+export const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
+
 const layerDeviceStandardToolkitRegistration = toolkitRegistration(
   DeviceStandardToolkit,
   DeviceHandlers.layerStandard,
@@ -1181,6 +1194,12 @@ export const layerHoustonMergeQueueToolkit = toolkitRegistration(
   HoustonMergeQueueHandlers.layer,
 );
 
+// Houston: read-only search of the user documentation shipped with this build.
+export const layerHoustonHelpToolkit = toolkitRegistration(
+  HoustonHelpToolkit,
+  HoustonHelpHandlers.layer,
+);
+
 // Houston: the Tasks backlog for agents; each call checks the caller's project access.
 export const layerHoustonTaskToolkit = toolkitRegistration(
   HoustonTaskToolkit,
@@ -1212,11 +1231,13 @@ export const layerTools = Layer.mergeAll(
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
   layerIssuesToolkit,
+  layerWorkflowToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerHoustonSlackToolkit,
   layerHoustonMergeQueueToolkit,
   layerHoustonTaskToolkit,
+  layerHoustonHelpToolkit,
 );
 
 export const layer = layerMcpTransport(layerTools);

@@ -78,7 +78,8 @@ export function resolveQuickComposerStart(input: {
   if (resolution.selection === null) {
     return {
       ok: false,
-      message: "No model is ready for this project. Set up a provider in Settings > Providers.",
+      message:
+        "No model is ready for this project. Set up a provider in Settings > Connections > Agents.",
     };
   }
   return {

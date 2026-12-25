@@ -12,6 +12,8 @@ export interface CommandPaletteOpenDetail {
   readonly open?: "add-project" | "new-thread-in";
   /** With new-thread-in, the thread opens in a new tab of the focused pane, not in place. */
   readonly newTab?: boolean;
+  /** With new-thread-in, the workspace the thread opens in; it wins over newTab. */
+  readonly workspaceId?: string;
   /** With add-project, the flow to start and the environment or source it starts from. */
   readonly addProject?: AddProjectFlowRequest;
   readonly query?: string;
@@ -26,6 +28,7 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void 
     dispatchCommandPalette({
       _tag: "OpenNewThreadIn",
       ...(detail.newTab === true ? { newTab: true } : {}),
+      ...(detail.workspaceId === undefined ? {} : { workspaceId: detail.workspaceId }),
     });
   } else if (detail.open === "add-project") {
     dispatchCommandPalette({

@@ -529,6 +529,13 @@ describe("read-only runs per family", () => {
       assert.equal(lastFor("shell")?.effect, "deny");
       assert.equal(lastFor("edit")?.effect, "deny");
       assert.isFalse(rules.some((rule) => rule.effect === "ask"));
+      // The one Houston tool it may call hands back the result a run was asked for.
+      assert.deepStrictEqual(
+        rules
+          .filter((rule) => rule.action.includes("houston") && rule.effect === "allow")
+          .map((rule) => rule.action),
+        ["houston-thread_opencode2-side_houston_submit_output"],
+      );
 
       // The same thread without side: upstream's rules, which ask before a shell command.
       const plain = sessionRules(

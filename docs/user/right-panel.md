@@ -4,7 +4,7 @@ The right panel holds surfaces beside a thread. Open or close it with the panel 
 the thread header or `Ctrl+Alt+B`. Its tab strip has a **+** menu with **Browser**,
 **Terminal**, **Files**, **Diff**, **Pull request**, **Linked pull requests**, **Device** and
 **Side chat**. A thread's details card (`Ctrl+Shift+B`) is separate. In a workspace, the panel's
-surfaces open as a side pane or as tabs, as set in **Settings ▸ Appearance** (see
+surfaces open as a side pane or as tabs, as set in **Settings ▸ App ▸ Look ▸ More** (see
 [Threads and workspaces](threads-and-workspaces.md#workspaces)).
 
 Tabs can be dragged to reorder, closed, maximized and restored. A tab's menu also closes
@@ -13,12 +13,13 @@ opens its surface where you drop it in the layout.
 
 ## Files and editing
 
-The **Files** surface shows a directory tree beside a tabbed viewer. The tree marks entries
-with their Git status: `M` modified, `A` added, `U` untracked, `D` deleted, `R` renamed and
+The **Files** surface shows the project's files: changed ones first, then the whole tree. An
+open file has a tab of its own, with its path in the bar and the tree one button away; a wide tab
+shows both. The tree marks entries with their Git status: `M` modified, `A` added, `U` untracked, `D` deleted, `R` renamed and
 `!` conflicted. A folder shows the most severe status among its descendants, and ignored
 entries are dimmed.
 
-- Filter by name; matching rows keep their visible ancestors. `Esc` clears the filter.
+- **Find a file** filters by name; matching rows keep their visible ancestors. `Esc` clears it.
 - Select a file to open it in its own tab.
 - Open a file from a terminal path at its line and column.
 - The context menu creates a file or folder, renames (`F2`), deletes, reveals in the file
@@ -44,19 +45,20 @@ A **Browser** tab is a preview browser driven by the thread's agent. The first t
 machine downloads Houston's headless Chromium build and shows its progress; a failed
 download, size or checksum check names the step that failed.
 
-- The address bar labels HTTPS pages **Secure**, loopback pages **Local**, and other pages
-  **Not secure**. The label describes the connection, not the page's trustworthiness.
-- On Linux the start page lists loopback servers started by threads in the project.
+- The address bar marks a page **Not secure** when it is neither HTTPS nor on this machine. The
+  mark describes the connection, not the page's trustworthiness.
+- On Linux the start page lists loopback servers started by threads in the project under
+  **Running in this thread**, then the pages you opened before under **Recent**.
 - The start page also lists **Forwarded ports** for remote environments, with the environment,
   remote and local port, state and a **Stop** control. Opening a loopback server that a thread
   in a remote environment started forwards its port and opens it at `http://127.0.0.1:<local
   port>`; the forward appears in the same list. A taken local port falls back to the next free
-  one, and only `127.0.0.1` is bound. **Settings ▸ Connections ▸ Port forwarding** turns the
+  one, and only `127.0.0.1` is bound. **Settings ▸ Connections ▸ Machines ▸ Port forwarding** turns the
   feature off, which stops every forward; removing or disconnecting the environment, or quitting
   Houston, does the same. Up to 8 ports per environment and 16 in all can be forwarded at once,
   and a link forward carries up to 8 connections at a time; a refusal names the limit.
 - **Full screen** expands the page; `Esc` returns to the panel.
-- Browser tabs and their URLs are remembered per project. **Settings ▸ Browser** sets
+- Browser tabs and their URLs are remembered per project. **Settings ▸ App ▸ Browser** sets
   profiles, viewport, zoom, appearance, link target, search engine and whether agents may
   drive browsers. It also shows the one-time `sudo houston browser setup` command when the
   environment's Linux host blocks the browser sandbox.

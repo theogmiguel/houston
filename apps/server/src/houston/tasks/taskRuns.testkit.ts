@@ -130,6 +130,7 @@ const layerGit = (harness: RunsHarness) =>
           return false;
         }
       }),
+    isRepository: () => Effect.succeed(true),
     hasRefNamed: () => Effect.succeed(false),
     resolveWorktreeBaseRemote: () => Effect.succeed(null),
     fetchWorktreeBaseCommit: () => Effect.succeed(null),
@@ -286,7 +287,7 @@ export const selection = (driver: string, model = "test-model"): ModelSelection 
 });
 
 // Async git and the launcher's background preparation need real event-loop turns.
-const yieldToRuntime = Effect.yieldNow.pipe(
+export const yieldToRuntime = Effect.yieldNow.pipe(
   Effect.andThen(Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))),
 );
 

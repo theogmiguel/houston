@@ -19,6 +19,8 @@ import {
   readThread,
   unavailable,
 } from "../../threadAccess.ts";
+import { rejectionText } from "../../../houston/runOutput.ts";
+import { userFacingDispatchErrorMessage } from "../../../orchestration-v2/UserFacingErrors.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
@@ -266,6 +268,34 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         return { sequence: result.sequence };
       }),
     ),
+  ),
+  houston_submit_output: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const { scope, threads } = yield* readCaller();
+      if (scope.thread === undefined) return yield* unavailable();
+      return yield* threads
+        .submitRunOutput({
+          threadId: scope.thread.threadId,
+          commandId: yield* newCommandId(),
+          json: input.json,
+        })
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "ThreadManagementRunOutputRejectedError"
+              ? new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  // The agent wrote the value, so it is told what in it did not fit.
+                  message: rejectionText(error),
+                })
+              : error._tag === "OrchestratorDispatchError"
+                ? new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: userFacingDispatchErrorMessage(error) ?? error.message,
+                  })
+                : unavailable(),
+          ),
+        );
+    }),
   ),
   houston_queue: McpToolAccess.either(
     (input) => input.action === "list" || input.action === "read",

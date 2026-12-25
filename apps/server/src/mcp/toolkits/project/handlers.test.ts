@@ -337,6 +337,66 @@ it.effect(
     }),
 );
 
+it.effect(
+  "a launch asked for a result passes the schema on, and refuses what cannot return one",
+  () =>
+    Effect.gen(function* () {
+      const outputSchema = { type: "object", properties: { verdict: { type: "string" } } };
+      const launchWith = Effect.fn("test.launchWithOutput")(function* (params: {
+        readonly message?: string;
+        readonly outputSchema?: Record<string, unknown>;
+      }) {
+        const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+        const { projectId, dependencies } = clientLaunchHarness({
+          runtimeModeCeiling: "full-access",
+          launched,
+        });
+        const toolkit = yield* ProjectToolkit.pipe(
+          Effect.provide(
+            McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+              Layer.provide(dependencies),
+            ),
+          ),
+        );
+        const result = yield* toolkit
+          .handle("houston_thread_launch", { title: "Review", projectId, ...params } as never)
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+        return { result: result.at(-1)?.result, launched };
+      });
+
+      const asked = yield* launchWith({ message: "Review the change", outputSchema });
+      expect(asked.launched[0]?.initialMessage?.outputSchema).toEqual(outputSchema);
+
+      const plain = yield* launchWith({ message: "Review the change" });
+      expect(plain.launched[0]?.initialMessage?.outputSchema).toBeUndefined();
+
+      // A result is asked for in a message, so there must be one to ask in.
+      const noMessage = yield* launchWith({ outputSchema });
+      expect(noMessage.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("outputSchema needs a message"),
+      });
+      expect(noMessage.launched).toHaveLength(0);
+
+      const command = yield* launchWith({ message: "/compact", outputSchema });
+      expect(command.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("/compact"),
+      });
+      expect(command.launched).toHaveLength(0);
+
+      const unusable = yield* launchWith({
+        message: "Review",
+        outputSchema: { $ref: "#/$defs/Missing" },
+      });
+      expect(unusable.result).toMatchObject({
+        code: "invalid_request",
+        message: expect.stringContaining("not a usable JSON Schema"),
+      });
+      expect(unusable.launched).toHaveLength(0);
+    }),
+);
+
 it.effect("a launch steps an inherited mode down to the provider's, and refuses one it lacks", () =>
   Effect.gen(function* () {
     // Pi offers no Auto; a mode a provider lacks would run as Supervised.
@@ -588,6 +648,51 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
     expect((yield* launchFrom("main")).at(-1)?.result).toMatchObject({ projectId });
     expect(launched).toHaveLength(1);
   }),
+);
+
+it.effect(
+  "a launch into a worktree refuses a project that is not a git repository before creating a thread",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "auto",
+        launched,
+        checkWorktreeBase: ({ projectId }) =>
+          Effect.fail(
+            new ThreadLaunch.ThreadLaunchNotARepositoryError({
+              projectId,
+              projectTitle: "Client target",
+              workspaceRoot: "/projects/not-a-repo",
+            }),
+          ),
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const refused = yield* toolkit
+        .handle("houston_thread_launch", {
+          title: "Fix",
+          projectId,
+          workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: false },
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(dependencies),
+          Effect.map((events) => events.at(-1)?.result),
+        );
+
+      expect(refused).toMatchObject({ code: "invalid_request" });
+      expect((refused as { message: string }).message).toBe(
+        'Project "Client target" (/projects/not-a-repo) is not a git repository, so it cannot get a worktree. No thread was created. Use workspaceStrategy root, or pass the projectId of the repository\'s project.',
+      );
+      expect(launched).toHaveLength(0);
+    }),
 );
 
 it.effect("a retried worktree launch replays after its base ref is gone", () =>

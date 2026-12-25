@@ -49,6 +49,7 @@ import { RunStartOrigin } from "./houston/runStart.ts";
 import { HoustonBlockingBackgroundWork } from "./houston/backgroundWork.ts";
 import { OrchestrationV2CompactionReason } from "./houston/compactionReason.ts";
 import { HoustonProviderTurnCompaction } from "./houston/contextWindow.ts";
+import { OrchestrationV2DelegatedConnectors } from "./houston/delegatedConnectors.ts";
 import { HoustonSideThread, makeHoustonSideThreadCommands } from "./houston/sideThreads.ts";
 import { HoustonMergeQueueNotifyCommand } from "./houston/mergeQueue.ts";
 import { RuntimeRequestAnsweredBy } from "./houston/runtimeRequestAuthor.ts";
@@ -137,6 +138,18 @@ export const OrchestrationV2LinkOrigin = Schema.Struct({
 export type OrchestrationV2LinkOrigin = typeof OrchestrationV2LinkOrigin.Type;
 
 /**
+ * The workflow run a thread is an agent step of, with the step's name. `environmentId` is where
+ * the run lives, which is another environment for a step that runs through a link.
+ */
+export const OrchestrationV2WorkflowOrigin = Schema.Struct({
+  environmentId: EnvironmentId,
+  runId: TrimmedNonEmptyString,
+  workflow: TrimmedNonEmptyString,
+  step: TrimmedNonEmptyString,
+});
+export type OrchestrationV2WorkflowOrigin = typeof OrchestrationV2WorkflowOrigin.Type;
+
+/**
  * Work from a link paired below full access may change only work from the same
  * link. A full-access link's agents already run as this environment's user,
  * so fencing Houston's own tools would stop nothing they could not do anyway. An
@@ -173,12 +186,19 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   relationshipToParent: Schema.NullOr(Schema.Literals(["fork", "subagent"])),
   rootThreadId: ThreadId,
   sideChat: Schema.optional(Schema.Boolean),
+  /** An agent step of a workflow run, which the thread's `workflowRun` names. */
+  workflowStep: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 
-/** Subagents and side chats live inside their parent's view, never in thread lists. */
+/**
+ * Subagents and side chats live inside their parent's view, and a workflow run's agent steps
+ * inside the run's, never in thread lists.
+ */
 export const isListedThreadLineage = (lineage: OrchestrationV2AppThreadLineage): boolean =>
-  lineage.relationshipToParent !== "subagent" && lineage.sideChat !== true;
+  lineage.relationshipToParent !== "subagent" &&
+  lineage.sideChat !== true &&
+  lineage.workflowStep !== true;
 
 export const OrchestrationV2ContextTransferType = Schema.Literals([
   "fork",
@@ -491,6 +511,9 @@ export const OrchestrationV2AppThread = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  /** The claude.ai connectors a delegated Claude child keeps when children start leaner. */
+  delegatedConnectors: Schema.optionalKey(OrchestrationV2DelegatedConnectors),
+  workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   // Houston: a read-only aside or second opinion beside another thread.
   side: Schema.optionalKey(HoustonSideThread),
   lineage: OrchestrationV2AppThreadLineage,
@@ -768,6 +791,30 @@ export type OrchestrationV2ThreadLaunchWorkspaceStrategy =
 
 export const ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE = "workspace_preparation_failed";
 
+/** What a run returned as data: a value the server accepted against the run's `outputSchema`. */
+export const OrchestrationV2RunOutput = Schema.Struct({
+  value: Schema.Json,
+  // A string, not a DateTime: the run's JSON form only converts its own top-level dates.
+  submittedAt: IsoDateTime,
+});
+export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
+
+/** Why a run that was asked for a result will not get one. */
+export const OrchestrationV2RunOutputError = Schema.Struct({
+  /** Says what happened, names the limit that tripped when one did, and what the agent last got wrong. */
+  message: Schema.String,
+  /** `rejections_limit`: too many rejected submissions. `not_submitted`: turns ended without one. `run_ended`: the run failed or was stopped. `tools_unavailable`: the agent could not reach the tool. */
+  kind: Schema.optional(
+    Schema.Literals(["rejections_limit", "not_submitted", "run_ended", "tools_unavailable"]),
+  ),
+  /** Set when `kind` is `rejections_limit`: how many submissions were turned down. */
+  rejections: Schema.optional(PositiveInt),
+  /** Set when a limit ended the wait: the limit that was reached. */
+  limit: Schema.optional(PositiveInt),
+  failedAt: IsoDateTime,
+});
+export type OrchestrationV2RunOutputError = typeof OrchestrationV2RunOutputError.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
   id: RunId,
   threadId: ThreadId,
@@ -809,8 +856,45 @@ export const OrchestrationV2Run = Schema.Struct({
   workspacePreparation: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
   /** Starts a new provider conversation; earlier runs stay visible but never reach the provider. */
   freshContext: Schema.optional(Schema.Boolean),
+  /** The JSON Schema of the result this run was asked to return as data. */
+  outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+  /**
+   * Written by their own events, never by a lifecycle update: lifecycle writers hold a copy of the
+   * run from when the turn started, and their updates must not put an unanswered run back.
+   */
+  output: Schema.optional(OrchestrationV2RunOutput),
+  /** How many submissions of the result were turned down, counted against the limit. */
+  outputRejections: Schema.optional(PositiveInt),
+  outputError: Schema.optional(OrchestrationV2RunOutputError),
+  /**
+   * Set on a run that works toward another run's result: a re-prompt after a turn ended without
+   * it, or a continuation of a run that was cut short. The result, its rejections and its error
+   * are recorded on that run, so a waiter and the submit limit see one result across the chain.
+   */
+  outputOfRunId: Schema.optional(RunId),
 });
 export type OrchestrationV2Run = typeof OrchestrationV2Run.Type;
+
+export const OrchestrationV2RunOutputSubmitted = Schema.Struct({
+  runId: RunId,
+  output: OrchestrationV2RunOutput,
+});
+export type OrchestrationV2RunOutputSubmitted = typeof OrchestrationV2RunOutputSubmitted.Type;
+
+/** A submission the server turned down. `error` is set once the run has used up its attempts. */
+export const OrchestrationV2RunOutputRejected = Schema.Struct({
+  runId: RunId,
+  rejections: PositiveInt,
+  error: Schema.optional(OrchestrationV2RunOutputError),
+});
+export type OrchestrationV2RunOutputRejected = typeof OrchestrationV2RunOutputRejected.Type;
+
+/** A run that was asked for a result ended without one and will get none. */
+export const OrchestrationV2RunOutputFailed = Schema.Struct({
+  runId: RunId,
+  error: OrchestrationV2RunOutputError,
+});
+export type OrchestrationV2RunOutputFailed = typeof OrchestrationV2RunOutputFailed.Type;
 
 export function orchestrationV2RunWorkStartedAt(
   run: Pick<OrchestrationV2Run, "workStartedAt" | "startedAt" | "requestedAt">,
@@ -2081,6 +2165,21 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("run.output-submitted"),
+    payload: OrchestrationV2RunOutputSubmitted,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("run.output-rejected"),
+    payload: OrchestrationV2RunOutputRejected,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("run.output-failed"),
+    payload: OrchestrationV2RunOutputFailed,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("run-attempt.created"),
     payload: OrchestrationV2RunAttempt,
   }),
@@ -2255,6 +2354,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+  workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   side: Schema.optionalKey(HoustonSideThread),
   latestRunId: Schema.NullOr(RunId),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2979,6 +3079,21 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("run.output-submitted"),
+    payload: OrchestrationV2RunOutputSubmitted,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("run.output-rejected"),
+    payload: OrchestrationV2RunOutputRejected,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("run.output-failed"),
+    payload: OrchestrationV2RunOutputFailed,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("run-attempt.created"),
     payload: OrchestrationV2RunAttemptJson,
   }),
@@ -3100,6 +3215,8 @@ export const OrchestrationV2Command = Schema.Union([
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    /** Only the server sets this, for a thread that is a workflow run's agent step. */
+    workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
@@ -3340,6 +3457,10 @@ export const OrchestrationV2Command = Schema.Union([
     compactionReason: Schema.optional(OrchestrationV2CompactionReason),
     /** Start a new provider session without the thread's earlier context. Never steers. */
     freshContext: Schema.optional(Schema.Boolean),
+    /** Asks the run for a result as data matching this JSON Schema. Never steers. */
+    outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+    /** Set by the server when this turn works toward another run's result; see `Run.outputOfRunId`. */
+    outputOfRunId: Schema.optional(RunId),
     /** Who asked for this start; only `automatic` work may be held before it reaches the provider. */
     startOrigin: Schema.optionalKey(RunStartOrigin),
     commandId: CommandId,
@@ -3544,6 +3665,8 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     workspaceStrategy: Schema.optional(OrchestrationV2ThreadLaunchWorkspaceStrategy),
+    /** The claude.ai connectors the child keeps; set only for a Claude child. */
+    connectors: Schema.optionalKey(OrchestrationV2DelegatedConnectors),
     // Defaults to settled_only; fire-and-forget wakes require always.
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     createdAt: Schema.optional(Schema.DateTimeUtc),
@@ -3590,6 +3713,30 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  // The server issues these after checking a submission against the run's declared schema.
+  Schema.Struct({
+    type: Schema.Literal("run.output.submit"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** The run that owns the result. */
+    runId: RunId,
+    value: Schema.Json,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("run.output.settle"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    /** A run that ended; decides whether it owes a re-prompt or an `outputError`. */
+    runId: RunId,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("run.output.reject"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    /** What the submission got wrong, kept on the run when it is the last attempt. */
+    problem: Schema.String,
+  }),
   /** A server release of due usage-limit holds; user Resume and Send now use their own commands. */
   Schema.Struct({
     type: Schema.Literal("queued-run.release"),
@@ -3864,6 +4011,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
+      outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
     }),
   ),
 });
@@ -4053,6 +4201,8 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
         item: ForwardCompatibleUnion(OrchestrationV2TurnItem.members, "type"),
       })),
     ),
+    /** Checkpoints of the runs on this page; absent from older servers. */
+    checkpoints: Schema.optionalKey(Schema.Array(OrchestrationV2Checkpoint)),
     nextCursor: Schema.NullOr(TrimmedNonEmptyString),
     hasMoreHistory: Schema.Boolean,
     idTable: IdTableMarker,

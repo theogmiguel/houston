@@ -51,6 +51,7 @@ import * as ProviderContinuationService from "../ProviderContinuationService.ts"
 import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
 import * as MessageDelivery from "../../houston/messageDelivery.ts";
 import * as LimitWindowRegistry from "../../houston/runStart/LimitWindowRegistry.ts";
+import * as ProviderUpdateGate from "../../houston/runStart/ProviderUpdateGate.ts";
 import { HoustonReadOnlyThreads, layerNoReadOnlyThreads } from "../../houston/sideThreads.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRuntimeRecoveryService from "../ProviderRuntimeRecoveryService.ts";
@@ -164,6 +165,8 @@ export function makeReplayServerConfig(
       environmentIdPath: path.join(stateDir, "environment-id"),
       serverRuntimeStatePath: path.join(stateDir, "server-runtime.json"),
       secretsDir: path.join(stateDir, "secrets"),
+      workflowsDir: path.join(baseDir, "workflows"),
+      workflowBundlesDir: path.join(stateDir, "workflow-bundles"),
     };
   });
 }
@@ -302,6 +305,8 @@ export function layerWithRegistry<Error>(
     /** Houston: the planners and reviewers that run read-only; none when absent. */
     readonly readOnlyThreads?: Layer.Layer<HoustonReadOnlyThreads>;
     readonly managedPolicy?: ManagedPolicyDocument;
+    /** Houston: the runtime policy below the side-thread and ceiling layers; cwd-only when absent. */
+    readonly runtimePolicy?: Layer.Layer<RuntimePolicy.RuntimePolicyV2>;
     /** Server settings a scenario needs beyond the replay defaults. */
     readonly settings?: Record<string, unknown>;
   } = {},
@@ -312,22 +317,24 @@ export function layerWithRegistry<Error>(
   | ProviderSessionManager.ProviderSessionManagerV2
   | CommandOutputRecorder.CommandOutputRecorder
   | OrchestrationEventStore.OrchestrationEventStore
-  | LimitWindowRegistry.LimitWindowRegistry,
+  | LimitWindowRegistry.LimitWindowRegistry
+  | ProviderUpdateGate.ProviderUpdateGate,
   Error | MigrationError | PlatformError.PlatformError | SqlError
 > {
   const layerServerConfig = Layer.effect(
     ServerConfig.ServerConfig,
     makeReplayServerConfig(scenario.name).pipe(Effect.orDie),
   ).pipe(Layer.provide(NodeServices.layer));
+  const layerProvidedPolicy = options.runtimePolicy ?? RuntimePolicy.layer;
   const layerBaseRuntime =
     scenario.runtimePolicyOverride === undefined
-      ? RuntimePolicy.layer
+      ? layerProvidedPolicy
       : RuntimePolicy.layerWithOverride(
           scenario.runtimePolicyOverride,
           scenario.runtimePolicyOverrideThreadIds === undefined
             ? {}
             : { threadIds: scenario.runtimePolicyOverrideThreadIds },
-        ).pipe(Layer.provide(RuntimePolicy.layer));
+        ).pipe(Layer.provide(layerProvidedPolicy));
   const layerDatabase = options.databaseLayer ?? SqlitePersistence.layerMemory;
   // Share one continuation queue across adapters, orchestrator, and worker through layer memoization.
   const layerContinuationRequests =
@@ -364,6 +371,7 @@ export function layerWithRegistry<Error>(
     EffectOutbox.layer,
     TurnItemPositionStore.layer,
     LimitWindowRegistry.layer,
+    ProviderUpdateGate.layer,
   ).pipe(Layer.provide(layerDatabase));
   const layerEventSinkProvided = EventSink.layerFromStores.pipe(
     Layer.provide(Layer.mergeAll(layerStores, layerDatabase)),

@@ -534,6 +534,60 @@ describe("replaceLayoutTabContent", () => {
   });
 });
 
+describe("resizeLayoutColumnEdge in Always shrink", () => {
+  const widthsAfter = (shares: number[], edge: number, width: number) => {
+    const state: LayoutState = {
+      focusedWorkspaceId: "workspace",
+      workspaces: [
+        {
+          id: "workspace",
+          name: null,
+          focusedPaneId: null,
+          cameraWidth: 1400,
+          columns: shares.map((share, index) => column(`c${index}`, share)),
+        },
+      ],
+    };
+    return resizeLayoutColumnEdge(
+      state,
+      `c${edge}`,
+      width,
+      "always-shrink",
+      1400,
+    ).workspaces[0]!.columns.map((entry) => entry.width);
+  };
+
+  it.each([
+    ["3 equal columns", [1 / 3, 1 / 3, 1 / 3]],
+    ["4 equal columns", [0.25, 0.25, 0.25, 0.25]],
+    ["6 equal columns", Array.from({ length: 6 }, () => 1 / 6)],
+    ["a 10% column", [0.1, 0.3, 0.3, 0.3]],
+  ])("keeps %s where they are when the edge is pressed", (_name, shares) => {
+    const widths = widthsAfter(shares, 0, shares[0]!);
+    shares.forEach((share, index) => expect(widths[index]).toBeCloseTo(share, 9));
+  });
+
+  it.each([
+    ["3 equal columns", [1 / 3, 1 / 3, 1 / 3]],
+    ["6 equal columns", Array.from({ length: 6 }, () => 1 / 6)],
+    ["a 10% column", [0.1, 0.3, 0.3, 0.3]],
+  ])("moves the edge of %s by what it is asked, both ways", (_name, shares) => {
+    for (const step of [0.01, -0.01]) {
+      const widths = widthsAfter(shares, 0, shares[0]! + step);
+      expect(widths[0]).toBeCloseTo(shares[0]! + step, 6);
+      expect(widths[1]).toBeCloseTo(shares[1]! - step, 6);
+    }
+  });
+
+  it("never narrows a column to nothing, however far the edge is taken", () => {
+    const shares = Array.from({ length: 6 }, () => 1 / 6);
+    // Half of what a column has, so repeated drags stop at the 8% floor instead of halving again.
+    expect(widthsAfter(shares, 0, -1)[0]).toBeCloseTo(1 / 12, 6);
+    expect(widthsAfter(shares, 0, 5)[1]).toBeCloseTo(1 / 12, 6);
+    expect(widthsAfter([0.1, 0.3, 0.3, 0.3], 0, -1)[0]).toBeCloseTo(0.08, 6);
+  });
+});
+
 describe("resizeLayoutColumnEdge", () => {
   it("keeps the dragged edge under the pointer when the strip was arranged wider than the window", () => {
     const viewportWidth = 1000;

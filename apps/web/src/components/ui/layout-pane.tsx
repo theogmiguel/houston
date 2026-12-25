@@ -21,16 +21,21 @@ import { TooltipPopup } from "./tooltip";
 
 export type LayoutBarPlacement = "pane" | "window";
 
+/** The window bar shares its row with the window buttons and the sidebar's header. */
+export const BAR_HEIGHT_CLS: Record<LayoutBarPlacement, string> = {
+  window: "h-(--workspace-topbar-height)",
+  pane: "h-8",
+};
+
 /**
  * A pane's frame: its rect in the strip, the tab bar and the surface. The surface is a card on
- * the window background and the bar sits above it, so the active tab and the card read as one
- * silhouette. A `window` bar is the top pane of a column, sharing the window chrome's row.
+ * the window background and the bar sits above it. A `window` bar is the top pane of a column,
+ * sharing the window chrome's row.
  */
 export function LayoutPaneFrame({
   focused,
   dimmed = false,
   bar,
-  squareStart,
   ref,
   className,
   children,
@@ -41,18 +46,13 @@ export function LayoutPaneFrame({
   /** Several panes share the strip and another holds focus: every tab label in this pane drops one tier. */
   dimmed?: boolean;
   bar: ReactNode;
-  /** The active tab is the bar's first: the surface's top-start corner meets it square. */
-  squareStart: boolean;
   ref?: Ref<HTMLDivElement>;
 }) {
   const surface = (
     <div
       data-layout-pane-surface=""
       data-focused={focused ? "" : undefined}
-      className={cn(
-        "relative flex min-h-0 flex-1 flex-col overflow-clip rounded-(--r-group) bg-(--pane)",
-        squareStart && "rounded-ss-none",
-      )}
+      className="relative flex min-h-0 flex-1 flex-col overflow-clip rounded-(--r-group) bg-(--pane)"
     >
       {children}
     </div>
@@ -95,10 +95,11 @@ export function LayoutPaneBody({
         className,
       )}
       data-layout-pane-body=""
+      data-layout-pane-hidden={hidden ? "" : undefined}
       inert={hidden || inert}
       {...props}
     >
-      <div aria-hidden className={placement === "window" ? "h-10 shrink-0" : "h-8 shrink-0"} />
+      <div aria-hidden className={cn("shrink-0", BAR_HEIGHT_CLS[placement])} />
       <div
         data-layout-pane-content=""
         className="pointer-events-auto relative flex min-h-0 flex-1 flex-col overflow-clip rounded-b-(--r-group)"
@@ -110,12 +111,34 @@ export function LayoutPaneBody({
 }
 
 /**
+ * Chromium keeps the nodes removed from a `content-visibility: hidden` subtree until it has boxes
+ * again, so drops the hidden body's boxes once. It all happens in one task: nothing paints, and no
+ * window drag region is read.
+ */
+function freeContentRemovedUnder(element: HTMLElement | null): void {
+  const body = element?.closest<HTMLElement>("[data-layout-pane-hidden]");
+  if (!body) return;
+  body.style.display = "none";
+  // Reading a layout property applies the change before it is undone.
+  void body.offsetHeight;
+  body.style.display = "";
+}
+
+/**
  * What a tab shows while its content is not drawn: a quiet block with a few lines where the
  * content will be, so the pane reads as present in the overview and as it comes near.
  */
-export function LayoutStandIn({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
+export function LayoutStandIn({
+  released = false,
+  className,
+  ...props
+}: HTMLAttributes<HTMLDivElement> & {
+  /** It replaces content that was drawn: under a hidden pane body, that content is freed. */
+  released?: boolean;
+}) {
   return (
     <div
+      ref={released ? freeContentRemovedUnder : undefined}
       aria-hidden
       data-layout-stand-in=""
       className={cn("flex min-h-0 min-w-0 flex-1 flex-col gap-3 bg-(--pane) p-6", className)}
@@ -130,7 +153,7 @@ export function LayoutStandIn({ className, ...props }: HTMLAttributes<HTMLDivEle
 
 /**
  * The tab bar, on the window background above its pane's card. The window bar is the window
- * chrome's 40px row; the pane bar is 32px. `leadingInset` and `trailingInset` keep tabs clear of the window controls.
+ * chrome's row; the pane bar is 32px. `leadingInset` and `trailingInset` keep tabs clear of the window controls.
  */
 export function LayoutTabBar({
   placement,
@@ -138,8 +161,10 @@ export function LayoutTabBar({
   trailingInset,
   className,
   children,
+  ref,
   ...props
 }: HTMLAttributes<HTMLDivElement> & {
+  ref?: Ref<HTMLDivElement>;
   placement: LayoutBarPlacement;
   leadingInset?: string | undefined;
   trailingInset?: string | undefined;
@@ -150,11 +175,12 @@ export function LayoutTabBar({
   };
   return (
     <div
+      ref={ref}
       data-layout-tab-bar={placement}
       style={style}
       className={cn(
-        "flex shrink-0 items-end [-webkit-app-region:drag]",
-        placement === "window" ? "h-10" : "h-8",
+        "@container/tabbar flex shrink-0 items-center [-webkit-app-region:drag]",
+        BAR_HEIGHT_CLS[placement],
         className,
       )}
       {...props}
@@ -164,7 +190,7 @@ export function LayoutTabBar({
   );
 }
 
-/** The scrolling row of tabs: no scrollbar, a fade at the edge while tabs overflow. */
+/** The scrolling row of tabs: no scrollbar, fading only edges that have tabs hidden beyond them. */
 export function LayoutTabStrip({
   overflowing,
   ref,
@@ -178,7 +204,7 @@ export function LayoutTabStrip({
       data-layout-tab-strip=""
       data-overflowing={overflowing ? "" : undefined}
       className={cn(
-        "flex min-w-0 items-stretch overflow-x-auto pe-2.5 overscroll-x-contain [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[overflowing]:[mask-image:linear-gradient(90deg,black_calc(100%-28px),transparent)]",
+        "relative z-[1] flex min-w-0 shrink-[1000] items-center gap-0.5 overflow-x-auto overscroll-x-contain [-webkit-app-region:no-drag] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden data-[overflow=end]:[mask-image:linear-gradient(90deg,black_calc(100%-28px),transparent)] data-[overflow=start]:[mask-image:linear-gradient(90deg,transparent,black_28px)] data-[overflow=both]:[mask-image:linear-gradient(90deg,transparent,black_28px,black_calc(100%-28px),transparent)] data-[sliding]:overflow-visible",
         className,
       )}
       {...props}
@@ -188,113 +214,125 @@ export function LayoutTabStrip({
   );
 }
 
-const CONCAVE_START = "radial-gradient(circle at 0 0, transparent 9.5px, var(--pane) 10px)";
-const CONCAVE_END = "radial-gradient(circle at 100% 0, transparent 9.5px, var(--pane) 10px)";
-
 /**
- * Holds a tab and its close button. The tab's icon hides while the slot is hovered or the
- * close button has keyboard focus, and the close button takes its place.
+ * Holds a tab and its close button. The active tab takes the width its title needs; the others
+ * give theirs up first.
  */
-export function LayoutTabSlot({ className, children, ...props }: HTMLAttributes<HTMLSpanElement>) {
-  return (
-    <span
-      data-layout-tab-slot=""
-      className={cn("group/tab relative inline-flex max-w-48 shrink-0 items-stretch", className)}
-      {...props}
-    >
-      {children}
-    </span>
-  );
-}
-
-/**
- * A tab. Active tabs are the pane surface's colour and flare into the card with concave lower
- * corners (the first tab meets the card's square corner). A ghost tab is italic until kept.
- */
-export function LayoutTabShell({
+export function LayoutTabSlot({
   active,
-  ghost,
-  first,
   className,
   children,
   ...props
-}: HTMLAttributes<HTMLButtonElement> & {
-  active: boolean;
-  ghost: boolean;
-  first: boolean;
-}) {
+}: HTMLAttributes<HTMLSpanElement> & { active: boolean }) {
   return (
-    <button
-      type="button"
-      data-active={active ? "" : undefined}
-      data-ghost={ghost ? "" : undefined}
+    <span
+      data-layout-tab-slot=""
       className={cn(
-        "relative flex min-w-0 items-center gap-1.5 px-3 text-xs outline-none transition-colors duration-(--motion-feedback) ease-standard focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
-        "h-8 self-end",
-        active
-          ? "rounded-t-(--r-group) bg-(--pane) font-medium text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground"
-          : "rounded-(--r-ctl) text-muted-foreground hover:text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground/70 group-data-[pane-dimmed]/pane:hover:text-foreground",
-        ghost && "italic",
+        // One floor for both states, so a tab never narrows under the pointer that shows it.
+        "group/tab relative inline-flex min-w-28 items-stretch",
+        active ? "max-w-80 shrink-0" : "max-w-64 shrink",
         className,
       )}
       {...props}
     >
       {children}
-      {active ? (
-        <>
-          {first ? null : (
-            <span
-              aria-hidden
-              data-layout-tab-corner="start"
-              className="absolute -start-2.5 bottom-0 size-2.5"
-              style={{ background: CONCAVE_START }}
-            />
-          )}
-          <span
-            aria-hidden
-            data-layout-tab-corner="end"
-            className="absolute -end-2.5 bottom-0 size-2.5"
-            style={{ background: CONCAVE_END }}
-          />
-        </>
-      ) : null}
-    </button>
-  );
-}
-
-/** The tab's icon, hidden while the slot shows the close button in its place. */
-export function LayoutTabIcon({ children }: { children: ReactNode }) {
-  return (
-    <span className="flex size-3.5 shrink-0 items-center justify-center group-hover/tab:invisible group-has-[[data-tab-close]:focus-visible]/tab:invisible">
-      {children}
     </span>
   );
 }
 
-export function LayoutTabTitle({ className, ...props }: HTMLAttributes<HTMLSpanElement>) {
-  return <span className={cn("min-w-0 truncate pe-0.5", className)} {...props} />;
+/** A tab. The active one is filled with the pane's colour. A ghost tab is italic until kept. */
+export function LayoutTabShell({
+  active,
+  ghost,
+  selected = false,
+  editing = false,
+  className,
+  children,
+  ...props
+}: HTMLAttributes<HTMLElement> & {
+  active: boolean;
+  ghost: boolean;
+  /** Part of a multi-selection the next close, move or drag acts on. */
+  selected?: boolean;
+  /** The title is an input, which a button cannot hold: the shell is a div while it is edited. */
+  editing?: boolean;
+}) {
+  const Shell = editing ? "div" : "button";
+  return (
+    <Shell
+      {...(editing ? {} : { type: "button" as const })}
+      data-active={active ? "" : undefined}
+      data-ghost={ghost ? "" : undefined}
+      data-selected-tab={selected ? "" : undefined}
+      className={cn(
+        "relative flex h-7.5 w-full min-w-0 items-center gap-2 rounded-(--r-ctl) px-2.5 text-xs outline-none transition-[color] duration-(--motion-feedback) ease-standard focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none",
+        active
+          ? "bg-(--pane) pe-7 font-medium text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground"
+          : "text-muted-foreground hover:bg-hover hover:text-foreground group-data-[pane-dimmed]/pane:text-muted-foreground/70 group-data-[pane-dimmed]/pane:hover:text-foreground",
+        ghost && "italic",
+        selected && "bg-(--accent-ink)/15 text-foreground",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </Shell>
+  );
 }
 
-/** The close button over a tab's icon: visible while the pointer is on the tab or it has focus. */
+export function LayoutTabIcon({ children }: { children: ReactNode }) {
+  return <span className="flex size-3.5 shrink-0 items-center justify-center">{children}</span>;
+}
+
+/** `fades` lets the title fade out under the close button that hover or focus shows over it. */
+export function LayoutTabTitle({
+  fades,
+  className,
+  ...props
+}: HTMLAttributes<HTMLSpanElement> & { fades: boolean }) {
+  return (
+    <span
+      className={cn(
+        "min-w-0 truncate",
+        fades &&
+          "group-hover/tab:[mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent_calc(100%-12px))] group-has-[[data-tab-close]:focus-visible]/tab:[mask-image:linear-gradient(to_right,black_calc(100%-20px),transparent_calc(100%-12px))] rtl:group-hover/tab:[mask-image:linear-gradient(to_left,black_calc(100%-20px),transparent_calc(100%-12px))]",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/**
+ * The close button at a tab's end: always on the active tab, on the others while the pointer is
+ * on the tab or the button has focus.
+ */
 export function LayoutTabClose({
   tabId,
   label,
+  active,
   onClick,
 }: {
   tabId: string;
   label: string;
+  active: boolean;
   onClick: () => void;
 }) {
   return (
-    <span className="absolute start-2 top-1/2 flex size-4 -translate-y-1/2 items-center justify-center">
+    <span className="pointer-events-none absolute end-1.5 top-1/2 flex size-4 -translate-y-1/2 items-center justify-center">
       <button
         type="button"
         aria-label={label}
         data-tab-close={tabId}
         onClick={onClick}
-        className="flex size-4 cursor-pointer items-center justify-center rounded-(--r-badge) text-muted-foreground opacity-0 outline-none transition-opacity duration-(--motion-feedback) ease-standard hover:bg-hover group-hover/tab:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--accent-ink) motion-reduce:transition-none"
+        className={cn(
+          "flex size-4 cursor-pointer items-center justify-center rounded-(--r-badge) text-muted-foreground outline-none transition-opacity duration-(--motion-feedback) ease-standard hover:bg-hover hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-(--accent-ink) motion-reduce:transition-none",
+          active
+            ? "pointer-events-auto opacity-100"
+            : "pointer-events-none opacity-0 group-hover/tab:pointer-events-auto group-hover/tab:opacity-100",
+        )}
       >
-        <XIcon aria-hidden className="size-3" />
+        <XIcon aria-hidden className="size-3.5" />
       </button>
     </span>
   );
@@ -315,9 +353,10 @@ export function LayoutTabAdd({
       type="button"
       aria-label={label}
       data-layout-tab-add=""
+      data-layout-tab-key="+"
       onClick={onClick}
       onPointerDown={onPointerDown}
-      className="grid h-8 w-7 shrink-0 cursor-pointer place-items-center self-end rounded-(--r-ctl) text-muted-foreground outline-none transition-colors duration-(--motion-feedback) ease-standard hover:text-foreground focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none [-webkit-app-region:no-drag]"
+      className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-(--r-ctl) text-muted-foreground outline-none transition-colors duration-(--motion-feedback) ease-standard hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-(--accent-ink) focus-visible:ring-inset motion-reduce:transition-none [-webkit-app-region:no-drag]"
     >
       <PlusIcon aria-hidden className="size-3.5" />
     </button>
@@ -335,12 +374,17 @@ export function LayoutTabBarActions({
       ref={ref}
       data-layout-bar-actions=""
       className={cn(
-        "ms-auto flex h-8 shrink-0 items-center self-end ps-1 [-webkit-app-region:no-drag]",
+        "group/actions ms-auto flex h-full min-w-0 items-center justify-end ps-1 [-webkit-app-region:no-drag]",
         className,
       )}
       {...props}
     />
   );
+}
+
+/** A number among the bar's facts, such as a pull request's. */
+export function LayoutBarFactNumber({ children }: { children: ReactNode }) {
+  return <span className="text-secondary-foreground tabular-nums">{children}</span>;
 }
 
 /** An empty pane's body: what it holds, and where a tab would go. */
@@ -603,12 +647,18 @@ export function LayoutStripScroller({
  */
 export function LayoutStage({
   staged = false,
+  stacked = false,
   ref,
   style,
   className,
   children,
   ...props
-}: HTMLAttributes<HTMLDivElement> & { staged?: boolean; ref?: Ref<HTMLDivElement> }) {
+}: HTMLAttributes<HTMLDivElement> & {
+  staged?: boolean;
+  /** A workspace switch has its rows stacked beyond the stage's own box. */
+  stacked?: boolean;
+  ref?: Ref<HTMLDivElement>;
+}) {
   return (
     <div
       ref={ref}
@@ -616,7 +666,11 @@ export function LayoutStage({
       className={cn(
         staged
           ? "fixed top-(--overview-frame-top) left-(--overview-frame-left) z-30 h-(--overview-frame-height) w-(--overview-frame-width)"
-          : "relative isolate h-full overflow-clip",
+          : cn(
+              "relative isolate h-full",
+              // A one-axis overflow clip paints what spills over but takes no clicks on it.
+              stacked ? "[clip-path:inset(-10000%_0)]" : "overflow-clip",
+            ),
         className,
       )}
       style={{ transformOrigin: "top left", ...style }}

@@ -305,6 +305,7 @@ export const layer: Layer.Layer<
               providerThread,
               target: rollbackTarget,
               providerThreadTurns,
+              runtimePolicy: resolvedRuntimePolicy,
             });
       const unrestored: Array<{ key: string; reason: string }> = [];
       let taskFoldersFolder: {

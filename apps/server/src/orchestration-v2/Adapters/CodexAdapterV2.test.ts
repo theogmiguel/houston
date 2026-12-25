@@ -33,6 +33,8 @@ import {
   TurnItemId,
 } from "@houston-app/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import { makeEventNdjsonLogStore } from "../../provider/EventNdjsonLogger.ts";
+import * as NodeUtil from "node:util";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexReplay from "effect-codex-app-server/replay";
 import * as CodexError from "effect-codex-app-server/errors";
@@ -259,6 +261,29 @@ describe("CodexAdapterV2 runtime policy", () => {
       assert.isDefined(withHouston.additionalContext?.["houston_code_runtime"]);
     }),
   );
+
+  it.effect("names a multi-folder thread's repositories, with or without Houston's tools", () =>
+    Effect.gen(function* () {
+      const folders = [{ name: "api", path: "/work/dev/api", isGitRepository: true }];
+      for (const hasHoustonMcp of [true, false]) {
+        const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId: "native-folders",
+          codexInput: [{ type: "text", text: "hi" }],
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: "/work/dev",
+            workspace: { folders, extraRoots: [] },
+          },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasHoustonMcp,
+        });
+        const entry = params.additionalContext?.["houston_code_workspace"];
+        assert.equal(entry?.kind, "application");
+        assert.include(entry?.value ?? "", "- api (Git repository): /work/dev/api");
+      }
+    }),
+  );
 });
 
 describe("CodexAdapterV2 native protocol logging", () => {
@@ -409,6 +434,365 @@ describe("CodexAdapterV2 user tools", () => {
       config: [{ name: "grill-me", enabled: false }],
     });
   });
+});
+
+describe("CodexAdapterV2 read-only MCP servers", () => {
+  type Table = Record<string, unknown>;
+  const isTable = (value: unknown): value is Table =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  // Codex merges its layers table by table.
+  const mergeTables = (base: Table, over: Table): Table => {
+    const merged: Table = { ...base };
+    for (const [key, value] of Object.entries(over)) {
+      const current = merged[key];
+      merged[key] = isTable(current) && isTable(value) ? mergeTables(current, value) : value;
+    }
+    return merged;
+  };
+  // A request shares the launch arguments' layer, where a key replaces what is at its path.
+  const overrideKey = (layer: Table, [head, ...rest]: Array<string>, value: unknown): Table => ({
+    ...layer,
+    [head!]:
+      rest.length === 0
+        ? value
+        : overrideKey(isTable(layer[head!]) ? (layer[head!] as Table) : {}, rest, value),
+  });
+  const overrideKeys = (layer: Table, config: Table): Table =>
+    Object.entries(config).reduce<Table>(
+      (next, [key, value]) => overrideKey(next, key.split("."), value),
+      layer,
+    );
+
+  const readOnlyPolicy = {
+    ...CODEX_TEST_RUNTIME_POLICY,
+    cwd: "/workspace",
+    sandboxPolicy: { type: "readOnly" },
+  } as ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  const THREAD = ThreadId.make("thread-read-only-mcp");
+
+  interface FakeCodexInput {
+    readonly file?: Table;
+    readonly launch?: Table;
+    readonly configRead?: "ok" | "error" | "malformed" | "without-mcp-servers";
+    /** How a `config/read` reply is framed. */
+    readonly configReply?: "text-id" | "batch";
+    readonly logger?: CodexClient.CodexAppServerClientOptions["logger"];
+  }
+
+  const openFakeCodex = Effect.fn(function* (input: FakeCodexInput) {
+    const file = input.file ?? {};
+    const launch = input.launch ?? {};
+    const requests: Array<{ readonly method: string; readonly params: Table }> = [];
+    const begun: Array<{ readonly method: string; readonly enabled: ReadonlyArray<string> }> = [];
+    const stdin = yield* Queue.unbounded<Uint8Array>();
+    const preamble = codexReplayPreamble({
+      nativeThreadId: "native-thread",
+      nativeTurnId: "unused",
+      prompt: "unused",
+    });
+    const recorded = (method: string) => {
+      const entry = preamble.find((item) => item.type === "emit_inbound" && item.label === method);
+      return (entry as { readonly frame: { readonly result: Table } }).frame.result;
+    };
+    const answer = (method: string, params: Table): Table => {
+      if (method === "initialize") return { result: recorded("initialize") };
+      if (method === "config/read") {
+        const config = mergeTables({ mcp_servers: {}, ...file }, launch);
+        if (input.configRead === "error") {
+          return { error: { code: -32603, message: `bad line: ${JSON.stringify(config)}` } };
+        }
+        if (input.configRead === "without-mcp-servers") {
+          delete config.mcp_servers;
+        }
+        if (input.configRead === "malformed") {
+          config.mcp_servers = { bad: { command: 5, ...config } };
+        }
+        return { result: { config, origins: {} } };
+      }
+      if (method === "thread/read") {
+        return { result: { thread: { historyMode: "paginated", status: { type: "notLoaded" } } } };
+      }
+      if (method === "thread/turns/list") {
+        return {
+          result: {
+            data: [makeCodexReplayTurn({ id: "native-turn", status: "completed" })],
+            nextCursor: null,
+          },
+        };
+      }
+      if (isTable(params.config)) {
+        const effective = mergeTables(file, overrideKeys(launch, params.config));
+        const servers = Object.entries((effective.mcp_servers ?? {}) as Record<string, Table>);
+        if (servers.some(([, server]) => !server.command && !server.url)) {
+          return { error: { code: -32600, message: "invalid transport" } };
+        }
+        begun.push({
+          method,
+          enabled: servers.filter(([, server]) => server.enabled !== false).map(([name]) => name),
+        });
+      }
+      return { result: recorded("thread/start") };
+    };
+    const stdio = Stdio.make({
+      args: Effect.succeed([]),
+      stdin: Stream.fromQueue(stdin),
+      stdout: () =>
+        Sink.forEach((chunk: string | Uint8Array) =>
+          Effect.suspend(() => {
+            const frame = JSON.parse(
+              typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
+            ) as { readonly id?: number; readonly method: string; readonly params?: Table };
+            if (frame.id === undefined) return Effect.void;
+            requests.push({ method: frame.method, params: frame.params ?? {} });
+            const answered = { id: frame.id, ...answer(frame.method, frame.params ?? {}) };
+            const framing = frame.method === "config/read" ? input.configReply : undefined;
+            const reply =
+              framing === "text-id"
+                ? { ...answered, id: String(frame.id) }
+                : framing === "batch"
+                  ? [answered]
+                  : answered;
+            return Queue.offer(stdin, new TextEncoder().encode(`${JSON.stringify(reply)}\n`));
+          }),
+        ),
+      stderr: () => Sink.drain,
+    });
+    const client = yield* CodexClient.make(
+      stdio,
+      input.logger === undefined
+        ? {}
+        : { logIncoming: true, logOutgoing: true, logger: input.logger },
+    );
+    const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+      instanceId: CodexAdapterV2.CODEX_DEFAULT_INSTANCE_ID,
+      settings: DEFAULT_CODEX_SETTINGS,
+      environment: {},
+      clientFactory: { open: () => Effect.succeed(client) },
+      digest: yield* Digest.Digest,
+      fileSystem: yield* FileSystem.FileSystem,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      serverConfig: yield* ProviderReplayHarness.makeReplayServerConfig("read-only-mcp").pipe(
+        Effect.orDie,
+      ),
+    });
+    // The shared app-server is opened by a thread that is not read-only.
+    const runtime = yield* adapter.openSession({
+      threadId: THREAD,
+      providerSessionId: ProviderSessionId.make("provider-session-read-only-mcp"),
+      modelSelection: CODEX_TEST_MODEL_SELECTION,
+      runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+    });
+    const ensureThread = runtime.ensureThread({
+      threadId: THREAD,
+      modelSelection: CODEX_TEST_MODEL_SELECTION,
+      runtimePolicy: readOnlyPolicy,
+    });
+    const resumeAndFork = (providerThread: OrchestrationV2ProviderThread) =>
+      runtime
+        .resumeThread({ providerThread, threadId: THREAD, runtimePolicy: readOnlyPolicy })
+        .pipe(
+          Effect.andThen(
+            runtime.forkThread({
+              sourceProviderThread: providerThread,
+              targetThreadId: ThreadId.make("thread-read-only-mcp-fork"),
+              runtimePolicy: readOnlyPolicy,
+            }),
+          ),
+        );
+    return { runtime, ensureThread, resumeAndFork, begun, requests };
+  });
+
+  const layer = Layer.mergeAll(
+    IdAllocator.layer,
+    McpProviderSessions.layer,
+    NodeServices.layer,
+    NodeCrypto.layer,
+  );
+  const setCredential = Effect.gen(function* () {
+    yield* (yield* McpProviderSessions.McpProviderSessions).set({
+      environmentId: EnvironmentId.make("environment-read-only-mcp"),
+      threadId: THREAD,
+      providerSessionId: "provider-session-read-only-mcp",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      endpoint: "http://127.0.0.1:43123/mcp",
+      authorizationHeader: "Bearer secret-codex-token",
+      browserToolsAvailable: false,
+      capabilities: new Set(["orchestration"]),
+    });
+  });
+  const tool = { command: "tool" };
+  const refusalOf = (failure: ProviderAdapter.ProviderAdapterV2Error) =>
+    (failure as { readonly cause: Error }).cause.message;
+
+  it.effect("start, resume and fork leave no configured server running", () =>
+    Effect.gen(function* () {
+      const codex = yield* openFakeCodex({
+        file: { mcp_servers: { "github.tools": tool, houston: tool } },
+      });
+      yield* codex.resumeAndFork(yield* codex.ensureThread);
+      assert.deepEqual(codex.begun, [
+        { method: "thread/start", enabled: [] },
+        { method: "thread/resume", enabled: [] },
+        { method: "thread/fork", enabled: [] },
+      ]);
+      assert.deepEqual(
+        codex.requests
+          .filter((request) => request.method === "config/read")
+          .map((request) => request.params.cwd),
+        ["/workspace", "/workspace", "/workspace"],
+      );
+      // Only a start can make Codex trust the project.
+      assert.deepEqual(
+        codex.requests
+          .filter((request) => request.method.startsWith("thread/"))
+          .map((request) => [request.method, request.params.sandbox]),
+        [
+          ["thread/start", "read-only"],
+          ["thread/resume", undefined],
+          ["thread/fork", undefined],
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("switches off a server that only the launch arguments define", () =>
+    Effect.gen(function* () {
+      const codex = yield* openFakeCodex({
+        launch: { mcp_servers: { local: tool, remote: { url: "https://example.test/mcp" } } },
+      });
+      yield* codex.ensureThread;
+      assert.deepEqual(codex.begun, [{ method: "thread/start", enabled: [] }]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("sends a normal thread no sandbox and asks for no list", () =>
+    Effect.gen(function* () {
+      const codex = yield* openFakeCodex({ file: { mcp_servers: { local: tool } } });
+      yield* codex.runtime.ensureThread({
+        threadId: THREAD,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+      });
+      assert.deepEqual(
+        codex.requests.map((request) => [request.method, request.params.sandbox]),
+        [
+          ["initialize", undefined],
+          ["thread/start", undefined],
+        ],
+      );
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("keeps only Houston's servers when the thread has a credential", () =>
+    Effect.gen(function* () {
+      yield* setCredential;
+      const codex = yield* openFakeCodex({ file: { mcp_servers: { "github.tools": tool } } });
+      yield* codex.ensureThread;
+      assert.deepEqual(codex.begun, [
+        { method: "thread/start", enabled: ["houston", "houston-direct"] },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("does not start when a configured server takes a name Houston uses", () =>
+    Effect.gen(function* () {
+      yield* setCredential;
+      const codex = yield* openFakeCodex({ file: { mcp_servers: { houston: tool } } });
+      const failure = yield* codex.ensureThread.pipe(Effect.flip);
+      assert.include(refusalOf(failure), 'MCP server called "houston"');
+      assert.include(refusalOf(failure), "older version of Houston can be deleted");
+      assert.deepEqual(codex.begun, []);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect.each(["error", "malformed", "without-mcp-servers"] as const)(
+    "does not start on a list that is %s, and repeats none of it",
+    (configRead) =>
+      Effect.gen(function* () {
+        const codex = yield* openFakeCodex({
+          file: { mcp_servers: { local: { command: "tool", args: ["made-up-secret-arg"] } } },
+          configRead,
+        });
+        const failure = yield* codex.ensureThread.pipe(Effect.flip);
+        assert.include(refusalOf(failure), "was not started");
+        assert.include(refusalOf(failure), "Check that your Codex configuration is valid");
+        assert.notInclude(NodeUtil.inspect(failure, { depth: 20 }), "made-up-secret");
+        assert.deepEqual(codex.begun, []);
+      }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("rolls a read-only thread back under its own policy", () =>
+    Effect.gen(function* () {
+      const codex = yield* openFakeCodex({ file: { mcp_servers: { local: tool } } });
+      const providerThread = yield* codex.ensureThread;
+      const now = yield* DateTime.now;
+      const turn: OrchestrationV2ProviderTurn = {
+        id: ProviderTurnId.make("provider-turn-read-only"),
+        providerThreadId: providerThread.id,
+        nodeId: NodeId.make("node-read-only"),
+        runAttemptId: RunAttemptId.make("run-attempt-read-only"),
+        nativeTurnRef: {
+          driver: CodexAdapterV2.CODEX_DRIVER_KIND,
+          nativeId: "native-turn",
+          strength: "strong",
+        },
+        ordinal: 1,
+        status: "completed",
+        startedAt: now,
+        completedAt: now,
+      };
+      yield* codex.runtime.rollbackThread({
+        providerThread,
+        target: {
+          type: "thread_start",
+          checkpointId: CheckpointId.make("checkpoint-read-only"),
+          appRunOrdinal: 0,
+        },
+        providerThreadTurns: [turn],
+        runtimePolicy: readOnlyPolicy,
+      });
+      assert.deepEqual(codex.begun.at(-1), { method: "thread/resume", enabled: [] });
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("writes no configuration to the native provider log", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "codex-log-" });
+      const store = yield* makeEventNdjsonLogStore(`${directory}/events.log`);
+      const logger = CodexAdapterV2.makeCodexAppServerProtocolLogger({
+        nativeEventLogger: store.logger("native"),
+        threadId: THREAD,
+        providerSessionId: ProviderSessionId.make("provider-session-read-only-mcp"),
+      });
+      const file: Table = {
+        mcp_servers: {
+          local: { command: "made-up-secret-command", args: ["--api-key", "made-up-secret-arg"] },
+          remote: { url: "https://example.test/mcp?key=made-up-secret-url" },
+        },
+        shell_environment_policy: { set: { PLAIN_NAME: "made-up-secret-variable" } },
+      };
+      const codex = yield* openFakeCodex({ file, logger });
+      yield* codex.resumeAndFork(yield* codex.ensureThread);
+      const failing = yield* openFakeCodex({ file, logger, configRead: "error" });
+      yield* failing.ensureThread.pipe(Effect.flip);
+      const textId = yield* openFakeCodex({ file, logger, configReply: "text-id" });
+      yield* textId.ensureThread;
+      const batch = yield* openFakeCodex({ file, logger, configReply: "batch" });
+      yield* batch.ensureThread.pipe(Effect.flip);
+      yield* store.close();
+
+      let written = "";
+      for (const name of yield* fileSystem.readDirectory(directory)) {
+        written += yield* fileSystem.readFileString(`${directory}/${name}`);
+      }
+      for (const logged of ["config/read", "thread/start", "thread/resume", "thread/fork"]) {
+        assert.include(written, logged);
+      }
+      assert.include(written, "remote");
+      assert.notInclude(written, "made-up-secret");
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
 });
 
 describe("CodexAdapterV2 rollback mapping", () => {

@@ -100,6 +100,13 @@ export interface McpOAuthAuthorization {
   readonly authorization: string;
 }
 
+/** What a background refresh pass found for one sign-in. */
+export type McpOAuthRefreshAhead =
+  | { readonly state: "not-signed-in" }
+  | { readonly state: "fresh"; readonly expiresAtMs: number | null }
+  | { readonly state: "refreshed"; readonly expiresAtMs: number | null }
+  | { readonly state: "failed"; readonly reason: string };
+
 export class McpOAuthClient extends Context.Service<
   McpOAuthClient,
   {
@@ -125,6 +132,16 @@ export class McpOAuthClient extends Context.Service<
       readonly owner: string;
       readonly server: string;
     }) => Effect.Effect<Option.Option<McpOAuthAuthorization>, HoustonMcpOAuthError>;
+    /**
+     * Refreshes a stored sign-in whose access token expires within `leadMs` (or already has),
+     * with no request in flight. It shares one refresh with any request-triggered caller and
+     * leaves a failed sign-in in the same needs-sign-in state a request would.
+     */
+    readonly refreshAhead: (input: {
+      readonly owner: string;
+      readonly server: string;
+      readonly leadMs: number;
+    }) => Effect.Effect<McpOAuthRefreshAhead, HoustonMcpOAuthError>;
   }
 >()("@houston-app/cli/houston/mcpOAuth/client/McpOAuthClient") {}
 
@@ -147,28 +164,59 @@ const tokenEndpointAuth = (client: StoredClient): Record<string, string> =>
     : {};
 
 const decodeTokenJson = Schema.decodeUnknownOption(Schema.fromJsonString(TokenResponse));
+const decodeErrorJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
+
+/**
+ * Why a token endpoint reply was not usable. `rejectsGrant` is true only when the server said
+ * the credential itself is dead; every other failure may pass, so the tokens stay.
+ */
+interface TokenResponseFailure {
+  readonly reason: string;
+  readonly rejectsGrant: boolean;
+}
+
+/** RFC 6749 §5.2: the two error codes that mean the refresh token or client is permanently bad. */
+const GRANT_REJECTING_ERRORS: ReadonlySet<string> = new Set(["invalid_grant", "invalid_client"]);
+
+const rejectsGrant = (status: number, text: string): boolean => {
+  if (status !== 400 && status !== 401) return false;
+  const body = decodeErrorJson(text);
+  if (Option.isSome(body)) return GRANT_REJECTING_ERRORS.has(body.value.error);
+  const error = new URLSearchParams(text).get("error");
+  return error !== null && GRANT_REJECTING_ERRORS.has(error);
+};
 
 const readTokenResponse = Effect.fn("McpOAuth.readTokenResponse")(function* (
   response: HttpClientResponse.HttpClientResponse,
-): Effect.fn.Return<TokenResponse, string> {
+): Effect.fn.Return<TokenResponse, TokenResponseFailure> {
+  const transient = (reason: string): TokenResponseFailure => ({ reason, rejectsGrant: false });
   const text = yield* readBoundedText(response, MAX_TOKEN_RESPONSE_BYTES).pipe(
     Effect.mapError((failure) =>
-      failure._tag === "Unreadable"
-        ? `HTTP ${response.status}`
-        : describeBoundedBodyFailure(failure),
+      transient(
+        failure._tag === "Unreadable"
+          ? `HTTP ${response.status}`
+          : describeBoundedBodyFailure(failure),
+      ),
     ),
     Effect.timeout("10 seconds"),
     Effect.catchTags({
-      TimeoutError: () => Effect.fail("a timed-out response"),
+      TimeoutError: () => Effect.fail(transient("a timed-out response")),
     }),
   );
-  if (response.status !== 200) return yield* Effect.fail(`HTTP ${response.status}`);
+  if (response.status !== 200) {
+    return yield* Effect.fail({
+      reason: `HTTP ${response.status}`,
+      rejectsGrant: rejectsGrant(response.status, text),
+    });
+  }
   const json = decodeTokenJson(text);
   if (Option.isSome(json) && json.value.access_token.length > 0) return json.value;
   const form = new URLSearchParams(text);
   const access = form.get("access_token");
   if (access === null || access.length === 0) {
-    return yield* Effect.fail("a body without an access token");
+    return yield* Effect.fail(transient("a body without an access token"));
   }
   const expiresIn = form.get("expires_in");
   const parsedExpiry = expiresIn === null ? undefined : Number(expiresIn);
@@ -377,8 +425,17 @@ const make = Effect.gen(function* () {
         `Refreshing ${server}'s sign-in could not reach the authorization server. Sign in again.`,
       );
     }
-    const parsed = yield* readTokenResponse(response.value).pipe(Effect.option);
-    if (Option.isNone(parsed)) {
+    const parsed = yield* readTokenResponse(response.value).pipe(Effect.result);
+    if (parsed._tag === "Failure") {
+      if (!parsed.failure.rejectsGrant) {
+        // A 5xx, a 429 or a garbled reply says nothing about the refresh token; keep it so the
+        // next attempt can succeed.
+        return yield* authorizationForRejection(
+          owner,
+          server,
+          `Refreshing ${server}'s sign-in failed (${parsed.failure.reason}). Houston will try again.`,
+        );
+      }
       yield* removeSecret(store, owner, server, "access");
       yield* removeSecret(store, owner, server, "refresh");
       return yield* authorizationForRejection(
@@ -390,7 +447,7 @@ const make = Effect.gen(function* () {
     const authorization = yield* storeTokens(
       owner,
       server,
-      parsed.value,
+      parsed.success,
       refresh,
       boundResource,
       refresh.value.signedInAtMs,
@@ -463,6 +520,38 @@ const make = Effect.gen(function* () {
     "McpOAuth.refreshAfterRejection",
   )(function* (input: { readonly owner: string; readonly server: string }) {
     return yield* refreshShared(input.owner, input.server);
+  });
+
+  const refreshAhead: McpOAuthClient["Service"]["refreshAhead"] = Effect.fn(
+    "McpOAuth.refreshAhead",
+  )(function* (input: {
+    readonly owner: string;
+    readonly server: string;
+    readonly leadMs: number;
+  }): Effect.fn.Return<McpOAuthRefreshAhead, HoustonMcpOAuthError> {
+    const { owner, server, leadMs } = input;
+    const refresh = yield* readRefresh(store, owner, server);
+    if (Option.isNone(refresh)) return { state: "not-signed-in" };
+    const access = yield* readAccess(store, owner, server);
+    const now = yield* Clock.currentTimeMillis;
+    // A refresh token without an access token has nothing to send, so it is due now.
+    const expiresAtMs = Option.isSome(access) ? access.value.expiresAtMs : now;
+    if (expiresAtMs === null || expiresAtMs - now > leadMs) {
+      return { state: "fresh", expiresAtMs };
+    }
+    const refreshed = yield* refreshShared(owner, server);
+    if (Option.isNone(refreshed)) {
+      const reason = (yield* Ref.get(failures)).get(keyOf(owner, server));
+      return {
+        state: "failed",
+        reason: reason ?? `Refreshing ${server}'s sign-in failed unexpectedly.`,
+      };
+    }
+    const renewed = yield* readAccess(store, owner, server);
+    return {
+      state: "refreshed",
+      expiresAtMs: Option.isSome(renewed) ? renewed.value.expiresAtMs : null,
+    };
   });
 
   const ensureClient = Effect.fn("McpOAuth.ensureClient")(function* (
@@ -562,7 +651,7 @@ const make = Effect.gen(function* () {
         }),
       );
     const tokens = yield* readTokenResponse(response).pipe(
-      Effect.mapError((reason) =>
+      Effect.mapError(({ reason }) =>
         failed(
           "failed",
           flow.owner,
@@ -854,6 +943,7 @@ const make = Effect.gen(function* () {
     signOut,
     accessToken,
     refreshAfterRejection,
+    refreshAhead,
   };
   return McpOAuthClient.of(service);
 });

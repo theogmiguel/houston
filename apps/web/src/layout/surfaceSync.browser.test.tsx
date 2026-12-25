@@ -16,7 +16,7 @@ vi.mock(import("../state/session"), async (original) => ({
   readEnvironmentScope: () => true,
 }));
 
-import { render } from "../../test/render";
+import { fakeTimers, render } from "../../test/render";
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { closeThreadSurface, registerSurfaceResourceServices } from "./closeThreadSurface";
@@ -35,7 +35,11 @@ import {
   type LayoutState,
 } from "./layoutModel";
 import { useLayoutStore } from "./layoutStore";
-import { requestLayoutSurfacePlacement, useLayoutSurfaceSync } from "./surfaceSync";
+import {
+  holdLayoutSurfacePlacement,
+  openLayoutSurfaceAt,
+  useLayoutSurfaceSync,
+} from "./surfaceSync";
 
 const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("t1"));
 
@@ -90,19 +94,58 @@ describe("surfaceSync", () => {
     await using _host = await render(<SyncHost />);
     const chat = findLayoutTab(layout(), (tab) => tab.id === "t1")!;
 
-    requestLayoutSurfacePlacement(threadRef, {
-      kind: "split",
-      paneId: chat.pane.id,
-      side: "down",
-      exact: true,
-    });
-    useRightPanelStore.getState().open(threadRef, "diff");
+    openLayoutSurfaceAt(
+      threadRef,
+      { kind: "split", paneId: chat.pane.id, side: "down", exact: true },
+      () => useRightPanelStore.getState().open(threadRef, "diff"),
+    );
 
     await vi.waitFor(() => expect(surfaceIds()).toEqual(["diff"]));
     const surface = findLayoutSurfaceTabs(layout(), threadRef)[0]!;
     expect(surface.pane.id).not.toBe(chat.pane.id);
     expect(surface.column.id).toBe(chat.column.id);
     expect(layout().workspaces[0]!.columns).toHaveLength(1);
+  });
+
+  it("places a slow open where it was asked, however long it takes and whatever opens meanwhile", async () => {
+    using _timers = fakeTimers();
+    seed([[[["t1"]], [["t2"]]]]);
+    await using _host = await render(<SyncHost />);
+    const chat = findLayoutTab(layout(), (tab) => tab.id === "t1")!;
+    const target = findLayoutTab(layout(), (tab) => tab.id === "t2")!;
+
+    // A browser open starts here and adds its surface only once the server answers.
+    const place = openLayoutSurfaceAt(threadRef, { kind: "pane", paneId: target.pane.id }, () =>
+      holdLayoutSurfacePlacement(threadRef),
+    );
+    // Another open of the thread runs, with its own place, before the slow one finishes.
+    openLayoutSurfaceAt(threadRef, { kind: "beside" }, () =>
+      useRightPanelStore.getState().open(threadRef, "files"),
+    );
+    expect(surfaceIds()).toEqual(["files"]);
+    const files = findLayoutSurfaceTabs(layout(), threadRef)[0]!;
+    expect(files.pane.id).not.toBe(target.pane.id);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    place(() => useRightPanelStore.getState().open(threadRef, "diff"));
+
+    const diff = findLayoutSurfaceTabs(layout(), threadRef).find(
+      ({ tab }) => tab.content.kind === "surface" && tab.content.surfaceId === "diff",
+    )!;
+    expect(diff.pane.id).toBe(target.pane.id);
+    expect(diff.pane.id).not.toBe(chat.pane.id);
+  });
+
+  it("leaves no placement behind for an open that adds nothing", async () => {
+    seed([[[["t1"]], [["t2"]]]]);
+    await using _host = await render(<SyncHost />);
+    const target = findLayoutTab(layout(), (tab) => tab.id === "t2")!;
+
+    openLayoutSurfaceAt(threadRef, { kind: "pane", paneId: target.pane.id }, () => undefined);
+    useRightPanelStore.getState().open(threadRef, "diff");
+
+    const diff = findLayoutSurfaceTabs(layout(), threadRef)[0]!;
+    expect(diff.pane.id).not.toBe(target.pane.id);
   });
 
   it("keeps a surface tab when its chat tab closes", async () => {
@@ -240,8 +283,10 @@ describe("surfaceSync", () => {
     it("removes the side pane when the next chat has none and restores it at its size on return", async () => {
       seed([[[["t1", "t2"]]]]);
       await using _host = await render(<SyncHost />);
-      requestLayoutSurfacePlacement(refOf("t1"), { kind: "beside" });
-      await openDiff("t1");
+      openLayoutSurfaceAt(refOf("t1"), { kind: "beside" }, () =>
+        useRightPanelStore.getState().open(refOf("t1"), "diff"),
+      );
+      await vi.waitFor(() => expect(surfacesOf("t1")).toEqual(["diff"]));
       focus("t1");
       const widths = layout().workspaces[0]!.columns.map((column) => column.width);
       expect(widths).toHaveLength(2);

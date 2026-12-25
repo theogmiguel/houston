@@ -158,14 +158,14 @@ it("lists the pane's tabs and moves to a surface tab and back without remounting
   await addDiffTab();
 
   await openSheet();
-  expect(rows().map((row) => row.textContent)).toEqual([TITLE, "Diff"]);
+  expect(rows().map((row) => row.textContent)).toEqual([TITLE, "Changes"]);
   expect(rows()[0]!.querySelector("button")!.getAttribute("aria-current")).toBe("true");
   expect(rows()[1]!.querySelector("button")!.getAttribute("aria-current")).toBeNull();
 
   await userEvent.click(rows()[1]!.querySelector("button")!);
   await vi.waitFor(() => expect(sheet()).toBeNull(), { timeout: 5_000 });
   await vi.waitFor(() => expect(surfaceTab()).not.toBeNull(), { timeout: 5_000 });
-  expect(barTitle()).toBe("Diff");
+  expect(barTitle()).toBe("Changes");
   // The chat stays mounted, out of sight, while its pane shows the surface.
   expect(chatComposer.isConnected).toBe(true);
   expect(chatComposer.closest("[inert]")).not.toBeNull();
@@ -184,7 +184,7 @@ it("closes a tab from the sheet through the layout's close path", async () => {
   await addDiffTab();
 
   await openSheet();
-  await userEvent.click(page.getByRole("button", { name: "Close Diff" }));
+  await userEvent.click(page.getByRole("button", { name: "Close Changes" }));
   await vi.waitFor(() => expect(rows()).toHaveLength(1), { timeout: 5_000 });
   expect(trigger()!.getAttribute("aria-label")).toBe(`${TITLE}, 1 tab`);
   // The blank spare workspace keeps a launcher of its own; only filled workspaces count here.

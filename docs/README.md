@@ -18,6 +18,7 @@ For an installed build, use the documentation at its version tag from the
   readiness
 - [Context](user/context.md) — where a thread's context use is shown, and what it reads
 - [Tasks](user/tasks.md) — the queue, projects, sources, planning and handback
+- [Workflows](user/workflows.md) — durable multi-step scripts, and approving a workflow file
 - [Settings](user/settings.md) — every settings page and what it controls
 - [Environments and task sources](user/connections.md) — machines, access, Slack, Notion
   issues, Notion and secrets

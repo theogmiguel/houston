@@ -64,7 +64,26 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverGetStorageCleanupReport]: "server",
   [WS_METHODS.serverGetDatabaseStorage]: "server",
   [WS_METHODS.houstonDatabaseReclaim]: "server",
+  [WS_METHODS.workflowsSubscribe]: "workflows",
+  [WS_METHODS.workflowsCounts]: "workflows",
+  [WS_METHODS.workflowsGet]: "workflows",
+  [WS_METHODS.workflowsAbout]: "workflows",
+  [WS_METHODS.workflowsAnswer]: "workflows",
+  [WS_METHODS.workflowsResume]: "workflows",
+  [WS_METHODS.workflowsCancel]: "workflows",
+  [WS_METHODS.workflowsGetDefinition]: "workflows",
+  [WS_METHODS.workflowsSaveDefinition]: "workflows",
+  [WS_METHODS.workflowsDeleteDefinition]: "workflows",
+  [WS_METHODS.houstonWorkflowApprovals]: "workflows",
+  [WS_METHODS.houstonWorkflowApprovalDetail]: "workflows",
+  [WS_METHODS.houstonWorkflowRequestApproval]: "workflows",
+  [WS_METHODS.houstonWorkflowApprove]: "workflows",
+  [WS_METHODS.houstonWorkflowRevoke]: "workflows",
+  [WS_METHODS.houstonWorkflowDeny]: "workflows",
+  [WS_METHODS.houstonWorkflowSetEnabled]: "workflows",
+  [WS_METHODS.houstonWorkflowApprovalsSubscribe]: "workflows",
   [WS_METHODS.houstonTerminalShells]: "terminal",
+  [WS_METHODS.houstonSkillBody]: "provider",
   [WS_METHODS.houstonAgentToolsDiscoverNative]: "agentTools",
   [WS_METHODS.houstonAgentToolsRules]: "agentTools",
   [WS_METHODS.houstonAgentToolsPlugins]: "agentTools",
@@ -274,6 +293,9 @@ const RPC_AGGREGATES = {
   [WS_METHODS.issueTrackersProperties]: "issueTrackers",
   [WS_METHODS.issueTrackersImportV1Status]: "issueTrackers",
   [WS_METHODS.issueTrackersImportV1Run]: "issueTrackers",
+  [WS_METHODS.houstonAttentionSubscribe]: "houstonAttention",
+  [WS_METHODS.houstonAttentionSnooze]: "houstonAttention",
+  [WS_METHODS.houstonAttentionDismiss]: "houstonAttention",
   [WS_METHODS.houstonLayoutWorkspacesList]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesPut]: "houstonLayoutWorkspaces",
   [WS_METHODS.houstonLayoutWorkspacesReorder]: "houstonLayoutWorkspaces",
@@ -367,7 +389,7 @@ const DIAGNOSTICS_RPC_METHODS: ReadonlyArray<WsRpcMethod> = [
   WS_METHODS.serverSignalProcess,
 ];
 
-// RPCs whose payload or result carries a credential. Their spans are unsampled, so no payload or
+// RPCs whose payload or result carries a credential or the user's own text. Their spans are unsampled, so no payload or
 // result value reaches span attributes, events, the local trace file or an export. This is the
 // single declared set deciding which methods are credential-carrying; a new method of this kind
 // must be added here or its credential rides a sampled span.
@@ -390,6 +412,8 @@ export const CREDENTIAL_CARRYING_WS_METHODS: ReadonlyArray<WsRpcMethod> = [
   WS_METHODS.deviceSimlockIdentity,
   WS_METHODS.serverUpdateSettings,
   WS_METHODS.houstonObservabilitySetDatadogKey,
+  // Each snapshot carries the text of questions an agent asked in the user's threads.
+  WS_METHODS.houstonAttentionSubscribe,
 ];
 
 export const RPC_SPANS_UNSAMPLED: ReadonlySet<string> = new Set(

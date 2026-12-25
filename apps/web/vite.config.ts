@@ -158,6 +158,14 @@ const browserTestProject = {
         resetPointer: async ({ page }) => {
           await page.mouse.move(-1, -1);
         },
+        // Capture runs: the directory comes from the environment so a plain test run skips them.
+        captureDirectory: async () => process.env.HOUSTON_CAPTURE_DIR ?? null,
+        writeCapture: async (_context, name: string, base64: string) => {
+          const directory = process.env.HOUSTON_CAPTURE_DIR;
+          if (!directory) throw new Error("HOUSTON_CAPTURE_DIR is not set");
+          await NodeFSP.mkdir(directory, { recursive: true });
+          await NodeFSP.writeFile(`${directory}/${name}.png`, Buffer.from(base64, "base64"));
+        },
       },
     },
   },

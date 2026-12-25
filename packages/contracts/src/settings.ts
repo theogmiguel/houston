@@ -6,6 +6,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSettingsWriteScope,
   AuthProvidersManageScope,
+  AuthTerminalOperateScope,
   type AuthEnvironmentScope,
 } from "./auth.ts";
 import * as Effect from "effect/Effect";
@@ -461,16 +462,21 @@ export const VoiceTranscriptionDestination = Schema.Union([
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
 export const ClientSettingsSchema = Schema.Struct({
+  /** What a finished or failed run does; while `waitingNotificationMode` is unset, waiting too. */
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
+  /** What a pending question or approval does. Unset follows the two older keys. */
+  waitingNotificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** Per device: one notice and one reminder when a thread waits for the user, whatever the mode. */
+  /** Read only while `waitingNotificationMode` is unset. */
   notifyWhenThreadWaits: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
   chatWidth: ChatWidth.pipe(Schema.withDecodingDefault(Effect.succeed("comfortable" as const))),
+  /** Per device: masks personal data in rendered text for screen recording; stored data is untouched. */
+  privacyModeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   effortDisplay: EffortDisplay.pipe(Schema.withDecodingDefault(Effect.succeed("label" as const))),
   loadBalancingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   loadBalancingWeights: LoadBalancingWeights.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
@@ -562,9 +568,9 @@ export const ClientSettingsSchema = Schema.Struct({
   onboardingCompletedAt: Schema.NullOr(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  // The approved composer draws the context strip on every state, so it starts visible.
+  // The tab bar and thread details already name a running thread's branch and worktree.
   persistComposerContextStrip: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(true)),
+    Schema.withDecodingDefault(Effect.succeed(false)),
   ),
 
   favorites: ModelFavorites.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -718,6 +724,8 @@ export interface ProviderSettingsFormAnnotation {
   readonly placeholder?: string | undefined;
   readonly hidden?: boolean | undefined;
   readonly clearWhenEmpty?: "omit" | "persist" | undefined;
+  /** What the person must know before turning this on, shown where descriptions are not. */
+  readonly notice?: string | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
 }
@@ -910,7 +918,11 @@ export const ClaudeSettings = makeProviderSettingsSchema(
         title: "Artifacts",
         description:
           "Let Claude publish pages as private Artifacts on claude.ai. The page's content is sent to your Claude account; needs an account with Artifacts.",
-        providerSettingsForm: { control: "switch", clearWhenEmpty: "persist" },
+        providerSettingsForm: {
+          control: "switch",
+          clearWhenEmpty: "persist",
+          notice: "Sends the page's content to your Claude account.",
+        },
       }),
     ),
     leanDelegatedChildren: Schema.Boolean.pipe(
@@ -918,7 +930,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
       Schema.annotateKey({
         title: "Leaner delegated children",
         description:
-          "Delegated children start without the Artifact, Workflow and ScheduleWakeup tools and without Artifacts turned on. Skills, connectors and browser tools stay available.",
+          "Delegated children start without the Artifact, Workflow and ScheduleWakeup tools, without Artifacts turned on and without the claude.ai connectors their task does not name. Skills and browser tools stay available.",
         providerSettingsForm: { control: "switch", clearWhenEmpty: "persist" },
       }),
     ),
@@ -950,7 +962,7 @@ export const ClaudeSettings = makeProviderSettingsSchema(
       Schema.annotateKey({
         title: "Compact idle threads",
         description:
-          "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Providers > Advanced.",
+          "When to compact an idle thread over 200,000 tokens: after you return, just before its prompt cache expires, or never. Overrides the default in Settings ▸ Threads ▸ While running.",
         providerSettingsForm: {
           control: "select",
           options: INSTANCE_IDLE_COMPACTION_MODES,
@@ -1410,6 +1422,12 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
+export const DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT = 500;
+export const MAX_WORKFLOW_SKIPPED_RUNS_KEPT = 10_000;
+const WorkflowSkippedRunsKept = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: MAX_WORKFLOW_SKIPPED_RUNS_KEPT }),
+);
+
 /**
  * Older servers stored a concrete cleanup model whose default was this selection. A stored value
  * equal to it was never a choice, so it decodes as null and follows the text-generation model.
@@ -1483,6 +1501,8 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
   ),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Opt-in for every provider instance; an instance's own `autoUpdate` turns it on individually. */
+  autoUpdateProviders: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   continueThreadsAfterServerUpdate: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -1603,6 +1623,25 @@ export const ServerSettings = Schema.Struct({
    * and tasks on another machine; tasks already running there finish.
    */
   linkedEnvironmentsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Durable workflows from the workflows folder. Off runs none of them and reads no file. */
+  workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** While workflows are on, serve their webhook URLs. Off serves none and starts nothing from outside. */
+  workflowWebhooksEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** While workflows are on, look at GitHub for the issue and pull request triggers and waits of workflows. Off sends nothing. */
+  workflowForgePollingEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  /**
+   * The most a workflow's agent step may ask a new thread to be allowed to do. Null: no more than
+   * the project's own default mode, which a step that names none gets.
+   */
+  workflowMaxRuntimeMode: Schema.NullOr(RuntimeMode).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Skipped top-level runs kept per workflow; older ones are deleted. */
+  workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT)),
+  ),
   /** Off keeps today's pairing: a device with a valid link or code gets its scopes at once. */
   requireApprovalForNewDevices: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -2006,6 +2045,7 @@ export const ServerSettingsPatch = Schema.Struct({
   worktreesDirectory: Schema.optionalKey(TrimmedString),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
+  autoUpdateProviders: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   terminalShell: Schema.optionalKey(TrimmedString),
@@ -2076,6 +2116,11 @@ export const ServerSettingsPatch = Schema.Struct({
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
+  workflowsEnabled: Schema.optionalKey(Schema.Boolean),
+  workflowWebhooksEnabled: Schema.optionalKey(Schema.Boolean),
+  workflowForgePollingEnabled: Schema.optionalKey(Schema.Boolean),
+  workflowMaxRuntimeMode: Schema.optionalKey(Schema.NullOr(RuntimeMode)),
+  workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   requireApprovalForNewDevices: Schema.optionalKey(Schema.Boolean),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundActivity: Schema.optionalKey(
@@ -2174,13 +2219,22 @@ export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
   Struct.omit(["defaultTheme", "defaultThemeSetAt", "defaultAppearance", "defaultAppearanceSetAt"]),
 );
 
+/**
+ * Every `workflow*` setting decides what code the server runs or what it sends off the machine, so
+ * changing one takes the scope a person's own client holds and an agent's MCP or CLI session
+ * never does (`mcpClientScopes`), beside the settings scope.
+ */
+export const isWorkflowSettingKey = (key: string): boolean => key.startsWith("workflow");
+
 export function requiredScopesForServerSettingsPatch(
   patch: ServerSettingsPatch,
 ): ReadonlyArray<AuthEnvironmentScope> {
   let changesProviders = false;
   let changesSettings = false;
+  let changesWorkflows = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
+    if (isWorkflowSettingKey(key)) changesWorkflows = true;
     if (
       key === "providers" ||
       key === "providerInstances" ||
@@ -2205,6 +2259,7 @@ export function requiredScopesForServerSettingsPatch(
   return [
     ...(changesSettings || !changesProviders ? [AuthSettingsWriteScope] : []),
     ...(changesProviders ? [AuthProvidersManageScope] : []),
+    ...(changesWorkflows ? [AuthTerminalOperateScope] : []),
   ];
 }
 
@@ -2223,10 +2278,12 @@ export function requiredScopesForProjectMutation(
 
 export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
+  waitingNotificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   notifyWhenThreadWaits: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
+  privacyModeEnabled: Schema.optionalKey(Schema.Boolean),
   effortDisplay: Schema.optionalKey(EffortDisplay),
   loadBalancingEnabled: Schema.optionalKey(Schema.Boolean),
   loadBalancingWeights: Schema.optionalKey(LoadBalancingWeights),

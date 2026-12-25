@@ -1,5 +1,6 @@
 import { PROVIDER_SEND_TURN_MAX_INPUT_CHARS } from "@houston-app/contracts";
 import { expandAssistantCitationsForProvider } from "@houston-app/shared/assistantCitations";
+import { unwrapSkillBlocks } from "@houston-app/shared/composerSkillBlock";
 
 import { parseShellCommand } from "../../composer-logic";
 
@@ -12,7 +13,7 @@ type ComposerSubmissionInput = {
 };
 
 export function getComposerPromptLengthValidationMessage(prompt: string): string | null {
-  const normalizedPrompt = prompt.trim();
+  const normalizedPrompt = unwrapSkillBlocks(prompt).trim();
   const inputLength = Math.max(
     normalizedPrompt.length,
     expandAssistantCitationsForProvider(normalizedPrompt).length,

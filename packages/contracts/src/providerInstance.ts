@@ -86,6 +86,8 @@ export const ProviderInstanceConfig = Schema.Struct({
   inferenceServerId: Schema.optionalKey(InferenceServerId),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
+  /** Opt-in: Houston updates this instance's CLI when it is behind and no run uses the provider. */
+  autoUpdate: Schema.optionalKey(Schema.Boolean),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;

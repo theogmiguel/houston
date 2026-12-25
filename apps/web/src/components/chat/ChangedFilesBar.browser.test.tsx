@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -11,23 +12,19 @@ const summary = {
   filesTotal: { count: 1, additions: 4, deletions: 1 },
 };
 
-it("fills only Review; Undo all and Keep all stay transparent", async () => {
-  const host = document.createElement("div");
-  await using _screen = await render(
-    <ChangedFilesBar summary={summary} onReview={() => {}} onUndo={() => {}} onKeep={() => {}} />,
-    { container: host },
+it("keeps Undo all and Keep all in the line's menu, off while the caller cannot run them", async () => {
+  const onUndo = vi.fn();
+  await using screen = await render(
+    <ChangedFilesBar summary={summary} onReview={() => {}} onUndo={onUndo} />,
   );
-  const button = (name: string) =>
-    [...host.querySelectorAll("button")].find((node) => node.textContent === name)!;
-  const fill = (name: string) => getComputedStyle(button(name)).backgroundColor;
 
-  expect(fill("Undo all")).toBe("rgba(0, 0, 0, 0)");
-  expect(fill("Keep all")).toBe("rgba(0, 0, 0, 0)");
-  expect(fill("Review")).not.toBe("rgba(0, 0, 0, 0)");
-  expect(getComputedStyle(button("Review")).borderTopColor).toBe("rgba(0, 0, 0, 0)");
-  expect(button("Review").getBoundingClientRect().height).toBe(
-    button("Undo all").getBoundingClientRect().height,
-  );
+  await screen.getByRole("button", { name: "More change actions" }).click();
+
+  await expect
+    .element(page.getByRole("menuitem", { name: "Keep all" }))
+    .toHaveAttribute("aria-disabled", "true");
+  await page.getByRole("menuitem", { name: "Undo all" }).click();
+  expect(onUndo).toHaveBeenCalledOnce();
 });
 
 function Expandable() {

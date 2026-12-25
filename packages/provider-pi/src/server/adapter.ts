@@ -49,6 +49,7 @@ import { parsePiCompactCommand, type PiCompactCommand } from "./commands.ts";
 import { mergeProviderInstanceEnvironment } from "@houston-app/provider-core/server/instanceEnvironment";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
+import { buildWorkspaceInstructions } from "@houston-app/provider-core/server/runtimeInstructions";
 import * as ProviderContinuationRequests from "@houston-app/provider-core/server/ProviderContinuationRequests";
 import {
   ProviderAdapterDriverCreateError,
@@ -515,6 +516,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           resolution?.managed === true,
         ),
         runtimeMode: input.runtimePolicy.runtimeMode,
+        workspaceInstructions: buildWorkspaceInstructions(input.runtimePolicy),
       });
       const scopedLaunch = yield* agentScope.wrap({
         command: options.settings.binaryPath || "pi",
@@ -654,6 +656,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
 
       const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
         Queue.offer(events, event).pipe(Effect.asVoid);
+      const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+        Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
 
       const updateProviderSession =
         /* Provider events include streaming deltas; avoid a span for each update. */
@@ -961,7 +965,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         updatedAt,
       });
 
-      const emitItemNode = (
+      const itemNodeEvent = (
         turn: ActivePiTurn,
         nativeItemId: string,
         kind: OrchestrationV2ExecutionNode["kind"],
@@ -969,37 +973,36 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         startedAt: DateTime.Utc,
         completedAt: DateTime.Utc | null,
         parentNativeItemId?: string,
-      ) =>
-        emit({
-          type: "node.updated",
-          driver: PI_PROVIDER,
-          node: {
-            id: idAllocator.derive.nodeFromProviderItem({
-              driver: PI_PROVIDER,
-              nativeItemId,
-            }),
-            threadId: turn.turnInput.threadId,
-            runId: turn.turnInput.runId,
-            parentNodeId:
-              parentNativeItemId === undefined
-                ? turn.turnInput.rootNodeId
-                : idAllocator.derive.nodeFromProviderItem({
-                    driver: PI_PROVIDER,
-                    nativeItemId: parentNativeItemId,
-                  }),
-            rootNodeId: turn.turnInput.rootNodeId,
-            kind,
-            status,
-            countsForRun: false,
-            providerThreadId: turn.turnInput.providerThread.id,
-            providerTurnId: turn.providerTurn.id,
-            nativeItemRef: providerRef(nativeItemId),
-            runtimeRequestId: null,
-            checkpointScopeId: null,
-            startedAt,
-            completedAt,
-          },
-        });
+      ): ProviderAdapter.ProviderAdapterV2ItemEvent => ({
+        type: "node.updated",
+        driver: PI_PROVIDER,
+        node: {
+          id: idAllocator.derive.nodeFromProviderItem({
+            driver: PI_PROVIDER,
+            nativeItemId,
+          }),
+          threadId: turn.turnInput.threadId,
+          runId: turn.turnInput.runId,
+          parentNodeId:
+            parentNativeItemId === undefined
+              ? turn.turnInput.rootNodeId
+              : idAllocator.derive.nodeFromProviderItem({
+                  driver: PI_PROVIDER,
+                  nativeItemId: parentNativeItemId,
+                }),
+          rootNodeId: turn.turnInput.rootNodeId,
+          kind,
+          status,
+          countsForRun: false,
+          providerThreadId: turn.turnInput.providerThread.id,
+          providerTurnId: turn.providerTurn.id,
+          nativeItemRef: providerRef(nativeItemId),
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt,
+          completedAt,
+        },
+      });
 
       const emitProviderRetry = Effect.fnUntraced(function* (
         turn: ActivePiTurn,
@@ -1042,7 +1045,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       ) {
         const emittedAt = yield* DateTime.now;
         const completedAt = status === "running" ? null : emittedAt;
-        yield* emitItemNode(
+        const node = itemNodeEvent(
           turn,
           compaction.nativeItemId,
           "system",
@@ -1050,19 +1053,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           compaction.startedAt,
           completedAt,
         );
-        yield* emit({
-          type: "turn_item.updated",
-          driver: PI_PROVIDER,
-          turnItem: {
-            ...baseItemFields(turn, compaction.nativeItemId, compaction.startedAt, emittedAt),
-            status,
-            title: compactionTitle(status),
-            completedAt,
-            type: "compaction",
+        yield* emitUpdate([
+          node,
+          {
+            type: "turn_item.updated",
             driver: PI_PROVIDER,
-            ...details,
+            turnItem: {
+              ...baseItemFields(turn, compaction.nativeItemId, compaction.startedAt, emittedAt),
+              status,
+              title: compactionTitle(status),
+              completedAt,
+              type: "compaction",
+              driver: PI_PROVIDER,
+              ...details,
+            },
           },
-        });
+        ]);
       });
 
       const emitStreamItem =
@@ -1074,7 +1080,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         ) {
           const emittedAt = yield* DateTime.now;
           const base = baseItemFields(turn, item.nativeItemId, item.startedAt, emittedAt);
-          yield* emitItemNode(
+          const node = itemNodeEvent(
             turn,
             item.nativeItemId,
             item.kind,
@@ -1087,7 +1093,49 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               driver: PI_PROVIDER,
               nativeItemId: item.nativeItemId,
             });
-            yield* emit({
+            yield* emitUpdate([
+              node,
+              {
+                type: "turn_item.updated",
+                driver: PI_PROVIDER,
+                turnItem: {
+                  ...base,
+                  status: streaming ? "running" : "completed",
+                  title: null,
+                  completedAt: streaming ? null : emittedAt,
+                  type: "assistant_message",
+                  messageId,
+                  text: item.text,
+                  streaming,
+                },
+              },
+              {
+                type: "message.updated",
+                driver: PI_PROVIDER,
+                message: {
+                  id: messageId,
+                  threadId: turn.turnInput.threadId,
+                  runId: turn.turnInput.runId,
+                  nodeId: idAllocator.derive.nodeFromProviderItem({
+                    driver: PI_PROVIDER,
+                    nativeItemId: item.nativeItemId,
+                  }),
+                  role: "assistant",
+                  text: item.text,
+                  attachments: [],
+                  streaming,
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  createdAt: item.startedAt,
+                  updatedAt: emittedAt,
+                },
+              },
+            ]);
+            return;
+          }
+          yield* emitUpdate([
+            node,
+            {
               type: "turn_item.updated",
               driver: PI_PROVIDER,
               turnItem: {
@@ -1095,48 +1143,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 status: streaming ? "running" : "completed",
                 title: null,
                 completedAt: streaming ? null : emittedAt,
-                type: "assistant_message",
-                messageId,
+                type: "reasoning",
                 text: item.text,
                 streaming,
               },
-            });
-            yield* emit({
-              type: "message.updated",
-              driver: PI_PROVIDER,
-              message: {
-                id: messageId,
-                threadId: turn.turnInput.threadId,
-                runId: turn.turnInput.runId,
-                nodeId: idAllocator.derive.nodeFromProviderItem({
-                  driver: PI_PROVIDER,
-                  nativeItemId: item.nativeItemId,
-                }),
-                role: "assistant",
-                text: item.text,
-                attachments: [],
-                streaming,
-                createdBy: "agent",
-                creationSource: "provider",
-                createdAt: item.startedAt,
-                updatedAt: emittedAt,
-              },
-            });
-            return;
-          }
-          yield* emit({
-            type: "turn_item.updated",
-            driver: PI_PROVIDER,
-            turnItem: {
-              ...base,
-              status: streaming ? "running" : "completed",
-              title: null,
-              completedAt: streaming ? null : emittedAt,
-              type: "reasoning",
-              text: item.text,
-              streaming,
             },
-          });
+          ]);
         });
 
       const scheduleStreamFlush =
@@ -1221,7 +1233,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             : "completed"
           : "running";
         const base = baseItemFields(turn, toolCallId, startedAt, emittedAt, parentToolCallId);
-        yield* emitItemNode(
+        const node = itemNodeEvent(
           turn,
           toolCallId,
           "tool_call",
@@ -1239,18 +1251,21 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           const exitCode =
             recordNumber(recordField(resultRecord, "structuredContent"), "exit_code") ??
             recordNumber(recordField(resultRecord, "details"), "exitCode");
-          yield* emit({
-            type: "turn_item.updated",
-            driver: PI_PROVIDER,
-            turnItem: {
-              ...shared,
-              title: toolName,
-              type: "command_execution",
-              input: recordString(args, "command") ?? "",
-              ...(outputText.length > 0 ? { output: outputText } : {}),
-              ...(exitCode === undefined ? {} : { exitCode }),
+          yield* emitUpdate([
+            node,
+            {
+              type: "turn_item.updated",
+              driver: PI_PROVIDER,
+              turnItem: {
+                ...shared,
+                title: toolName,
+                type: "command_execution",
+                input: recordString(args, "command") ?? "",
+                ...(outputText.length > 0 ? { output: outputText } : {}),
+                ...(exitCode === undefined ? {} : { exitCode }),
+              },
             },
-          });
+          ]);
           return;
         }
         if (toolName === "edit" || toolName === "write") {
@@ -1260,35 +1275,41 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               recordString(recordField(resultRecord, "details"), "patch") ??
               (isError && outputText.trim().length > 0 ? outputText : undefined);
             const newStr = toolName === "write" ? recordString(args, "content") : undefined;
-            yield* emit({
-              type: "turn_item.updated",
-              driver: PI_PROVIDER,
-              turnItem: {
-                ...shared,
-                title: toolName,
-                type: "file_change",
-                fileName,
-                ...(diffStr === undefined ? {} : { diffStr }),
-                ...(newStr === undefined ? {} : { newStr }),
+            yield* emitUpdate([
+              node,
+              {
+                type: "turn_item.updated",
+                driver: PI_PROVIDER,
+                turnItem: {
+                  ...shared,
+                  title: toolName,
+                  type: "file_change",
+                  fileName,
+                  ...(diffStr === undefined ? {} : { diffStr }),
+                  ...(newStr === undefined ? {} : { newStr }),
+                },
               },
-            });
+            ]);
             return;
           }
         }
         const output = piToolOutput(resultRecord, toolName);
-        yield* emit({
-          type: "turn_item.updated",
-          driver: PI_PROVIDER,
-          turnItem: {
-            ...shared,
-            title: toolName,
-            type: "dynamic_tool",
-            ...mcpToolPresentation({ toolName }),
-            toolName,
-            input: args ?? {},
-            ...(output === undefined ? {} : { output }),
+        yield* emitUpdate([
+          node,
+          {
+            type: "turn_item.updated",
+            driver: PI_PROVIDER,
+            turnItem: {
+              ...shared,
+              title: toolName,
+              type: "dynamic_tool",
+              ...mcpToolPresentation({ toolName }),
+              toolName,
+              input: args ?? {},
+              ...(output === undefined ? {} : { output }),
+            },
           },
-        });
+        ]);
         if (toolName === "subagent") {
           yield* emitSubagentTasks(turn, toolCallId, resultRecord, completed);
         }
@@ -1407,21 +1428,23 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           threadId: pending.node.threadId,
           runtimeRequest: pending.runtimeRequest,
         });
-        yield* emit({
-          type: "node.updated",
-          driver: PI_PROVIDER,
-          node: { ...pending.node, status: "cancelled", completedAt: resolvedAt },
-        });
-        yield* emit({
-          type: "turn_item.updated",
-          driver: PI_PROVIDER,
-          turnItem: {
-            ...pending.turnItem,
-            status: "cancelled",
-            completedAt: resolvedAt,
-            updatedAt: resolvedAt,
+        yield* emitUpdate([
+          {
+            type: "node.updated",
+            driver: PI_PROVIDER,
+            node: { ...pending.node, status: "cancelled", completedAt: resolvedAt },
           },
-        });
+          {
+            type: "turn_item.updated",
+            driver: PI_PROVIDER,
+            turnItem: {
+              ...pending.turnItem,
+              status: "cancelled",
+              completedAt: resolvedAt,
+              updatedAt: resolvedAt,
+            },
+          },
+        ]);
       });
 
       const cancelPendingPrompts = Effect.fn("PiAdapter.cancelPendingPrompts")(function* (
@@ -1440,19 +1463,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         message: string,
       ) {
         const emittedAt = yield* DateTime.now;
-        yield* emitItemNode(turn, nativeItemId, "system", "completed", emittedAt, emittedAt);
-        yield* emit({
-          type: "turn_item.updated",
-          driver: PI_PROVIDER,
-          turnItem: {
-            ...baseItemFields(turn, nativeItemId, emittedAt, emittedAt),
-            status: "completed",
-            completedAt: emittedAt,
-            title: message,
-            type: "system_notice",
-            message,
+        const node = itemNodeEvent(turn, nativeItemId, "system", "completed", emittedAt, emittedAt);
+        yield* emitUpdate([
+          node,
+          {
+            type: "turn_item.updated",
+            driver: PI_PROVIDER,
+            turnItem: {
+              ...baseItemFields(turn, nativeItemId, emittedAt, emittedAt),
+              status: "completed",
+              completedAt: emittedAt,
+              title: message,
+              type: "system_notice",
+              message,
+            },
           },
-        });
+        ]);
       });
 
       // Abort leaves queued steers and follow-ups for Pi's next prompt, and Pi before 0.86 starts them
@@ -1620,8 +1646,10 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           threadId,
           runtimeRequest,
         });
-        yield* emit({ type: "node.updated", driver: PI_PROVIDER, node });
-        yield* emit({ type: "turn_item.updated", driver: PI_PROVIDER, turnItem });
+        yield* emitUpdate([
+          { type: "node.updated", driver: PI_PROVIDER, node },
+          { type: "turn_item.updated", driver: PI_PROVIDER, turnItem },
+        ]);
         if (expiresAt !== null) {
           const now = yield* DateTime.now;
           pending.expirationFiber = yield* Effect.sleep(
@@ -1663,19 +1691,22 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           class: "provider_error",
           retryable: false,
         });
-        yield* emitItemNode(turn, nativeItemId, "system", "failed", emittedAt, emittedAt);
-        yield* emit({
-          type: "turn_item.updated",
-          driver: PI_PROVIDER,
-          turnItem: {
-            ...baseItemFields(turn, nativeItemId, emittedAt, emittedAt),
-            status: "failed",
-            title: extensionName,
-            completedAt: emittedAt,
-            type: "error",
-            failure,
+        const node = itemNodeEvent(turn, nativeItemId, "system", "failed", emittedAt, emittedAt);
+        yield* emitUpdate([
+          node,
+          {
+            type: "turn_item.updated",
+            driver: PI_PROVIDER,
+            turnItem: {
+              ...baseItemFields(turn, nativeItemId, emittedAt, emittedAt),
+              status: "failed",
+              title: extensionName,
+              completedAt: emittedAt,
+              type: "error",
+              failure,
+            },
           },
-        });
+        ]);
       });
 
       const listSessionEntries = (since: string | null, timeoutMs: number) =>
@@ -3068,21 +3099,23 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               threadId: pending.node.threadId,
               runtimeRequest: pending.runtimeRequest,
             });
-            yield* emit({
-              type: "node.updated",
-              driver: PI_PROVIDER,
-              node: { ...pending.node, status: "completed", completedAt: resolvedAt },
-            });
-            yield* emit({
-              type: "turn_item.updated",
-              driver: PI_PROVIDER,
-              turnItem: {
-                ...pending.turnItem,
-                status: "completed",
-                completedAt: resolvedAt,
-                updatedAt: resolvedAt,
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: PI_PROVIDER,
+                node: { ...pending.node, status: "completed", completedAt: resolvedAt },
               },
-            });
+              {
+                type: "turn_item.updated",
+                driver: PI_PROVIDER,
+                turnItem: {
+                  ...pending.turnItem,
+                  status: "completed",
+                  completedAt: resolvedAt,
+                  updatedAt: resolvedAt,
+                },
+              },
+            ]);
           },
           (effect, requestInput) =>
             effect.pipe(

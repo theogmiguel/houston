@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { useNavigate } from "@tanstack/react-router";
-import { PencilIcon, PlayIcon, Settings2Icon } from "lucide-react";
+import { ClockIcon, PencilIcon, PlayIcon, Settings2Icon } from "lucide-react";
 import { useState } from "react";
 import {
   AuthOrchestrationOperateScope,
@@ -24,14 +24,26 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { readEnvironmentScope } from "../../state/session";
 import { Switch } from "../ui/switch";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import {
+  AUTOMATION_ACTIONS_CLS,
+  AUTOMATION_NEXT_RUN_CLS,
+  DETAILS_SCROLL_LIST_CLS,
+} from "../ui/thread-details-recipes";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
-const STATUS_DOT_CLASS: Record<ScheduledTask["lastRunStatus"], string> = {
-  never: "bg-muted-foreground/40",
-  running: "bg-info",
-  succeeded: "bg-success",
-  failed: "bg-error",
+const STATUS_ICON_CLASS: Record<ScheduledTask["lastRunStatus"], string> = {
+  never: "text-muted-foreground",
+  running: "text-info",
+  succeeded: "text-muted-foreground",
+  failed: "text-destructive",
 };
+
+/** What a row says at rest: when it runs next, or why it will not. */
+function taskNextRun(task: ScheduledTask) {
+  if (task.blockedByPolicy !== undefined) return "blocked";
+  if (!task.enabled) return "paused";
+  return task.nextRunAt === null ? null : <ScheduledRelativeLabel value={task.nextRunAt} />;
+}
 
 function taskScheduleLine(task: ScheduledTask) {
   return (
@@ -123,43 +135,16 @@ export function ThreadAutomationsPanel(props: {
   };
 
   return (
-    <ThreadDetailsSection
-      headingId="thread-details-automations-heading"
-      title="Automations"
-      data-thread-automations-panel
-      actions={
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <ThreadDetailsControl
-                size="icon-xs"
-                variant="ghost"
-                part="icon"
-                aria-label="Manage scheduled tasks"
-                onClick={() =>
-                  void navigate({
-                    to: "/settings/scheduled-tasks",
-                    search: { environmentId: props.environmentId },
-                  })
-                }
-              >
-                <Settings2Icon className="size-3.5" />
-              </ThreadDetailsControl>
-            }
-          />
-          <TooltipPopup>Manage scheduled tasks</TooltipPopup>
-        </Tooltip>
-      }
-    >
-      <ul className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0">
+    <ThreadDetailsSection title="Automations" data-thread-automations-panel>
+      <ul className={DETAILS_SCROLL_LIST_CLS}>
         {boundTasks.map((task) => (
           <li
             key={task.id}
-            className="group flex min-h-7 items-center gap-2 rounded-md px-2 py-0.5 hover:bg-[var(--hover)]"
+            className="group flex min-h-7 items-center gap-2 rounded-md px-2 py-0.5 hover:bg-(--hover) max-phone:min-h-11 max-phone:px-4"
           >
-            <span
-              className={cn("size-1.5 shrink-0 rounded-full", STATUS_DOT_CLASS[task.lastRunStatus])}
+            <ClockIcon
               aria-hidden
+              className={cn("size-4 shrink-0", STATUS_ICON_CLASS[task.lastRunStatus])}
             />
             <Tooltip>
               <TooltipTrigger render={<div className="min-w-0 flex-1" />}>
@@ -170,7 +155,8 @@ export function ThreadAutomationsPanel(props: {
                 <p className="text-muted-foreground">{taskScheduleLine(task)}</p>
               </TooltipPopup>
             </Tooltip>
-            <span className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
+            <span className={AUTOMATION_NEXT_RUN_CLS}>{taskNextRun(task)}</span>
+            <span className={AUTOMATION_ACTIONS_CLS}>
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -181,7 +167,7 @@ export function ThreadAutomationsPanel(props: {
                       aria-label={`Edit ${task.title}`}
                       onClick={() =>
                         void navigate({
-                          to: "/settings/scheduled-tasks",
+                          to: "/settings/automations",
                           search: { environmentId: props.environmentId, taskId: task.id },
                         })
                       }
@@ -192,6 +178,29 @@ export function ThreadAutomationsPanel(props: {
                 />
                 <TooltipPopup>Edit automation</TooltipPopup>
               </Tooltip>
+              {task === boundTasks[0] ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <ThreadDetailsControl
+                        size="icon-xs"
+                        variant="ghost"
+                        part="icon"
+                        aria-label="Manage scheduled tasks"
+                        onClick={() =>
+                          void navigate({
+                            to: "/settings/automations",
+                            search: { environmentId: props.environmentId },
+                          })
+                        }
+                      >
+                        <Settings2Icon className="size-3.5" />
+                      </ThreadDetailsControl>
+                    }
+                  />
+                  <TooltipPopup>Manage scheduled tasks</TooltipPopup>
+                </Tooltip>
+              ) : null}
               {/* Webhook tasks need a request from their URL. */}
               {task.schedule.type === "webhook" ? null : (
                 <Tooltip>
@@ -217,6 +226,7 @@ export function ThreadAutomationsPanel(props: {
             </span>
             <Switch
               size="sm"
+              className="hidden group-focus-within:inline-flex group-hover:inline-flex pointer-coarse:inline-flex"
               checked={task.enabled}
               disabled={!canOperate || busyTaskId !== null}
               aria-label={task.enabled ? `Pause ${task.title}` : `Resume ${task.title}`}

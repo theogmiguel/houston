@@ -5,16 +5,12 @@ import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import {
-  PullRequestFilterOptionIcon,
-  type PullRequestFilterOption,
-} from "./PullRequestListFilters";
+import type { PullRequestFilterOption } from "./PullRequestListFilters";
 
 export function PullRequestCompactFilterMenu<Value extends string>({
   label,
   triggerIcon,
   triggerLabel,
-  outlined = false,
   iconOnly = false,
   value,
   options,
@@ -24,7 +20,6 @@ export function PullRequestCompactFilterMenu<Value extends string>({
   label: string;
   triggerIcon?: ReactNode;
   triggerLabel?: string;
-  outlined?: boolean;
   iconOnly?: boolean;
   value: Value;
   options: ReadonlyArray<PullRequestFilterOption<Value>>;
@@ -38,18 +33,12 @@ export function PullRequestCompactFilterMenu<Value extends string>({
       <MenuTrigger
         aria-label={triggerLabel || iconOnly ? `${label}: ${current.label}` : label}
         title={iconOnly ? `${label}: ${current.label}` : undefined}
-        render={
-          outlined ? (
-            <Button
-              variant="outline"
-              size={iconOnly ? "icon" : "default"}
-              className={iconOnly ? "max-phone:size-11" : "max-phone:h-11"}
-            />
-          ) : (
-            <Button variant="ghost-muted" size="sm" />
-          )
-        }
-        className={cn("min-w-0", className)}
+        render={<Button variant="ghost-muted" size="sm" />}
+        className={cn(
+          "min-w-0",
+          iconOnly ? "max-phone:size-11" : "max-phone:h-11 max-phone:-mx-0.5",
+          className,
+        )}
       >
         {iconOnly && current.Icon ? (
           <current.Icon aria-hidden className="size-4" />
@@ -76,7 +65,7 @@ export function PullRequestCompactFilterMenu<Value extends string>({
                 className="data-disabled:pointer-events-auto"
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <PullRequestFilterOptionIcon option={option} />
+                  {option.Icon ? <option.Icon aria-hidden className="size-3.5" /> : null}
                   {option.label}
                 </span>
               </MenuRadioItem>

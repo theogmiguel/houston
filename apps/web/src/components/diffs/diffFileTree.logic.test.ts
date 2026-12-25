@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildDiffFileTreeUpdates,
   diffFileTreeEntries,
+  diffFileTreeModel,
   orderDiffFilesLikeTree,
 } from "./diffFileTree.logic";
 
@@ -24,6 +25,15 @@ describe("diffFileTreeEntries", () => {
       { path: "CLAUDE.md", status: "modified" },
       { path: "AGENTS.md", status: "modified" },
       { path: "docs/new.md", status: "added" },
+    ]);
+  });
+});
+
+describe("diffFileTreeModel", () => {
+  it("returns the directory paths it already collects for its collision check", () => {
+    expect(diffFileTreeModel(["src/a.ts", "src/lib/b.ts", "README.md"]).directoryPaths).toEqual([
+      "src/",
+      "src/lib/",
     ]);
   });
 });

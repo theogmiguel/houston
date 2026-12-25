@@ -3,4 +3,8 @@ export {
   OPENCODE_PROVIDER,
   OPENCODE_SDK_PROTOCOL,
 } from "./server/adapter.ts";
-export { OPENCODE_2_STILL_STOPPING, houstonMcpServerName } from "./server/v2/adapter.ts";
+export {
+  OPENCODE_2_RESULT_NEEDS_MCP,
+  OPENCODE_2_STILL_STOPPING,
+  houstonMcpServerName,
+} from "./server/v2/adapter.ts";

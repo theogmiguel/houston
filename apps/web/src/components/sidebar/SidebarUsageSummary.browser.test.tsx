@@ -140,15 +140,8 @@ describe("the Usage button", () => {
     expect(usage.right).toBeLessThanOrEqual(theme.left);
   });
 
-  it("opens Settings ▸ Usage on a desktop", async () => {
-    await using _env = await enter();
-    await using screen = await showFooter([]);
-    await userEvent.click(usageButton(screen));
-    await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/settings/usage"));
-  });
-
-  it("opens the Usage page on a phone", async () => {
-    await using _env = await enter({ phone: true });
+  it.each([false, true])("opens the Usage page (phone: %s)", async (phone) => {
+    await using _env = await enter({ phone });
     await using screen = await showFooter([]);
     await userEvent.click(usageButton(screen));
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe("/usage"));

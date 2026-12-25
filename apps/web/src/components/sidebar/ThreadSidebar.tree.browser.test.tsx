@@ -153,7 +153,7 @@ const cardsOf = (root: ParentNode, id: string) =>
   root.querySelector<HTMLElement>(`[data-workspace-key="${id}"] [data-workspace-guide]`);
 
 describe("sidebar tree: workspace row", () => {
-  it("is a 24px regular muted row with a chevron that stays put, and the workspace on screen takes primary ink", async () => {
+  it("is a 28px regular muted row with a chevron that stays put, and the workspace on screen takes primary ink", async () => {
     await page.viewport(1440, 900);
     await using screen = await render(
       tree([
@@ -163,7 +163,7 @@ describe("sidebar tree: workspace row", () => {
     );
     const onScreen = workspaceRow(screen.container, "w1");
     const other = workspaceRow(screen.container, "w2");
-    expect(rect(onScreen).height).toBe(24);
+    expect(rect(onScreen).height).toBe(28);
     const name = (row: HTMLElement) => row.querySelector<HTMLElement>("[data-workspace-name]")!;
     expect(getComputedStyle(name(other)).fontSize).toBe("12px");
     expect(Number(getComputedStyle(name(other)).fontWeight)).toBe(400);
@@ -185,7 +185,7 @@ describe("sidebar tree: workspace row", () => {
     expect(getComputedStyle(name("w1")).color).not.toBe(getComputedStyle(name("w2")).color);
   });
 
-  it("shows the count and dot only while collapsed, and keeps the empty label on the right", async () => {
+  it("shows only the needs-you dot while collapsed, without a count or empty label", async () => {
     await page.viewport(1440, 900);
     const busy = section("w1", [thread("a"), needsYou()]);
     const empty = section("w2", []);
@@ -193,16 +193,14 @@ describe("sidebar tree: workspace row", () => {
       tree([{ value: busy, overrides: { collapsed: true } }, { value: empty }]),
     );
     const collapsed = workspaceRow(screen.container, "w1");
-    const count = collapsed.querySelector<HTMLElement>("[data-heading-count]")!;
-    expect(count.textContent).toBe("2");
-    expect(collapsed.querySelector("[data-needs-you-dot]")).not.toBeNull();
-    expect(rect(count).right).toBeCloseTo(rect(collapsed).right - 8, 0);
+    expect(collapsed.querySelector("[data-heading-count]")).toBeNull();
+    const dot = collapsed.querySelector<HTMLElement>("[data-needs-you-dot]")!;
+    expect(dot).not.toBeNull();
+    expect(rect(dot).right).toBeCloseTo(rect(collapsed).right - 8, 0);
 
     const emptyRow = workspaceRow(screen.container, "w2");
-    const label = [...emptyRow.querySelectorAll<HTMLElement>("span")].find(
-      (node) => node.textContent === "empty",
-    )!;
-    expect(rect(label).right).toBeCloseTo(rect(emptyRow).right - 8, 0);
+    expect(emptyRow.querySelector("[data-heading-trailing]")).toBeNull();
+    expect(emptyRow.textContent).not.toContain("empty");
 
     await screen.rerender(tree([{ value: busy }, { value: empty }]));
     expect(workspaceRow(screen.container, "w1").querySelector("[data-heading-count]")).toBeNull();
@@ -211,48 +209,15 @@ describe("sidebar tree: workspace row", () => {
 });
 
 describe("sidebar tree: guides and alignment", () => {
-  it("hangs a workspace's cards from a guide line under the chevron's centre", async () => {
+  it("indents a workspace's cards under its heading with no guide line", async () => {
     await page.viewport(1440, 900);
     await using screen = await render(
       tree([{ value: section("w1", [thread("a"), thread("b")]), overrides: { open: true } }]),
     );
     const cards = cardsOf(screen.container, "w1")!;
-    const [first, last] = screen.container.querySelectorAll<HTMLElement>("[data-workspace-rail]");
-    const chevron = workspaceRow(screen.container, "w1").querySelector<HTMLElement>(
-      "[data-workspace-chevron-box]",
-    )!;
-    const chevronCentre = rect(chevron).left + rect(chevron).width / 2;
-    // The 1px line ends on the chevron's centre.
-    expect(rect(first!).left + 1).toBeCloseTo(chevronCentre, 0);
-    expect(rect(first!).left).toBeCloseTo(rect(cards).left, 0);
     const card = screen.container.querySelector<HTMLElement>("[data-thread-key]")!;
     expect(rect(card).left - rect(cards).left).toBeCloseTo(7, 0);
-    expect(rect(card).height).toBe(76);
-    // The line starts under the heading and runs unbroken into the next card's branch.
-    expect(rect(first!).top).toBeCloseTo(rect(cards).top, 0);
-    expect(rect(last!).top).toBeLessThanOrEqual(rect(first!).bottom);
-    // Only the last card's branch ends the line.
-    expect(first!.children).toHaveLength(2);
-    expect(last!.children).toHaveLength(1);
-  });
-
-  it("bends each branch into the middle of its card, on the default layout's title line", async () => {
-    await page.viewport(1440, 900);
-    await using screen = await render(
-      tree([{ value: section("w1", [thread("a"), thread("b")]), overrides: { open: true } }]),
-    );
-    for (const title of ["a", "b"]) {
-      const card = screen.container.querySelector<HTMLElement>(`[data-thread-key$="${title}"]`)!;
-      const branch = card.closest<HTMLElement>("[data-workspace-branch]")!;
-      const elbow = branch.querySelector<HTMLElement>("[data-workspace-elbow]")!;
-      const titleText = [...card.querySelectorAll<HTMLElement>("button")].find(
-        (button) => button.textContent === title,
-      )!;
-      const titleMiddle = rect(titleText).top + rect(titleText).height / 2;
-      expect(Math.abs(rect(elbow).bottom - titleMiddle)).toBeLessThanOrEqual(1.5);
-      expect(rect(elbow).bottom).toBeCloseTo(rect(card).top + rect(card).height / 2, 0);
-      expect(rect(elbow).right).toBeCloseTo(rect(card).left, 0);
-    }
+    expect(screen.container.querySelector("[data-workspace-rail]")).toBeNull();
   });
 
   it("draws a placeholder icon for a Lucide name this build does not have", async () => {
@@ -273,7 +238,7 @@ describe("sidebar tree: guides and alignment", () => {
       .not.toBeNull();
   });
 
-  it("draws a monogram in its color and an emoji with a neutral guide line", async () => {
+  it("draws a monogram and an emoji as the workspace icon", async () => {
     await page.viewport(1440, 900);
     await using screen = await render(
       tree([
@@ -288,49 +253,48 @@ describe("sidebar tree: guides and alignment", () => {
     const within = (id: string, selector: string) =>
       screen.container.querySelector<HTMLElement>(`[data-workspace-key="${id}"] ${selector}`)!;
     expect(within("mono", "[data-workspace-icon] text").textContent).toBe("CD");
-    expect(within("mono", "[data-workspace-rail]").className).toContain("--workspace-amber");
+    expect(within("mono", "[data-workspace-icon] svg").getAttribute("class")).toContain(
+      "--workspace-amber",
+    );
     expect(within("emoji", "[data-workspace-icon]").textContent).toBe("🚀");
-    expect(within("emoji", "[data-workspace-rail]").className).toContain("text-sidebar-foreground");
   });
 
-  it("draws the guide line neutral without an icon and in the icon's color with one", async () => {
+  it("concentrates the icon color in its badge, updating immediately when changed", async () => {
     await page.viewport(1440, 900);
+    const plain = section("plain", [thread("a")]);
+    const colored = section("colored", [thread("b")], {
+      icon: { kind: "lucide", name: "rocket", color: "violet" },
+    });
     await using screen = await render(
-      tree([
-        { value: section("plain", [thread("a")]), overrides: { open: true } },
-        {
-          value: section("colored", [thread("b")], {
-            icon: { kind: "lucide", name: "rocket", color: "violet" },
-          }),
-        },
-      ]),
+      tree([{ value: plain, overrides: { open: true } }, { value: colored }]),
     );
-    const railOf = (id: string) =>
-      screen.container.querySelector<HTMLElement>(
-        `[data-workspace-key="${id}"] [data-workspace-rail]`,
-      )!;
-    expect(railOf("plain").className).toContain("text-sidebar-foreground");
-    expect(railOf("plain").className).toContain("opacity-40");
-    expect(railOf("colored").className).toContain("--workspace-violet");
-    expect(railOf("colored").className).toContain("opacity-45");
-    expect(getComputedStyle(railOf("colored")).color).not.toBe(
-      getComputedStyle(railOf("plain")).color,
-    );
-    const icon = screen.container.querySelector(
-      `[data-workspace-key="colored"] [data-workspace-icon] svg`,
-    );
+    const badge = screen.container.querySelector<HTMLElement>(
+      `[data-workspace-key="colored"] [data-workspace-icon] > span`,
+    )!;
+    expect(badge.className).toContain("--workspace-violet");
     await expect
-      .poll(
-        () =>
-          icon ??
-          screen.container.querySelector(
-            `[data-workspace-key="colored"] [data-workspace-icon] svg`,
-          ),
+      .poll(() =>
+        screen.container.querySelector(`[data-workspace-key="colored"] [data-workspace-icon] svg`),
       )
       .not.toBeNull();
     expect(
       screen.container.querySelector(`[data-workspace-key="plain"] [data-workspace-icon]`),
     ).toBeNull();
+
+    // Regression: memoized SidebarWorkspaceGroup must repaint immediately when only `section.icon` changes.
+    await screen.rerender(
+      tree([
+        { value: plain, overrides: { open: true } },
+        {
+          value: { ...colored, icon: { kind: "lucide", name: "rocket", color: "teal" } },
+        },
+      ]),
+    );
+    expect(
+      screen.container.querySelector<HTMLElement>(
+        `[data-workspace-key="colored"] [data-workspace-icon] > span`,
+      )!.className,
+    ).toContain("--workspace-teal");
   });
 
   it("keeps a card's right edge on the heading row's, at every rail width", async () => {
@@ -380,17 +344,17 @@ describe("sidebar tree: hover and focus", () => {
     expect(rect(more).right).toBeLessThanOrEqual(rect(row).right + 0.5);
   });
 
-  it("hides the collapsed count while the actions are shown, without toggling display", async () => {
+  it("hides the collapsed needs-you dot while the actions are shown, without toggling display", async () => {
     await page.viewport(1440, 900);
     await using screen = await render(
-      tree([{ value: section("w1", [thread("a")]), overrides: { collapsed: true } }]),
+      tree([{ value: section("w1", [needsYou()]), overrides: { collapsed: true } }]),
     );
     const row = workspaceRow(screen.container, "w1");
-    const count = row.querySelector<HTMLElement>("[data-heading-trailing]")!;
-    expect(getComputedStyle(count).opacity).toBe("1");
+    const trailing = row.querySelector<HTMLElement>("[data-heading-trailing]")!;
+    expect(getComputedStyle(trailing).opacity).toBe("1");
     await userEvent.hover(row);
-    await expect.poll(() => getComputedStyle(count).opacity).toBe("0");
-    expect(getComputedStyle(count).display).not.toBe("none");
+    await expect.poll(() => getComputedStyle(trailing).opacity).toBe("0");
+    expect(getComputedStyle(trailing).display).not.toBe("none");
   });
 
   it("draws keyboard focus as the inset ring on the row's button", async () => {

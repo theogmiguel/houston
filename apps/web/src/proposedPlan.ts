@@ -1,51 +1,5 @@
-import {
-  stripDisplayedPlanMarkdown,
-  proposedPlanTitle,
-} from "@houston-app/shared/proposedPlanText";
-
-const LINE_BREAK = /\r?\n/;
-
-export function buildCollapsedProposedPlanPreviewMarkdown(
-  planMarkdown: string,
-  options?: {
-    maxLines?: number;
-  },
-): string {
-  const maxLines = options?.maxLines ?? 8;
-  const lines = stripDisplayedPlanMarkdown(planMarkdown)
-    .trimEnd()
-    .split(LINE_BREAK)
-    .map((line) => line.trimEnd());
-  const previewLines: string[] = [];
-  let visibleLineCount = 0;
-  let hasMoreContent = false;
-
-  for (const line of lines) {
-    const isVisibleLine = line.trim().length > 0;
-    if (isVisibleLine && visibleLineCount >= maxLines) {
-      hasMoreContent = true;
-      break;
-    }
-    previewLines.push(line);
-    if (isVisibleLine) {
-      visibleLineCount += 1;
-    }
-  }
-
-  while (previewLines.length > 0 && previewLines.at(-1)?.trim().length === 0) {
-    previewLines.pop();
-  }
-
-  if (previewLines.length === 0) {
-    return proposedPlanTitle(planMarkdown) ?? "Plan preview unavailable.";
-  }
-
-  if (hasMoreContent) {
-    previewLines.push("", "...");
-  }
-
-  return previewLines.join("\n");
-}
+import { unwrapSkillBlocks } from "@houston-app/shared/composerSkillBlock";
+import { proposedPlanTitle } from "@houston-app/shared/proposedPlanText";
 
 const PLAN_TITLE_PUNCTUATION = /[`'".,!?()[\]{}]+/g;
 const NON_ALPHANUMERIC_RUN = /[^a-z0-9]+/g;
@@ -70,7 +24,8 @@ export function resolvePlanFollowUpSubmission(input: { draftText: string; planMa
   text: string;
   interactionMode: "default" | "plan";
 } {
-  const trimmedDraftText = input.draftText.trim();
+  // An expanded skill goes out as its text, not as the fenced block that kept it editable.
+  const trimmedDraftText = unwrapSkillBlocks(input.draftText).trim();
   if (trimmedDraftText.length > 0) {
     return {
       text: trimmedDraftText,

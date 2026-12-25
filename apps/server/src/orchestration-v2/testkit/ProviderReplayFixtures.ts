@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import type * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import { checkpointWorkspace } from "@houston-app/provider-testing/replayWorkspace";
 import { readProviderReplayTranscript } from "@houston-app/provider-testing/replayTranscript";
@@ -105,6 +106,8 @@ export interface ReplayFixtureRun<
   WorkspaceError = never,
 > extends ReplayFixtureCase {
   readonly harness: OrchestratorV2ProviderReplayHarness<Transcript, Error>;
+  /** Houston: the replay's database, for a test that reads its rows; in memory when absent. */
+  readonly databaseLayer?: typeof SqlitePersistence.layerMemory;
   /** Rewrites recorded workspace paths to the replay workspace, for drivers that record them. */
   readonly materializeWorkspace?: (
     transcript: ProviderReplayTranscript,
@@ -148,11 +151,10 @@ const runFixtureProvider = Effect.fn("runOrchestratorReplayFixture")(function* <
     },
   };
 
-  const result = yield* runOrchestratorV2ProviderReplayScenario(
-    scenario,
-    input.harness,
-    input.driver.runContinuationWorker === true ? { runContinuationWorker: true } : {},
-  ).pipe(provideDeterministicTestRuntime);
+  const result = yield* runOrchestratorV2ProviderReplayScenario(scenario, input.harness, {
+    ...(input.driver.runContinuationWorker === true ? { runContinuationWorker: true } : {}),
+    ...(input.databaseLayer === undefined ? {} : { databaseLayer: input.databaseLayer }),
+  }).pipe(provideDeterministicTestRuntime);
   input.driver.assertOutput(result, transcript);
   assertProviderNativeSubagentRootTurns(result);
   const expectedAbsentWorkspacePaths = input.driver.expectedAbsentWorkspacePaths;

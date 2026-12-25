@@ -9,7 +9,9 @@ import {
   CheckpointScopeId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -1313,6 +1315,113 @@ const restartCancelledWorkSurvivesStaleRunUpdate = Effect.gen(function* () {
   assert.deepEqual(updated?.restartCancelledBackgroundWork, work);
 });
 
+/** The events of a run that was asked for a result, in the order the server writes them. */
+const runResultEvents = (input: {
+  readonly name: string;
+  readonly run: OrchestrationV2Run;
+  readonly occurredAt: DateTime.Utc;
+}) => {
+  const event = (name: string, type: string, payload: unknown) =>
+    ({
+      id: EventId.make(`event:${input.name}:${name}`),
+      type,
+      threadId: input.run.threadId,
+      runId: input.run.id,
+      providerInstanceId,
+      occurredAt: input.occurredAt,
+      payload,
+    }) as unknown as OrchestrationV2DomainEvent;
+  const asked = { ...input.run, outputSchema: { type: "object" }, outputOfRunId: input.run.id };
+  return [
+    event("asked", "run.updated", asked),
+    event("rejected", "run.output-rejected", { runId: input.run.id, rejections: 1 }),
+    event("failed", "run.output-failed", {
+      runId: input.run.id,
+      error: {
+        kind: "not_submitted",
+        message: "The run ended 2 times without calling houston_submit_output",
+        limit: 2,
+        failedAt: "2026-12-13T00:00:00.000Z",
+      },
+    }),
+    // A lifecycle writer holds the run as it was before the result events.
+    event("stale", "run.updated", { ...asked, status: "completed", completedAt: input.occurredAt }),
+  ];
+};
+
+const runResultReplaysAgree = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = yield* addRolledBackRecoveryCandidate("run-result-replay");
+  const before = yield* store.getThreadProjection(threadId);
+  const events = runResultEvents({
+    name: "run-result-replay",
+    run: before.runs[0]!,
+    occurredAt: yield* DateTime.now,
+  });
+
+  const replayed = events.reduce(ProjectionStore.applyToProjection, before).runs[0]!;
+  for (const event of events) yield* store.apply(event);
+  const stored = (yield* store.getThreadProjection(threadId)).runs[0]!;
+
+  for (const projected of [replayed, stored]) {
+    assert.deepEqual(projected.outputSchema, { type: "object" });
+    assert.equal(projected.outputOfRunId, before.runs[0]!.id);
+    assert.equal(projected.outputRejections, 1);
+    assert.equal(projected.outputError?.kind, "not_submitted");
+    assert.equal(projected.outputError?.limit, 2);
+    assert.isUndefined(projected.output);
+    assert.equal(projected.status, "completed");
+  }
+});
+
+const runResultSurvivesStaleRunUpdate = Effect.gen(function* () {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const threadId = yield* addRolledBackRecoveryCandidate("run-result-stale-update");
+  const run = (yield* store.getThreadProjection(threadId)).runs[0]!;
+  const now = yield* DateTime.now;
+  const event = (name: string, type: string, payload: unknown) =>
+    store.apply({
+      id: EventId.make(`event:run-result-stale-update:${name}`),
+      type,
+      threadId,
+      runId: run.id,
+      providerInstanceId,
+      occurredAt: now,
+      payload,
+    } as never);
+  yield* event("asked", "run.updated", { ...run, outputSchema: { type: "object" } });
+  yield* event("rejected", "run.output-rejected", { runId: run.id, rejections: 1 });
+  const output = { value: { verdict: "merge" }, submittedAt: "2026-12-13T00:00:00.000Z" };
+  yield* event("submitted", "run.output-submitted", { runId: run.id, output });
+  const error = {
+    message: "The result was rejected 5 times",
+    rejections: 5,
+    limit: 5,
+    failedAt: "2026-12-13T00:00:00.000Z",
+  };
+  yield* event("exhausted", "run.output-rejected", { runId: run.id, rejections: 5, error });
+
+  // Lifecycle writers hold the run as it was when the turn started, before any of it.
+  yield* event("stale", "run.updated", {
+    ...run,
+    outputSchema: { type: "object" },
+    output: { value: { verdict: "older" }, submittedAt: "2026-12-12T00:00:00.000Z" },
+    outputRejections: 1,
+    status: "completed",
+    completedAt: now,
+  });
+
+  const stored = (yield* store.getThreadProjection(threadId)).runs[0]!;
+  assert.equal(stored.status, "completed");
+  assert.deepEqual(stored.output, output);
+  assert.equal(stored.outputRejections, 5);
+  assert.deepEqual(stored.outputError, error);
+  const [read] = (yield* store.getThreadRecords(threadId, ["runs"], { runIds: [run.id] })).runs;
+  assert.deepEqual(read?.output, output);
+  assert.equal(read?.outputRejections, 5);
+  assert.deepEqual(read?.outputError, error);
+});
+
 const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
   const now = yield* DateTime.now;
@@ -2343,9 +2452,8 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
 );
 
 // The window keeps a row only through one of its branches. This thread holds a kept row and a
-// dropped row at each branch boundary: a todo list of a settled run reached by a window item, a
-// pending request, a live subagent and a live provider turn, and one reached by none of those,
-// which the live-node seed still keeps.
+// dropped row at each branch boundary: a stale todo list reached by a window item, a pending
+// request, a live subagent and a live provider turn, and one reached by none.
 it.effect("keeps exactly the rows the window's branches reach", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -3366,20 +3474,15 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
       "node:rich-window:02-request:root",
       "node:rich-window:03-subagent:root",
       "node:rich-window:04-provider-turn:root",
-      "node:rich-window:05-none:root",
-      "node:rich-window:06-newest-todo:root",
       "node:rich-window:07-live:root",
       "node:rich-window:12-live-turn:root",
       "node:rich-window:todo-1",
       "node:rich-window:todo-2",
       "node:rich-window:todo-3",
       "node:rich-window:todo-4",
-      "node:rich-window:todo-5",
-      "node:rich-window:todo-6",
     ]);
     assert.deepEqual(ids(window.subagents), [
       "subagent:rich-window:live",
-      "subagent:rich-window:old",
       "subagent:rich-window:window",
     ]);
     assert.deepEqual(ids(window.providerSessions), [
@@ -3389,19 +3492,16 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
     assert.deepEqual(ids(window.providerThreads), [
       "provider-thread:rich-window:active",
       "provider-thread:rich-window:cohort",
-      "provider-thread:rich-window:dropped",
       "provider-thread:rich-window:latest",
       "provider-thread:rich-window:owned",
     ]);
     assert.deepEqual(ids(window.providerTurns), [
       "provider-turn:rich-window:cohort",
       "provider-turn:rich-window:live",
-      "provider-turn:rich-window:old",
       "provider-turn:rich-window:on-node",
     ]);
     assert.deepEqual(ids(window.runtimeRequests), [
       "request:rich-window:cohort-turn",
-      "request:rich-window:old",
       "request:rich-window:on-node",
       "request:rich-window:pending",
     ]);
@@ -3416,20 +3516,13 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
     assert.deepEqual(ids(window.plans), [
       "plan:rich-window:1",
       "plan:rich-window:10",
-      "plan:rich-window:2",
-      "plan:rich-window:3",
-      "plan:rich-window:4",
-      "plan:rich-window:5",
       "plan:rich-window:6",
       "plan:rich-window:9",
     ]);
     assert.deepEqual(ids(window.checkpointScopes), [
       "scope:rich-window:01-baseline",
-      "scope:rich-window:02-newest-a",
-      "scope:rich-window:03-newest-b",
       "scope:rich-window:04-request-node",
       "scope:rich-window:05-cohort",
-      "scope:rich-window:06-dropped",
     ]);
     assert.deepEqual(ids(window.checkpoints), [
       "checkpoint:rich-window:baseline",
@@ -3438,9 +3531,6 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
       "checkpoint:rich-window:cohort",
       "checkpoint:rich-window:window-node",
       "checkpoint:rich-window:newest-window",
-      "checkpoint:rich-window:low",
-      "checkpoint:rich-window:error",
-      "checkpoint:rich-window:null-ordinal",
     ]);
     assert.deepEqual(ids(window.contextHandoffs), [
       "handoff:rich-window:ready",
@@ -3452,7 +3542,7 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
       "transfer:rich-window:handoff",
     ]);
 
-    // The command read keeps the settled run's todo node, as the window's live seed does.
+    // Only the window excludes the settled run's todo node: the command read keeps it.
     const commandNodes = (yield* store.getThreadRecords(threadId, ["nodes"], {
       omitSettledLeafNodes: true,
     })).nodes;
@@ -3471,8 +3561,8 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
     assert.include(ids(required.runs), "run:rich-window:08-required");
     assert.include(ids(required.nodes), "node:rich-window:08-required:root");
 
-    // Marking the todo node completed takes it out of the live seed: the window no longer
-    // keeps it through that branch.
+    // Marking the stale todo node completed changes no row of the window: it was never kept
+    // for being live, only through the branches above.
     yield* sql`
       UPDATE orchestration_v2_projection_nodes
       SET status = 'completed',
@@ -3484,7 +3574,7 @@ it.effect("keeps exactly the rows the window's branches reach", () =>
       userTurnLimit: 1,
       deferWork: true,
     })).projection;
-    assert.notInclude(ids(afterCompletion.nodes), "node:rich-window:todo-5");
+    assert.deepEqual(afterCompletion, window);
 
     // The same todo list under a running run is live work: the node and its active plan stay.
     yield* sql`
@@ -4564,6 +4654,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
   it.effect(
     "keeps restart-cancelled work through a stale run.updated",
     () => restartCancelledWorkSurvivesStaleRunUpdate,
+  );
+  it.effect(
+    "keeps a run's result, rejections and error through a stale run.updated",
+    () => runResultSurvivesStaleRunUpdate,
+  );
+
+  it.effect(
+    "applies a run's result events the same in memory as in the stored projection",
+    () => runResultReplaysAgree,
   );
   it.effect("records restart-cancelled work without regressing a run that completed since", () =>
     Effect.gen(function* () {

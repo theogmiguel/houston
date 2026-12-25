@@ -1,6 +1,5 @@
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { RUNNING_INK_CLS } from "../ui/work-log-recipes";
-import { Text } from "../ui/text";
 import { AgentElapsed } from "./AgentElapsed";
 import {
   projectedSubagentsToRuntime,
@@ -25,15 +24,8 @@ import {
 } from "@houston-app/client-runtime/handoff";
 import {
   formatSubagentDisplayTitle,
-  resolveSubagentMetadata,
   subagentDetailPreview,
 } from "@houston-app/client-runtime/state/subagent-display";
-import {
-  AGENT_GROUP_ROW_CLS,
-  AGENT_GROUP_ROW_INTERACTIVE_CLS,
-  AgentGroupRowText,
-  AgentGroupRowTrailing,
-} from "../ui/agent-group-card";
 import {
   ProviderDriverKind,
   type ModelSelection,
@@ -53,11 +45,8 @@ import type { TimestampFormat } from "@houston-app/contracts/settings";
 import type { MessageDeliveryQueueHoldReason } from "@houston-app/contracts/houston/messageDelivery";
 import {
   BotIcon,
-  CircleCheckIcon,
   ChevronRightIcon,
-  CircleDashedIcon,
   CircleStopIcon,
-  CircleXIcon,
   ArrowRightLeftIcon,
   ArrowRightIcon,
   EraserIcon,
@@ -91,8 +80,6 @@ export function V2LifecycleRow(props: {
   readonly resourceSummary?: boolean | undefined;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
   readonly onOpenThread: (threadId: ThreadId) => void;
-  /** `card` draws a subagent as a two-line row inside a subagent group card. */
-  readonly subagentLayout?: "line" | "card" | undefined;
 }) {
   const { item } = props;
   if (item.type === "run_interrupt_result") {
@@ -182,7 +169,6 @@ export function V2LifecycleRow(props: {
         threadId={item.childThreadId}
         remote={item.remoteChild}
         onOpenThread={props.onOpenThread}
-        layout={props.subagentLayout ?? "line"}
       />
     );
   }
@@ -241,7 +227,7 @@ function SubagentAvatar({
       style={plain ? color.style : undefined}
       className={cn(
         plain
-          ? "relative inline-flex size-4 shrink-0 items-center justify-center"
+          ? "relative inline-flex size-3.5 shrink-0 items-center justify-center"
           : "relative inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted ring-2 ring-background",
         className,
       )}
@@ -333,33 +319,6 @@ export function EnvironmentSubagentAvatar({
   );
 }
 
-function SubagentModelLabel(props: {
-  environmentId: EnvironmentId;
-  providerInstanceId: ProviderInstanceId;
-  model: string | null;
-  modelSelection?: OrchestrationV2Subagent["modelSelection"];
-  /** Prefix the model with the name of the provider instance that runs it. */
-  withProvider?: boolean;
-}) {
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId));
-  const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
-  if (props.model === null && props.modelSelection === undefined) return null;
-  const provider = providers?.find(
-    (candidate) => candidate.instanceId === props.providerInstanceId,
-  );
-  const { modelLabel } = resolveSubagentMetadata({
-    model: props.model,
-    modelSelection: props.modelSelection,
-    provider,
-  });
-  const derived = deriveProviderInstanceEntries(providers ?? []);
-  const providerName = (settings ? brandProviderInstanceEntries(derived, settings) : derived).find(
-    (entry) => entry.instanceId === props.providerInstanceId,
-  )?.displayName;
-  const label = props.withProvider && providerName ? `${providerName} · ${modelLabel}` : modelLabel;
-  return <span className="shrink-0 truncate text-xs text-muted-foreground">{label}</span>;
-}
-
 const NOTIFICATION_OUTCOME_STATUS: Record<
   OrchestrationV2Notification["outcome"],
   OrchestrationV2TurnItem["status"] | null
@@ -448,7 +407,6 @@ function SubagentTimelineLink(props: {
   /** The thread in a linked environment that runs this task, when it runs there. */
   readonly remote?: OrchestrationV2RemoteTaskChild | undefined;
   readonly onOpenThread: (threadId: ThreadId) => void;
-  readonly layout?: "line" | "card";
   readonly event?: {
     readonly status: OrchestrationV2TurnItem["status"] | null;
     readonly label: string;
@@ -481,50 +439,13 @@ function SubagentTimelineLink(props: {
     startedAt: isoOrNull(agent?.startedAt ?? props.startedAt),
     completedAt: isoOrNull(agent?.completedAt ?? props.completedAt),
   };
-  const StatusIcon = running
-    ? CircleDashedIcon
-    : failed
-      ? CircleXIcon
-      : status === "completed"
-        ? CircleCheckIcon
-        : CircleStopIcon;
-  const cardContent = (
-    <>
-      <EnvironmentSubagentAvatar
-        environmentId={props.parentRef.environmentId}
-        providerInstanceId={props.providerInstanceId}
-        driver={props.driver}
-        remote={remote}
-        status={liveStatus}
-      />
-      <AgentGroupRowText
-        title={props.title}
-        meta={
-          <SubagentModelLabel
-            withProvider
-            environmentId={remote?.environmentId ?? props.parentRef.environmentId}
-            providerInstanceId={props.providerInstanceId}
-            model={agent?.model ?? null}
-            modelSelection={agent?.modelSelection}
-          />
-        }
-        detail={
-          subagentDetailPreview({
-            status: liveStatus,
-            result: agent?.result ?? props.result,
-            progress: agent?.progress ?? props.progress,
-          }) ??
-          workflowAgents ??
-          statusLabel
-        }
-      />
-      <AgentGroupRowTrailing elapsed={<SubagentElapsed agent={timing} />} opens={open !== null} />
-    </>
-  );
-  const card = props.layout === "card";
-  const content = card ? (
-    cardContent
-  ) : (
+  const preview =
+    subagentDetailPreview({
+      status: liveStatus,
+      result: agent?.result ?? props.result,
+      progress: agent?.progress ?? props.progress,
+    }) ?? workflowAgents;
+  const content = (
     <>
       <EnvironmentSubagentAvatar
         plain
@@ -533,36 +454,21 @@ function SubagentTimelineLink(props: {
         driver={props.driver}
         remote={remote}
       />
-      <span className="min-w-0 flex-1 truncate text-headline text-foreground">{props.title}</span>
-      {workflowAgents === null ? null : (
-        <Text variant="caption" tone="muted" tabular className="shrink-0">
-          {workflowAgents}
-        </Text>
-      )}
-      <SubagentModelLabel
-        environmentId={props.parentRef.environmentId}
-        providerInstanceId={props.providerInstanceId}
-        model={agent?.model ?? null}
-      />
+      <span className="min-w-0 max-w-[60%] shrink-0 truncate text-body text-(--t2)">
+        {props.title}
+      </span>
+      {failed ? <span className="shrink-0 text-body text-(--stop-ink)">{statusLabel}</span> : null}
+      {running && !props.event ? (
+        <span className={cn("shrink-0 text-body tabular-nums", RUNNING_INK_CLS)}>
+          <SubagentElapsed agent={timing} />
+        </span>
+      ) : null}
+      <span className="min-w-0 flex-1 truncate text-body text-(--houston)">
+        {running ? null : (preview ?? (failed ? null : statusLabel))}
+      </span>
       {remote !== undefined ? (
         <span className="shrink-0 text-xs text-muted-foreground">on {remote.label}</span>
       ) : null}
-      <span
-        className={cn(
-          "inline-flex shrink-0 items-center gap-1 text-xs font-medium",
-          running
-            ? RUNNING_INK_CLS
-            : failed
-              ? "text-destructive"
-              : status === "completed"
-                ? "text-success"
-                : "text-muted-foreground",
-        )}
-      >
-        <StatusIcon aria-hidden className="size-3.5 shrink-0" />
-        <span>{statusLabel}</span>
-        {running && !props.event ? <SubagentElapsed agent={timing} /> : null}
-      </span>
       {props.event ? (
         <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
           {props.event.timestamp}
@@ -571,14 +477,13 @@ function SubagentTimelineLink(props: {
       {open !== null ? (
         <ChevronRightIcon
           aria-hidden
-          className="size-3.25 shrink-0 text-(--houston) transition-colors group-hover/subagent:text-(--t1)"
+          className="size-3.25 shrink-0 text-(--houston) opacity-0 group-hover/subagent:opacity-100 group-focus-visible/subagent:opacity-100 pointer-coarse:opacity-100"
         />
       ) : null}
     </>
   );
-  const className = card
-    ? AGENT_GROUP_ROW_CLS
-    : "group/subagent flex h-8 w-full min-w-0 items-center gap-2 rounded-lg px-2 text-left";
+  const className =
+    "group/subagent flex min-h-7 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left max-phone:px-0";
   return (
     <Tooltip>
       <TooltipTrigger
@@ -597,9 +502,7 @@ function SubagentTimelineLink(props: {
               onClick={open}
               className={cn(
                 className,
-                card
-                  ? AGENT_GROUP_ROW_INTERACTIVE_CLS
-                  : "cursor-pointer transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+                "cursor-pointer transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
               )}
             >
               {content}

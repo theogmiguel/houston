@@ -238,6 +238,20 @@ export function scheduledTaskThreadMode(
   return task.threadMode ?? (task.threadId === null ? "new_thread" : "continue");
 }
 
+/**
+ * What a run does when its bound thread is mid-turn. `queue` waits for the turn to end; `steer`
+ * joins it. An idle thread starts a turn either way.
+ */
+export const ScheduledTaskDelivery = Schema.Literals(["queue", "steer"]);
+export type ScheduledTaskDelivery = typeof ScheduledTaskDelivery.Type;
+
+/** Servers before delivery omit it; their tasks queue. */
+export function scheduledTaskDelivery(
+  task: Pick<ScheduledTask, "delivery">,
+): ScheduledTaskDelivery {
+  return task.delivery ?? "queue";
+}
+
 export const ScheduledTask = Schema.Struct({
   id: ScheduledTaskId,
   title: TrimmedNonEmptyString,
@@ -247,6 +261,7 @@ export const ScheduledTask = Schema.Struct({
   projectId: ProjectId,
   threadId: Schema.NullOr(ThreadId),
   threadMode: Schema.optional(ScheduledTaskThreadMode),
+  delivery: Schema.optional(ScheduledTaskDelivery),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -259,6 +274,8 @@ export const ScheduledTask = Schema.Struct({
   lastRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
   lastRunError: Schema.NullOr(Schema.String),
+  /** What the last run did that the user may not expect, such as queueing a steer. */
+  lastRunNote: Schema.optionalKey(Schema.NullOr(Schema.String)),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
   /** Why the task cannot run regardless of `enabled`, such as a managed policy refusing webhooks. */
@@ -288,6 +305,8 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */
   threadMode: Schema.optional(ScheduledTaskThreadMode),
+  /** Omitted: keep the stored delivery, `queue` for a new task. `steer` needs thread mode `continue`. */
+  delivery: Schema.optional(ScheduledTaskDelivery),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
