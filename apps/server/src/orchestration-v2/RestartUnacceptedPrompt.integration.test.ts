@@ -474,6 +474,83 @@ it.live("a prompt the provider confirmed receiving, cut by a restart, is continu
   }),
 );
 
+it.live(
+  "a continuation cut while running before its provider turn starts is continued again after the next restart",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "houston-restart-turnless-" });
+      const cwd = yield* checkpointWorkspace("restart-turnless-continuation");
+      const file = (index: number) => path.join(directory, `state-${index}.sqlite`);
+
+      // Server 1: original prompt is accepted and running when it crashes.
+      yield* server(
+        {
+          name: "turnless-cont",
+          cwd,
+          database: file(0),
+          snapshot: file(1),
+          provider: yield* makeProvider({ cwd, accepts: 1 }),
+          recovers: false,
+        },
+        Effect.fnUntraced(function* (thread) {
+          yield* thread.create;
+          yield* thread.send("original work");
+          yield* thread.startAccepted;
+        }),
+      );
+
+      // Server 2: recovers and starts continuation run 2, which transitions to running
+      // while the provider has not yet accepted its turn, then crashes.
+      yield* server(
+        {
+          name: "turnless-cont",
+          cwd,
+          database: file(1),
+          snapshot: file(2),
+          provider: yield* makeProvider({ cwd, accepts: 0 }),
+          recovers: true,
+        },
+        Effect.fnUntraced(function* (thread, provider) {
+          yield* thread.startUnanswered(provider);
+          const left = yield* thread.projection;
+          assert.deepEqual(
+            left.runs.map((run) => [run.status, run.restartContinuationOfRunId !== undefined]),
+            [
+              ["cancelled", false],
+              ["running", true],
+            ],
+          );
+          assert.isFalse(
+            left.providerTurns.some((turn) => turn.runAttemptId === left.runs[1]?.activeAttemptId),
+          );
+        }),
+      );
+
+      // Server 3: recovers run 2 and continues it once as run 3.
+      yield* server(
+        {
+          name: "turnless-cont",
+          cwd,
+          database: file(2),
+          snapshot: file(3),
+          provider: yield* makeProvider({ cwd, accepts: 1 }),
+          recovers: true,
+        },
+        Effect.fnUntraced(function* (thread, provider) {
+          const continued = yield* thread.until(() => provider.accepted.length === 1);
+          assert.equal(continued.runs[0]?.status, "cancelled");
+          assert.equal(continued.runs[1]?.status, "cancelled");
+          assert.equal(continued.runs[2]?.restartContinuationOfRunId, continued.runs[1]?.id);
+          assert.lengthOf(provider.accepted, 1);
+          assert.include(provider.accepted[0]!.message.text, "Continue where you left off.");
+          assert.notInclude(provider.accepted[0]!.message.text, "original work");
+        }),
+      );
+    }).pipe(Effect.scoped, Effect.provide(services)),
+);
+
 it.live("a prompt whose confirmed turn already ended is cancelled, not held", () =>
   restart({
     name: "accepted-turn-ended",
