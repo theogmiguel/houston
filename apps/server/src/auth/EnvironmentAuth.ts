@@ -793,14 +793,24 @@ export const make = Effect.gen(function* () {
       ? requireApprovalForNewDevices
       : Effect.succeed(false);
 
+  /** A key-bound token lasts an hour, so approving its device later would grant nothing. */
+  const approvalLimitHours = (keyBound: boolean) =>
+    keyBound ? 1 : PENDING_DEVICE_APPROVAL_LIMIT_HOURS;
+
   const pendingNotice = (
-    client: AuthClientMetadata | undefined,
+    {
+      client,
+      proofKeyThumbprint,
+    }: {
+      readonly client?: AuthClientMetadata | undefined;
+      readonly proofKeyThumbprint?: string | undefined;
+    },
     pending: { readonly expiresAt: DateTime.Utc },
   ): AuthPendingApprovalNotice => ({
     deviceName: SessionStore.deviceDisplayName(client ?? { deviceType: "unknown" }),
     hostLabel: "this host",
     expiresAt: pending.expiresAt,
-    limitHours: PENDING_DEVICE_APPROVAL_LIMIT_HOURS,
+    limitHours: approvalLimitHours(proofKeyThumbprint !== undefined),
   });
 
   const authenticateToken = (
@@ -830,7 +840,7 @@ export const make = Effect.gen(function* () {
         ...(session.proofKeyThumbprint ? { proofKeyThumbprint: session.proofKeyThumbprint } : {}),
         ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
         ...(session.pendingApproval
-          ? { pendingApproval: pendingNotice(session.client, session.pendingApproval) }
+          ? { pendingApproval: pendingNotice(session, session.pendingApproval) }
           : {}),
       })),
     );
@@ -1095,11 +1105,8 @@ export const make = Effect.gen(function* () {
                       pendingApproval: {
                         grantedScopes: grantedScopes.filter(Schema.is(AuthGrantScope)),
                         pairedVia: "unknown" as const,
-                        // A key-bound token lasts an hour, so approving it later grants nothing.
                         expiresAt: DateTime.add(issuedAt, {
-                          hours: input?.proofKeyThumbprint
-                            ? 1
-                            : PENDING_DEVICE_APPROVAL_LIMIT_HOURS,
+                          hours: approvalLimitHours(input?.proofKeyThumbprint !== undefined),
                         }),
                       },
                     }
@@ -1406,7 +1413,7 @@ export const make = Effect.gen(function* () {
         (session) => session.pendingApproval === undefined,
         (session) =>
           new ServerAuthDeviceApprovalPendingError({
-            notice: pendingNotice(session.client, session.pendingApproval!),
+            notice: pendingNotice(session, session.pendingApproval!),
           }),
       ),
       Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"),
@@ -1461,7 +1468,7 @@ export const make = Effect.gen(function* () {
               : {}),
             ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
             ...(session.pendingApproval
-              ? { pendingApproval: pendingNotice(session.client, session.pendingApproval) }
+              ? { pendingApproval: pendingNotice(session, session.pendingApproval) }
               : {}),
           };
         }

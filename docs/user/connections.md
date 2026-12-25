@@ -171,10 +171,12 @@ connects when you retry after the approval.
 
 The pairing link printed when the server starts and the desktop app's own link are not subject
 to approval. They belong to the person running the host, who would otherwise have no way to
-approve their first device.
+approve their first device. The setting covers devices: an agent that
+[signs in through MCP](#use-houston-in-another-app) and an environment you link are not devices,
+and they appear under **Authorized clients** without waiting.
 
-The host owner sees the device's name, when it paired, how it paired (link or code) and when its
-approval expires, with **Approve** and **Deny**. The owner also gets an in-app notification when a
+The host owner sees the device's name, when it paired, how a browser paired (link or code) and when
+the approval expires, with **Approve** and **Deny**. The owner also gets an in-app notification when a
 device starts waiting. Approving gives the device exactly the permissions the link or code
 carried, never more; denying revokes its credential. A device that is not decided within 24 hours
 expires, loses its credential and must pair again.

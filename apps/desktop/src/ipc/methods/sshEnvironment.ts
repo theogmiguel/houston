@@ -181,6 +181,7 @@ export const bootstrapSshBearerSession = DesktopIpc.makeIpcMethod({
       bootstrapRemoteBearerSession({
         httpBaseUrl: resolvedHttpBaseUrl,
         credential,
+        clientMetadata: { label: "Houston Desktop", deviceType: "desktop" },
       }),
     )(httpBaseUrl);
   }),

@@ -222,6 +222,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("device a
     }).pipe(Effect.provide(layerEnvironmentAuth(true))),
   );
 
+  it.effect("a key-bound token waits no longer than the hour it lasts", () =>
+    Effect.gen(function* () {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const pairing = yield* serverAuth.issuePairingCredential({
+        scopes: [AuthOrchestrationReadScope],
+      });
+      yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+        pairing.credential,
+        undefined,
+        requestMetadata,
+        { proofKeyThumbprint: "made-up-thumbprint" },
+      );
+      const [pending] = yield* serverAuth.listPendingDevices();
+      expect(
+        pending!.expiresAt.epochMilliseconds - pending!.pairedAt.epochMilliseconds,
+      ).toBeLessThanOrEqual(60 * 60 * 1000);
+    }).pipe(Effect.provide(layerEnvironmentAuth(true))),
+  );
+
   it.effect("gives an app its token at once while the setting is off", () =>
     Effect.gen(function* () {
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
