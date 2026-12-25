@@ -1239,6 +1239,62 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    it.effect(
+      "refuses to create, rename or delete through a folder link that leaves the workspace",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+          const outsideDir = yield* makeTempDir;
+          yield* writeTextFile(cwd, "inside.md", "inside\n");
+          yield* writeTextFile(outsideDir, "kept.md", "outside\n");
+          // A junction needs no privilege on Windows; other systems ignore the type.
+          yield* Effect.promise(() =>
+            NodeFSP.symlink(outsideDir, path.join(cwd, "linked-dir"), "junction"),
+          );
+
+          const mutations = [
+            Effect.asVoid(
+              workspaceFileSystem.createEntry({
+                cwd,
+                relativePath: "linked-dir/new.md",
+                kind: "file",
+              }),
+            ),
+            Effect.asVoid(
+              workspaceFileSystem.renameEntry({
+                cwd,
+                fromPath: "inside.md",
+                toPath: "linked-dir/moved.md",
+              }),
+            ),
+            Effect.asVoid(
+              workspaceFileSystem.renameEntry({
+                cwd,
+                fromPath: "linked-dir/kept.md",
+                toPath: "taken.md",
+              }),
+            ),
+            Effect.asVoid(
+              workspaceFileSystem.deleteEntry({
+                cwd,
+                relativePath: "linked-dir/kept.md",
+                permanent: true,
+              }),
+            ),
+          ];
+          for (const mutation of mutations) {
+            const error = yield* Effect.flip(mutation);
+            expect(error).toBeInstanceOf(WorkspaceFileSystem.WorkspaceFilePathEscapeError);
+          }
+
+          expect(yield* fileSystem.readDirectory(outsideDir)).toEqual(["kept.md"]);
+          expect(yield* fileSystem.readFileString(path.join(cwd, "inside.md"))).toBe("inside\n");
+        }),
+    );
+
     it.effect.skipIf(!symlinksSupported)(
       "renames and deletes a symlink itself instead of its target",
       () =>
