@@ -41,6 +41,8 @@ export interface SentMerge {
   readonly unattended: boolean;
   readonly baseBefore: string | null;
   readonly at: string;
+  /** How many sends of this commit got no answer. */
+  readonly unanswered: number;
 }
 
 export interface Facts {

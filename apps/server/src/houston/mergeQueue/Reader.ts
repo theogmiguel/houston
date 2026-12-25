@@ -61,7 +61,10 @@ export const failedFacts = (error: string, readAt: string, row: QueueRow): Facts
   nodeId: row.facts?.nodeId ?? null,
 });
 
-/** How long a sent merge is still looked for while GitHub reports the request open. */
+/**
+ * How long a sent merge is still looked for while GitHub reports the request open. A merge by hand
+ * of the same commit within that time is recorded as the queue's.
+ */
 const SENT_MERGE_KEPT_MS = 10 * 60 * 1_000;
 
 /** What the queue remembers about its own merge, carried over to a newer read. */
@@ -69,9 +72,10 @@ const carried = (previous: Facts | null, next: Facts, now: number): Facts => {
   const { sentMerge, mergeWait } = previous ?? {};
   return {
     ...next,
+    // A failed read says nothing about the request, so it ages nothing out.
     ...(sentMerge != null &&
-    sentMerge.sha === next.headSha &&
-    now - Date.parse(sentMerge.at) < SENT_MERGE_KEPT_MS
+    (next.error !== null ||
+      (sentMerge.sha === next.headSha && now - Date.parse(sentMerge.at) < SENT_MERGE_KEPT_MS))
       ? { sentMerge }
       : {}),
     ...(mergeWait != null && now < Date.parse(mergeWait.until) ? { mergeWait } : {}),

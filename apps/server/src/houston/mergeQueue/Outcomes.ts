@@ -125,8 +125,7 @@ const make = Effect.gen(function* () {
     "HoustonMergeQueueOutcomes.finishMerge",
   )(function* (target, row, merged) {
     const base = targetBase(row);
-    // A read and the landing can both see the one merge: the first to remove the entry records it.
-    if (!(yield* store.removeEntry(target.projectId, row.number))) return;
+    yield* store.removeEntry(target.projectId, row.number);
     yield* store.clearDependency(target.projectId, row.number, {
       number: row.number,
       headSha: merged.commit,
@@ -135,7 +134,9 @@ const make = Effect.gen(function* () {
     });
     yield* verifier.forget(target.workspaceRoot, target.remote, row.headRef);
     const baseAfter = base === null ? null : yield* baseSha(target, base);
-    yield* store.appendLog(target.projectId, {
+    // A read and the landing can both see the one merge, and a dequeue can beat both: the log
+    // decides who records it.
+    const first = yield* store.appendMerge(target.projectId, {
       kind: "merge",
       number: row.number,
       repository: row.repository,
@@ -150,6 +151,7 @@ const make = Effect.gen(function* () {
       detail: null,
       unattended: merged.unattended,
     });
+    if (!first) return;
     yield* github.reportMerged(target, row.number);
     if (base !== null && baseAfter !== null) {
       const project = yield* threads.list(target.projectId);

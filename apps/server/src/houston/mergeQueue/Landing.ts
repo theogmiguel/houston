@@ -53,6 +53,8 @@ const AFTER_PUSH_READS = 6;
 const AFTER_PUSH_WAIT = Duration.seconds(5);
 /** The least time between two tries of a merge GitHub did not answer. */
 const RETRY_AFTER_MS = 60_000;
+/** After this many unanswered sends of a request still open, it leaves the line. */
+const UNANSWERED_LIMIT = 5;
 /** GitHub's refusal of a REST merge into a base that requires its merge queue. */
 const MERGE_QUEUE_REQUIRED = /merge queue/i;
 
@@ -516,6 +518,8 @@ const make = Effect.gen(function* () {
         /** Stores what the queue knows of its own merge beside the entry's facts. */
         const remember = (patch: Pick<Facts, "sentMerge" | "mergeWait">) =>
           store.setFacts(target.projectId, number, { ...row.facts!, ...patch }, true);
+        // An earlier send of this commit may still turn out to have merged it.
+        const earlier = row.facts?.sentMerge?.sha === commit ? row.facts.sentMerge : null;
         // Written before it is sent, so a server that stops here still knows the merge is its own.
         const sentMerge = {
           sha: commit,
@@ -523,13 +527,14 @@ const make = Effect.gen(function* () {
           unattended,
           baseBefore,
           at: yield* nowIso,
+          unanswered: earlier?.unanswered ?? 0,
         };
         yield* remember({ sentMerge, mergeWait: null });
         const merged = yield* Effect.result(github.merge(target, number, commit, method));
         if (merged._tag === "Failure") {
           const { kind, message, retryAt } = merged.failure;
           if (kind === "refused") {
-            yield* remember({ sentMerge: null, mergeWait: null });
+            yield* remember({ sentMerge: earlier, mergeWait: null });
             if (base !== null && MERGE_QUEUE_REQUIRED.test(message)) {
               // The base requires GitHub's merge queue, which the read did not show.
               yield* store.recordHandOff(target.projectId, base, "mergeQueue");
@@ -541,21 +546,34 @@ const make = Effect.gen(function* () {
           const until = DateTime.formatIso(
             DateTime.makeUnsafe(Math.max(retryAt ?? 0, now + RETRY_AFTER_MS)),
           );
+          const settings = yield* store.settings(target.projectId);
+          const retriesItself = commandSet && settings.mergeWhenVerified;
+          const again = `press Merge head again after ${until}`;
           const waiting =
             kind === "notProcessed"
-              ? `${message}; it keeps its place and is tried again after ${until}`
-              : `${message}; the queue reads the request before it tries again`;
-          yield* remember({
-            sentMerge: kind === "unknown" ? sentMerge : null,
-            mergeWait: { message: waiting, until },
-          });
+              ? `${message}; it keeps its place ${retriesItself ? `and is tried again after ${until}` : `; ${again}`}`
+              : `${message}; the queue reads the request ${retriesItself ? "before it tries again" : `again; if it stays open, ${again}`}`;
+          const sends = sentMerge.unanswered + (kind === "unknown" ? 1 : 0);
+          const kept = kind === "unknown" ? { ...sentMerge, unanswered: sends } : earlier;
+          yield* remember({ sentMerge: kept, mergeWait: { message: waiting, until } });
           if (kind === "unknown") {
-            const { read } = yield* reader.readEntry(target, row);
+            // The intent travels with the row, so a dequeued entry's merge is still recorded.
+            const { read } = yield* reader.readEntry(target, {
+              ...row,
+              facts: { ...row.facts!, sentMerge: kept },
+            });
             if (read?.facts.state === "merged" && read.facts.headSha === commit) {
               return {
                 outcome: "merged" as const,
                 message: `merged PR #${number} at ${commit} with a ${method} merge; GitHub's answer had been lost`,
               };
+            }
+            if (read?.facts.state === "open" && sends >= UNANSWERED_LIMIT) {
+              // The count starts over after a Retry; the intent stays in case one did merge.
+              yield* remember({ sentMerge: { ...sentMerge, unanswered: 0 }, mergeWait: null });
+              return yield* fail(
+                `${message}; ${sends} tries got no answer and GitHub still shows it open. Retry to try again`,
+              );
             }
           }
           return { outcome: "waiting" as const, message: waiting };

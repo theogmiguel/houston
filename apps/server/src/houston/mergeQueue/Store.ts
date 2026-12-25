@@ -217,6 +217,8 @@ export class HoustonMergeQueueStore extends Context.Service<
     readonly setGlobalPaused: (paused: boolean) => Effect.Effect<void>;
     /** Appends a log row and deletes rows older than the log keeps. */
     readonly appendLog: (projectId: string, row: NewLogRow) => Effect.Effect<void>;
+    /** Appends a merge unless the log has it at that head; whether it did. */
+    readonly appendMerge: (projectId: string, row: NewLogRow) => Effect.Effect<boolean>;
     /** Newest first. */
     readonly log: (
       projectId: string,
@@ -412,16 +414,16 @@ const make = Effect.gen(function* () {
       `,
     );
 
-  const appendLog = (projectId: string, row: NewLogRow) =>
-    write(
-      projectId,
-      Effect.gen(function* () {
-        const now = yield* DateTime.now;
-        const cutoff = DateTime.formatIso(
-          DateTime.subtract(now, { days: HOUSTON_MERGE_QUEUE_LIMITS.logDays }),
-        );
-        yield* sql`DELETE FROM houston_merge_queue_log WHERE at < ${cutoff}`;
-        yield* sql`
+  const insertLog = Effect.fn("HoustonMergeQueueStore.insertLog")(function* (
+    projectId: string,
+    row: NewLogRow,
+  ) {
+    const now = yield* DateTime.now;
+    const cutoff = DateTime.formatIso(
+      DateTime.subtract(now, { days: HOUSTON_MERGE_QUEUE_LIMITS.logDays }),
+    );
+    yield* sql`DELETE FROM houston_merge_queue_log WHERE at < ${cutoff}`;
+    yield* sql`
           INSERT INTO houston_merge_queue_log (
             project_id, kind, number, repository, url, title, ref_name, old_sha, new_sha, head_sha,
             fork_sha, method, detail, unattended, at
@@ -431,6 +433,22 @@ const make = Effect.gen(function* () {
             ${row.method}, ${row.detail}, ${row.unattended ? 1 : 0}, ${DateTime.formatIso(now)}
           )
         `;
+  });
+
+  const appendLog = (projectId: string, row: NewLogRow) =>
+    write(projectId, insertLog(projectId, row));
+
+  const appendMerge = (projectId: string, row: NewLogRow) =>
+    write(
+      projectId,
+      Effect.gen(function* () {
+        const found = yield* sql`
+          SELECT 1 FROM houston_merge_queue_log WHERE project_id = ${projectId}
+            AND kind = 'merge' AND number = ${row.number} AND head_sha = ${row.headSha}
+        `;
+        if (found.length > 0) return false;
+        yield* insertLog(projectId, row);
+        return true;
       }),
     );
 
@@ -584,6 +602,7 @@ const make = Effect.gen(function* () {
     globalPaused,
     setGlobalPaused,
     appendLog,
+    appendMerge,
     log,
     away,
     projectRemoved,
