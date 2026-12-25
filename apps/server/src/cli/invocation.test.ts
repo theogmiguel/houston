@@ -212,7 +212,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
       }),
     );
 
-    // npm global ownership is POSIX only; the product reports none on Windows.
+    // npm global ownership is proven on POSIX only; Windows never reports it.
     it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       "requires the npm prefix's bin to point to the running package",
       () =>
@@ -248,7 +248,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         }),
     );
 
-    // npm global ownership is POSIX only; the product reports none on Windows.
+    // npm global ownership is proven on POSIX only; Windows never reports it.
     it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       "proves the downloaded executable was started by a global npm launcher",
       () =>
