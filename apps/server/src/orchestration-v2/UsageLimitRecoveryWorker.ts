@@ -11,7 +11,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { limitReleaseCommandId } from "../houston/runStart/LimitWindowRegistry.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -83,10 +83,14 @@ const makeSweep = Effect.gen(function* () {
         const held = yield* projections.getHeldQueuedRuns(threadId);
         const due = held.filter((run) => {
           const reason = run.queueHeldReason;
+          if (reason?.kind !== "usage_limit" || reason.releaseAt == null) return false;
+          const overdueMs = nowMs - Date.parse(reason.releaseAt);
+          if (!(overdueMs >= 0)) return false;
+          if (run.startOrigin !== "user") return true;
+          // A typed message also waits for the user at Stop, and is not sent long after the reset.
           return (
-            reason?.kind === "usage_limit" &&
-            reason.releaseAt != null &&
-            Date.parse(reason.releaseAt) <= nowMs
+            (preferences.snoozeLimitedThreads || preferences.autoResumeLimitedThreads) &&
+            overdueMs <= MAX_OVERDUE_ARM_MS
           );
         });
         if (due.length === 0) continue;

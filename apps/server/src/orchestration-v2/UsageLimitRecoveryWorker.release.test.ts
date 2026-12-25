@@ -104,3 +104,78 @@ it.effect.each([
     }).pipe(Effect.provide(layer));
   }),
 );
+
+const hour = 60 * 60 * 1000;
+
+it.effect.each([
+  { name: "Stop", autoResume: false, snooze: false, age: hour, released: ["automatic"] },
+  { name: "hold", autoResume: false, snooze: true, age: hour, released: ["automatic", "user"] },
+  { name: "resume", autoResume: true, snooze: true, age: hour, released: ["automatic", "user"] },
+  { name: "hold, a day late", autoResume: false, snooze: true, age: 25 * hour, released: ["automatic"] },
+])("releases typed messages only while the setting is $name", (option) =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(nowMs);
+    const released: string[] = [];
+    const sweeps = new Map<string, Effect.Effect<void>>();
+    const layer = UsageLimitRecoveryWorker.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(Scheduler.Scheduler, {
+            register: <E, R>(name: string, work: Effect.Effect<void, E, R>) =>
+              Effect.gen(function* () {
+                const context = yield* Effect.context<R>();
+                sweeps.set(name, work.pipe(Effect.provideContext(context), Effect.orDie));
+              }),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getLimitRecoveryCandidates: () => Effect.succeed([]),
+            getRecoveryThreadIds: () => Effect.succeed([threadId]),
+            getHeldQueuedRuns: () =>
+              Effect.succeed(
+                (["user", "automatic"] as const).map((startOrigin, index) => ({
+                  id: RunId.make(startOrigin),
+                  threadId,
+                  ordinal: index + 2,
+                  queuePosition: index + 1,
+                  status: "queued",
+                  startOrigin,
+                  queueHeld: true,
+                  queueHeldReason: {
+                    kind: "usage_limit",
+                    message: "held",
+                    providerInstanceId: "codex",
+                    releaseAt: DateTime.formatIso(DateTime.makeUnsafe(nowMs - option.age)),
+                  },
+                  modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                })) as never,
+              ),
+            getThreadShell: () => Effect.succeed({ lastErrorClass: null } as never),
+            getLimitRecoveryWakeAt: () => Effect.succeed(null),
+          }),
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            dispatch: (command: OrchestrationV2ServerCommand) =>
+              Effect.sync(() => {
+                released.push((command as { runId: RunId }).runId);
+                return { sequence: released.length, storedEvents: [] };
+              }) as never,
+          }),
+          Layer.mock(Orchestrator.OrchestratorV2)({ streamDomainEvents: Stream.never }),
+          Layer.mock(ServerSettings.ServerSettingsService)({
+            getSettings: Effect.succeed({
+              autoResumeLimitedThreads: option.autoResume,
+              snoozeLimitedThreads: option.snooze,
+              // "Also hold threads that have not hit the limit" alone releases automatic work.
+              holdUnlimitedThreads: true,
+            } as never),
+            streamChanges: Stream.never,
+          }),
+        ),
+      ),
+    );
+
+    yield* Effect.gen(function* () {
+      yield* sweeps.get("usage-limit-recovery")!;
+      assert.deepEqual(released.toSorted(), option.released);
+    }).pipe(Effect.provide(layer));
+  }),
+);

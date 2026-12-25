@@ -1066,6 +1066,15 @@ function nextQueuedRun(
 
 type QueueHoldReason = NonNullable<OrchestrationV2Run["queueHeldReason"]>;
 
+/** Why a queued run waits for the user after the turn before it failed. */
+function failedRunHoldReason(run: OrchestrationV2Run, failureClass: string): QueueHoldReason {
+  return {
+    kind: "provider_switch_failed",
+    message: `Provider instance ${run.providerInstanceId} failed the previous run (${failureClass}), so queued run ${run.id} cannot start. Retarget the message to the thread's current model, or discard it.`,
+    providerInstanceId: run.providerInstanceId,
+  };
+}
+
 /** A run without a hold reason, so a release leaves the key absent rather than null. */
 function withoutQueueHoldReason(run: OrchestrationV2Run): OrchestrationV2Run {
   const { queueHeldReason: _reason, ...rest } = run;
@@ -2621,9 +2630,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               DateTime.toEpochMillis(now),
             );
       if (limit !== null) {
-        // The reset lets the recovery worker release these, unless limits wait for the user.
-        const releaseAt =
-          settings.snoozeLimitedThreads || settings.autoResumeLimitedThreads ? limit.resetAt : null;
         yield* writeSystemEvents(
           holdQueueEvents({
             threadId,
@@ -2636,7 +2642,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             },
             occurredAt: now,
             reason: {
-              ...(releaseAt === null ? {} : { releaseAt }),
+              // Recorded whatever the settings say: the recovery worker decides by the settings
+              // at the reset, so turning a hold on after the limit was hit still works.
+              ...(limit.resetAt === null ? {} : { releaseAt: limit.resetAt }),
               kind: "usage_limit",
               message: `Provider instance ${queuedRun.providerInstanceId} reached its usage limit, so queued run ${queuedRun.id} cannot start. Wait for the limit to reset, retarget the message to the thread's current model, or discard it.`,
               providerInstanceId: queuedRun.providerInstanceId,
@@ -2706,11 +2714,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 message: `Provider instance ${queuedRun.providerInstanceId} is disabled for this project, so queued run ${queuedRun.id} cannot start. Enable it in Settings, retarget the message to the thread's current model, or discard it.`,
                 providerInstanceId: queuedRun.providerInstanceId,
               }
-            : {
-                kind: "provider_switch_failed",
-                message: `Provider instance ${queuedRun.providerInstanceId} failed the previous run (${String(failureClass)}), so queued run ${queuedRun.id} cannot start. Retarget the message to the thread's current model, or discard it.`,
-                providerInstanceId: queuedRun.providerInstanceId,
-              };
+            : failedRunHoldReason(queuedRun, String(failureClass));
         yield* writeSystemEvents(
           holdQueueEvents({ threadId, projection, reason, occurredAt: now }),
         );
@@ -16244,6 +16248,56 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             payload: projection.thread,
           });
           break;
+        }
+        // The recovery worker's release at the reset, not a user's or a test release.
+        if (
+          command.type === "queued-run.release" &&
+          command.resetReached === true &&
+          selectedRun !== undefined
+        ) {
+          const latest = latestExecutedRun(projection.runs);
+          // Work a restart interrupted goes first. Starting a held run ahead of it would make
+          // its continuation refuse, so the hold stays for the next sweep.
+          if (
+            latest !== null &&
+            (yield* awaitsRestartContinuation(latest).pipe(mapDispatchError(command)))
+          ) {
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "thread.metadata-updated",
+              threadId: command.threadId,
+              occurredAt: yield* DateTime.now,
+              payload: projection.thread,
+            });
+            break;
+          }
+          // A typed message waits for the user, as after any failed turn.
+          const failureClass =
+            latest?.status === "failed"
+              ? latestRootProviderFailure(latest, projection.turnItems)?.class
+              : undefined;
+          if (
+            selectedRun.startOrigin === "user" &&
+            failureClass !== undefined &&
+            failureClass !== "usage_limit" &&
+            failureClass !== "validation_error" &&
+            latest?.providerInstanceId === selectedRun.providerInstanceId
+          ) {
+            for (const event of holdRunEvents({
+              threadId: command.threadId,
+              run: selectedRun,
+              message: projection.messages.find(
+                (message) => message.id === selectedRun.userMessageId,
+              ),
+              reason: failedRunHoldReason(selectedRun, failureClass),
+              occurredAt: yield* DateTime.now,
+            })) {
+              yield* emit(events, command)(event);
+            }
+            break;
+          }
         }
         if (!isRelease && selectedRunId !== undefined) {
           const selectedMessage = projection.messages.find(
