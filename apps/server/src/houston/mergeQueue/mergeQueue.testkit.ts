@@ -220,6 +220,8 @@ export interface FakeGitHub {
   readFailure: string | null;
   /** Overrides the answer to a merge request; null answers as GitHub would. */
   mergeAnswer: ((number: number, body: Record<string, unknown>) => Response) | null;
+  /** Runs while a merge request is in flight: after GitHub acted, before the queue hears. */
+  duringMerge: Effect.Effect<unknown> | null;
   /** Bases whose rules require GitHub's merge queue; a REST merge into one is refused. */
   mergeQueueBases: Set<string>;
   autoMergeAllowed: boolean;
@@ -248,6 +250,7 @@ export const makeGitHub = (repos: Repos | null = null): FakeGitHub => ({
   cache: null,
   readFailure: null,
   mergeAnswer: null,
+  duringMerge: null,
   mergeQueueBases: new Set(),
   autoMergeAllowed: false,
   schemaLacksHandOff: false,
@@ -544,10 +547,11 @@ export const layerGitHubRestFake = (fakes: Fakes) => {
             : undefined;
         const github = route(fakes, restRepository(url.pathname, body));
         github.requests.push({ via: "rest", method: request.method, path: url.pathname, body });
-        return HttpClientResponse.fromWeb(
-          request,
-          answerRest(github, request.method, url.pathname, body),
-        );
+        const response = answerRest(github, request.method, url.pathname, body);
+        if (github.duringMerge !== null && url.pathname.endsWith("/merge")) {
+          yield* github.duringMerge;
+        }
+        return HttpClientResponse.fromWeb(request, response);
       }),
     ),
   );

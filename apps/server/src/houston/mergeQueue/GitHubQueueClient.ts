@@ -158,6 +158,28 @@ export const errorText = (error: unknown): string => {
   return String(error);
 };
 
+/**
+ * Why a merge did not answer "merged": GitHub refused it, GitHub never processed it, or the
+ * answer was lost and only a read can tell.
+ */
+export interface MergeFailure {
+  readonly kind: "refused" | "notProcessed" | "unknown";
+  readonly message: string;
+  /** Epoch milliseconds of the rate limit's end, when GitHub named it. */
+  readonly retryAt: number | null;
+}
+
+const mergeFailureKind = (error: unknown): MergeFailure["kind"] => {
+  const { _tag, status } = error as { readonly _tag?: string; readonly status?: number };
+  if (_tag === "GitHubApiRateLimitError" || _tag === "SourceControlRateLimitPausedError") {
+    return "notProcessed";
+  }
+  if (_tag === "GitHubApiRequestError" || (status !== undefined && status >= 500)) {
+    return "unknown";
+  }
+  return "refused";
+};
+
 export class HoustonMergeQueueGitHub extends Context.Service<
   HoustonMergeQueueGitHub,
   {
@@ -176,7 +198,7 @@ export class HoustonMergeQueueGitHub extends Context.Service<
       number: number,
       sha: string,
       method: HoustonMergeQueueMergeMethod,
-    ) => Effect.Effect<string | null, string>;
+    ) => Effect.Effect<string | null, MergeFailure>;
     /** Tells upstream's pull request state the queue merged it. */
     readonly reportMerged: (target: ProjectTarget, number: number) => Effect.Effect<void>;
     /** Hands the pull request to GitHub at exactly `sha`; GitHub refuses it at any other head. */
@@ -374,9 +396,32 @@ const make = Effect.gen(function* () {
         body: { sha, merge_method: method },
       })
       .pipe(
-        Effect.mapError(
-          (error) => `GitHub refused the ${method} merge of PR #${number}: ${errorText(error)}`,
-        ),
+        Effect.catch((error) => {
+          const kind = mergeFailureKind(error);
+          const what =
+            kind === "refused"
+              ? `GitHub refused the ${method} merge of PR #${number}`
+              : kind === "notProcessed"
+                ? `GitHub did not process the ${method} merge of PR #${number}`
+                : `GitHub did not answer the ${method} merge of PR #${number}`;
+          const failure: MergeFailure = {
+            kind,
+            message: `${what}: ${errorText(error)}`,
+            retryAt: (error as { readonly retryAt?: number }).retryAt ?? null,
+          };
+          // Whatever was cached is from before the merge was sent.
+          // Best effort: the merge's own answer is what the landing must see.
+          return Effect.suspend(() =>
+            pullRequests.invalidate({
+              reference: {
+                projectId: target.projectId,
+                host: target.host,
+                repository: target.repository,
+                number,
+              },
+            }),
+          ).pipe(Effect.ignoreCause, Effect.andThen(Effect.fail(failure)));
+        }),
         Effect.map((response) => {
           const decoded = decodeMerge(response.body);
           return decoded._tag === "Some" ? (decoded.value.sha ?? null) : null;
