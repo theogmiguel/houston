@@ -3741,7 +3741,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       "--name-status",
       "-z",
       "--find-renames",
-      "-l0",
       "--diff-filter=R",
     ])).split("\0");
     for (let index = 0; index + 2 < fields.length; index += 3) {
