@@ -688,6 +688,13 @@ export function PullRequestDetailPanel({
         action,
         ...(method ? { mergeMethod: method } : {}),
         ...(updateMethod ? { updateMethod } : {}),
+        // What this page shows, so nothing newer merges unseen.
+        ...((action === "merge" || action === "enable-auto-merge") && detail
+          ? {
+              ...(detail.headSha ? { expectedHeadSha: detail.headSha } : {}),
+              expectedBaseBranch: detail.baseBranch,
+            }
+          : {}),
       },
     });
     setPendingAction(null);
@@ -703,6 +710,8 @@ export function PullRequestDetailPanel({
         title: actionFailureLabels(terminology.singular)[action],
         description: readableFailure(failure, hint),
       });
+      // A refused merge usually means the page is behind the host.
+      if (action === "merge" || action === "enable-auto-merge") void refreshFromHost();
       onActed?.(action, "failed");
       return false;
     }

@@ -824,6 +824,10 @@ export const PullRequestActionInput = Schema.Struct({
   action: PullRequestAction,
   mergeMethod: Schema.optional(PullRequestMergeMethod),
   updateMethod: Schema.optional(PullRequestUpdateMethod),
+  /** The head commit the user saw; a merge is refused once the request has another. */
+  expectedHeadSha: Schema.optional(TrimmedNonEmptyString),
+  /** The base branch the user saw; a merge is refused once the request targets another. */
+  expectedBaseBranch: Schema.optional(TrimmedNonEmptyString),
   /** Opt-in, because older clients decode the action's success as void and reject a summary. */
   replyWithSummary: Schema.optional(Schema.Literal(true)),
 });
