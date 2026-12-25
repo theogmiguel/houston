@@ -68,7 +68,6 @@
     "src/storageCleanup.test.ts > storage cleanup reports and local file policies > caps entries while preserving totals and prioritizing removals",
     "src/storageCleanup.test.ts > storage cleanup reports and local file policies > compares the checked-out branch without a full status",
     "src/storageCleanup.test.ts > storage cleanup reports and local file policies > does not measure a worktree kept for an open provider session",
-    "src/vcs/GitVcsDriver.test.ts > restores empty checkpoints without changing paths outside the workspace",
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > repository status > commits selected files from a nested project directory",
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > review diff previews > keeps untracked filenames with pathspec magic in the review",
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > structured errors > names a refused key among several methods rather than an unreachable remote",
