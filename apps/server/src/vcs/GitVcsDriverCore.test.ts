@@ -4319,7 +4319,9 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       Effect.gen(function* () {
         const path = yield* Path.Path;
         // A root basename ending in whitespace catches a root lookup that trims Git's output.
-        const cwd = path.join(yield* makeTmpDir(), "repo ");
+        // Windows cannot start a process in a folder whose name ends in a space.
+        const name = HostProcess.Platform.defaultValue() === "win32" ? "repo" : "repo ";
+        const cwd = path.join(yield* makeTmpDir(), name);
         yield* (yield* FileSystem.FileSystem).makeDirectory(cwd);
         yield* initRepoWithCommit(cwd);
         yield* writeTextFile(cwd, "nested/tracked.txt", "one\n");
