@@ -19,10 +19,10 @@ import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
 import type { ProviderReplayGate } from "@houston-app/provider-testing/replayGate";
 import type { OrchestratorV2ProviderReplayHarness } from "../testkit/ProviderReplayHarness.ts";
 import {
+  addAcpReplayCompletenessFinalizer,
   type AcpReplayTranscript,
   AcpReplayTranscriptDecodeError,
   decodeAcpReplayTranscript,
-  makeAcpReplayCompletenessAssertion,
   makeAcpReplayRuntime,
 } from "./AcpAdapterV2.testkit.ts";
 import {
@@ -58,14 +58,16 @@ function layerGrokProviderAdapterRegistryReplay(
       const scriptPath = yield* path
         .fromFileUrl(new URL("../../../scripts/acp-replay-agent.ts", import.meta.url))
         .pipe(Effect.orDie);
+      let replayRuntimeStarted = false;
       const adapter = yield* makeGrokAdapterV2({
         instanceId: GROK_DEFAULT_INSTANCE_ID,
         settings: DEFAULT_GROK_SETTINGS,
         environment: {},
         hostPlatform,
         selfInvocation: yield* resolveSelfInvocation(),
-        makeRuntime: (runtimeInput) =>
-          makeAcpReplayRuntime({
+        makeRuntime: (runtimeInput) => {
+          replayRuntimeStarted = true;
+          return makeAcpReplayRuntime({
             transcript,
             statusPath,
             scriptPath,
@@ -74,9 +76,9 @@ function layerGrokProviderAdapterRegistryReplay(
             ...(replayGate === undefined ? {} : { replayGate }),
             cancelMeta: GROK_ACP_CANCEL_META,
             initializeMeta: GROK_ACP_INITIALIZE_META,
-          })(runtimeInput).pipe(Effect.flatMap(makeXAiPromptCompletionRuntime)),
+          })(runtimeInput).pipe(Effect.flatMap(makeXAiPromptCompletionRuntime));
+        },
         continuationRequests,
-        assertComplete: makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript),
         ...(replayGate === undefined
           ? {}
           : {
@@ -86,6 +88,12 @@ function layerGrokProviderAdapterRegistryReplay(
               },
             }),
       });
+      yield* addAcpReplayCompletenessFinalizer(
+        fileSystem,
+        statusPath,
+        transcript,
+        () => replayRuntimeStarted,
+      );
       return [adapter];
     }),
   ).pipe(
