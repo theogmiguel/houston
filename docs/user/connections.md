@@ -165,7 +165,9 @@ default, so pairing behaves as before. When it is on, a device that completes pa
 pairing link, QR code or pairing code appears under **Authorized clients** as waiting for
 approval. It holds no permission at all: every request and every WebSocket method it makes is
 refused with a message naming the device, this host and the setting. It cannot list clients,
-approve itself or approve another device.
+approve itself or approve another device. This includes another Houston app that adds this machine
+with a pairing link or code, or over SSH: it saves the machine, shows the same message, and
+connects when you retry after the approval.
 
 The pairing link printed when the server starts and the desktop app's own link are not subject
 to approval. They belong to the person running the host, who would otherwise have no way to

@@ -787,6 +787,12 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /** Only a standard pairing link or code becomes a device; startup and desktop grants stay local. */
+  const needsDeviceApproval = (grant: { readonly method: string; readonly subject: string }) =>
+    grant.method === "one-time-token" && grant.subject === "one-time-token"
+      ? requireApprovalForNewDevices
+      : Effect.succeed(false);
+
   const pendingNotice = (
     client: AuthClientMetadata | undefined,
     pending: { readonly expiresAt: DateTime.Utc },
@@ -963,11 +969,7 @@ export const make = Effect.gen(function* () {
     const grant = yield* bootstrapCredentials
       .consume(credential)
       .pipe(Effect.mapError(toBootstrapExchangeError));
-    // Only a standard pairing link or code becomes a device; startup and desktop grants stay local.
-    const pendingApproval =
-      grant.method === "one-time-token" &&
-      grant.subject === "one-time-token" &&
-      (yield* requireApprovalForNewDevices);
+    const pendingApproval = yield* needsDeviceApproval(grant);
     const pairedVia = input?.pairedVia ?? "unknown";
     const issuedAt = yield* DateTime.now;
     const session = yield* sessions
@@ -1081,11 +1083,27 @@ export const make = Effect.gen(function* () {
             if (grantedScopes.length === 0) {
               return yield* new ServerAuthScopeNotGrantedError({});
             }
-            return yield* sessions
+            const pendingApproval = yield* needsDeviceApproval(grant);
+            const issuedAt = yield* DateTime.now;
+            const session = yield* sessions
               .issue({
                 method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
                 subject: grant.subject,
-                scopes: grantedScopes,
+                scopes: pendingApproval ? [] : grantedScopes,
+                ...(pendingApproval
+                  ? {
+                      pendingApproval: {
+                        grantedScopes: grantedScopes.filter(Schema.is(AuthGrantScope)),
+                        pairedVia: "unknown" as const,
+                        // A key-bound token lasts an hour, so approving it later grants nothing.
+                        expiresAt: DateTime.add(issuedAt, {
+                          hours: input?.proofKeyThumbprint
+                            ? 1
+                            : PENDING_DEVICE_APPROVAL_LIMIT_HOURS,
+                        }),
+                      },
+                    }
+                  : {}),
                 ...(input?.proofKeyThumbprint
                   ? {
                       proofKeyThumbprint: input.proofKeyThumbprint,
@@ -1103,9 +1121,10 @@ export const make = Effect.gen(function* () {
                   (cause) => new ServerAuthAuthenticatedAccessTokenIssueError({ cause }),
                 ),
               );
+            return { session, grantedScopes };
           }),
         ),
-        Effect.flatMap((session) =>
+        Effect.flatMap(({ session, grantedScopes }) =>
           DateTime.now.pipe(
             Effect.map(
               (now) =>
@@ -1119,7 +1138,8 @@ export const make = Effect.gen(function* () {
                       (session.expiresAt.epochMilliseconds - now.epochMilliseconds) / 1000,
                     ),
                   ),
-                  scope: encodeOAuthScope(session.scopes),
+                  // A device that waits for approval holds none of these until its owner approves it.
+                  scope: encodeOAuthScope(grantedScopes),
                 }) satisfies AuthAccessTokenResult,
             ),
           ),

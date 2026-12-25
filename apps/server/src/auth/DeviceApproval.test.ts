@@ -85,6 +85,12 @@ const makeCookieRequest = (
     EnvironmentAuth.EnvironmentAuth["Service"]["authenticateHttpRequest"]
   >[0];
 
+const makeBearerRequest = (token: string): ReturnType<typeof makeCookieRequest> =>
+  ({
+    cookies: {},
+    headers: { authorization: `Bearer ${token}` },
+  }) as unknown as ReturnType<typeof makeCookieRequest>;
+
 const pairDevice = (
   serverAuth: EnvironmentAuth.EnvironmentAuth["Service"],
   input?: {
@@ -183,6 +189,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))("device a
         ),
       ).toEqual([[AuthOrchestrationReadScope]]);
     }).pipe(Effect.provide(layerEnvironmentAuth(true))),
+  );
+
+  it.effect("holds another app that pairs for a token until it is approved", () =>
+    Effect.gen(function* () {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const pairing = yield* serverAuth.issuePairingCredential({
+        label: "Office desktop",
+        scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+      });
+      const token = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+        pairing.credential,
+        [AuthOrchestrationReadScope],
+        requestMetadata,
+      );
+      // The app learns what it asked for and got, and holds none of it yet.
+      expect(token.scope).toBe(AuthOrchestrationReadScope);
+
+      const request = makeBearerRequest(token.access_token);
+      const error = yield* serverAuth.authenticateHttpRequest(request).pipe(Effect.flip);
+      expect(error._tag).toBe("ServerAuthDeviceApprovalPendingError");
+      expect(error.message).toContain("Office desktop");
+
+      const [pending] = yield* serverAuth.listPendingDevices();
+      expect(pending).toMatchObject({
+        deviceName: "Office desktop",
+        scopes: [AuthOrchestrationReadScope],
+      });
+      expect(yield* serverAuth.approvePendingDevice(pending!.sessionId)).toBe(true);
+      const authenticated = yield* serverAuth.authenticateHttpRequest(request);
+      expect(authenticated.scopes).toEqual([AuthOrchestrationReadScope]);
+    }).pipe(Effect.provide(layerEnvironmentAuth(true))),
+  );
+
+  it.effect("gives an app its token at once while the setting is off", () =>
+    Effect.gen(function* () {
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const pairing = yield* serverAuth.issuePairingCredential({
+        scopes: [AuthOrchestrationReadScope],
+      });
+      const token = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+        pairing.credential,
+        undefined,
+        requestMetadata,
+      );
+      const session = yield* serverAuth.authenticateHttpRequest(
+        makeBearerRequest(token.access_token),
+      );
+      expect(session.scopes).toEqual([AuthOrchestrationReadScope]);
+      expect(yield* serverAuth.listPendingDevices()).toEqual([]);
+    }).pipe(Effect.provide(layerEnvironmentAuth(false))),
   );
 
   it.effect("keeps the pending state in a Houston table and leaves auth_sessions as it was", () =>
