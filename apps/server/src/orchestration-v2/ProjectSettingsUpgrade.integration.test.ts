@@ -171,6 +171,8 @@ const layerRuntime = (dbPath: string) => {
     Layer.provide(
       Layer.mock(GitWorkflow.GitWorkflowService)({
         pruneWorktrees: () => Effect.void,
+        forgetMissingWorktree: () => Effect.void,
+        branchCheckouts: () => Effect.succeed({ force: false, inUseAt: undefined }),
       }),
     ),
     Layer.provide(layerPlatform),

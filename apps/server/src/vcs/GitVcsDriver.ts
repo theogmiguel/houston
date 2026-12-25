@@ -175,6 +175,8 @@ export interface CreateWorktreeOptions {
   /** Null or omitted defers to the checkout's houston.json. */
   readonly submodules?: WorktreeSubmodules | null;
   readonly worktreesDirectory?: string;
+  /** Checks the branch out although a registration of it remains (`git worktree add --force`). */
+  readonly force?: boolean;
 }
 
 export interface GitCommitProgress {

@@ -638,6 +638,14 @@ inside an untracked or ignored folder with uncommitted changes or commits on no 
 clone whose commits are all on a remote does not keep it, and neither does anything inside
 `node_modules`. The clean-up report says which one it was.
 
+If a thread's worktree folder is gone when it runs again or you rewind it, Houston makes it
+again and says so in the thread, with the branch and commit it started from. Uncommitted work
+from the old folder is not in the new one. If the branch was gone too, the notice says where
+the new one starts from. A branch still checked out in another folder is not checked out
+twice: the error says where. A folder that no longer exists does not count, unless you locked
+it with `git worktree lock`. A rewind does not create a missing branch: it says so and rewinds
+nothing.
+
 ## Agent-to-agent work
 
 An agent can delegate work to other threads through the server's orchestration tools. The

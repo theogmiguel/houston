@@ -5,6 +5,7 @@ import {
   type OrchestrationV2DomainEvent,
   ProviderThreadId,
   ThreadId,
+  TurnItemId,
   VcsProcessExitError,
 } from "@houston-app/contracts";
 import * as Context from "effect/Context";
@@ -36,6 +37,7 @@ import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { RuntimePolicyAboveCeilingError, RuntimePolicyV2 } from "./RuntimePolicy.ts";
 import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { recreatedWorktreeNotice } from "../houston/worktrees/recreatedWorktree.ts";
 
 export const ROLLBACK_FAILED_MESSAGE =
   "The provider could not roll back this conversation. Try again; if it keeps failing, check the provider and server logs.";
@@ -50,6 +52,7 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
       "unexpected-failure",
       "shared-workspace",
       "repositories-unrestored",
+      "worktree-recreate-failed",
     ]),
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
@@ -57,6 +60,9 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
     unrestored: Schema.optional(
       Schema.Array(Schema.Struct({ key: Schema.String, reason: Schema.String })),
     ),
+    branch: Schema.optional(Schema.String),
+    branchExists: Schema.optional(Schema.Boolean),
+    inUseAt: Schema.optional(Schema.String),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -72,6 +78,15 @@ export class CheckpointRollbackExecutionError extends Schema.TaggedError<Checkpo
         return SHARED_WORKSPACE_RESTORE_MESSAGE;
       case "repositories-unrestored":
         return `Thread ${this.threadId}'s conversation was rolled back, but these repositories could not be restored: ${(this.unrestored ?? []).map((entry) => `${entry.key} (${entry.reason})`).join(", ")}.`;
+      case "worktree-recreate-failed": {
+        const why =
+          this.inUseAt !== undefined
+            ? ` Git has the branch checked out at '${this.inUseAt}'.`
+            : this.branchExists === true
+              ? ""
+              : " Check that the branch still exists.";
+        return `The thread's worktree folder is missing and could not be made again from branch '${this.branch}', so nothing was rewound.${why}`;
+      }
       case "unexpected-failure":
         return ROLLBACK_FAILED_MESSAGE;
     }
@@ -89,7 +104,8 @@ const isRuntimePolicyAboveCeilingError = Schema.is(RuntimePolicyAboveCeilingErro
  * output, so they fall back to the generic message.
  */
 export function rollbackFailureClientMessage(error: CheckpointRollbackExecutionError): string {
-  if (error.reason === "repositories-unrestored") return error.message;
+  if (error.reason === "repositories-unrestored" || error.reason === "worktree-recreate-failed")
+    return error.message;
   if (isRuntimePolicyAboveCeilingError(error.cause)) return error.cause.message;
   const restoreCause = isCheckpointRestoreError(error.cause) ? error.cause.cause : undefined;
   return isVcsProcessExitError(restoreCause) && restoreCause.detail === GIT_INDEX_LOCKED_DETAIL
@@ -242,11 +258,73 @@ export const layer: Layer.Layer<
       ) {
         const project = yield* projects.get(context.thread.projectId);
         if (Option.isSome(project)) {
-          yield* gitWorkflow.pruneWorktrees({ cwd: project.value.workspaceRoot });
-          yield* gitWorkflow.createWorktree({
-            cwd: project.value.workspaceRoot,
-            refName: branch,
-            path: worktreePath,
+          const cwd = project.value.workspaceRoot;
+          const refused = (found: {
+            readonly cause?: unknown;
+            readonly inUseAt?: string;
+            readonly branchExists?: boolean;
+          }) =>
+            new CheckpointRollbackExecutionError({
+              reason: "worktree-recreate-failed",
+              threadId: input.threadId,
+              providerThreadId: input.providerThreadId,
+              checkpointId: input.checkpointId,
+              branch,
+              ...found,
+            });
+          const held = yield* gitWorkflow.forgetMissingWorktree({ cwd, path: worktreePath }).pipe(
+            Effect.andThen(gitWorkflow.branchCheckouts({ cwd, branch })),
+            Effect.mapError((cause) => refused({ cause })),
+          );
+          if (held.inUseAt !== undefined) return yield* refused({ inUseAt: held.inUseAt });
+          yield* gitWorkflow
+            .createWorktree({ cwd, refName: branch, path: worktreePath }, { force: held.force })
+            .pipe(
+              Effect.catch((cause) =>
+                gitWorkflow.listLocalBranchNames(cwd).pipe(
+                  Effect.map((names) => names.includes(branch)),
+                  Effect.orElseSucceed(() => false),
+                  Effect.flatMap((branchExists) => Effect.fail(refused({ cause, branchExists }))),
+                ),
+              ),
+            );
+          const commit = yield* gitWorkflow
+            .resolveCommit({ cwd: worktreePath, revision: "HEAD" })
+            .pipe(Effect.option);
+          const notice = recreatedWorktreeNotice({
+            branch,
+            from: { kind: "branch" },
+            commitSha: Option.getOrUndefined(commit)?.commitSha,
+          });
+          const now = yield* DateTime.now;
+          const eventId = yield* ids.allocate.event({ threadId: input.threadId });
+          yield* eventSink.write({
+            events: [
+              {
+                id: eventId,
+                type: "turn-item.updated",
+                threadId: input.threadId,
+                occurredAt: now,
+                payload: {
+                  id: TurnItemId.make(`turn-item:worktree-recreated:${eventId}`),
+                  threadId: input.threadId,
+                  runId: null,
+                  nodeId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: yield* projections.getNextTurnItemOrdinal(input.threadId),
+                  type: "system_notice",
+                  status: "completed",
+                  ...notice,
+                  level: "warning",
+                  startedAt: now,
+                  completedAt: now,
+                  updatedAt: now,
+                },
+              },
+            ],
           });
         }
       }
