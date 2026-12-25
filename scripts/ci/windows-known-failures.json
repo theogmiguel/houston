@@ -42,8 +42,7 @@
     "src/serviceLauncher.test.ts > service state persistence > restores the database when a migrating trial exits, with the database a symlink",
     "src/serviceLauncher.test.ts > service state persistence > rolls back invalid trials with the startup environment",
     "src/serviceLauncher.test.ts > service state persistence > stays idle instead of exiting when another server owns the Houston home",
-    "src/vcs/GitVcsDriver.test.ts > restores empty checkpoints without changing paths outside the workspace",
-    "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > worktree operations > keeps generated worktree folders short without changing long branch names"
+    "src/vcs/GitVcsDriver.test.ts > restores empty checkpoints without changing paths outside the workspace"
   ],
   "flaky": [
     "src/houston/mergeQueue/Verifier.test.ts > a command past its limit times out and its children are gone > a command past its limit times out and its children are gone",
