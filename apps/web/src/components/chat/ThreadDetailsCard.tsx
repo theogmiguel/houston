@@ -10,6 +10,11 @@ import {
 import type { ScopedThreadRef } from "@houston-app/contracts";
 import { scopedThreadKey } from "@houston-app/client-runtime/environment";
 import { ScrollArea } from "../ui/scroll-area";
+import {
+  DETAILS_CARD_CLS,
+  DETAILS_CARD_INLINE_CLS,
+  DETAILS_CARD_POPOVER_CLS,
+} from "../ui/thread-details-recipes";
 import { cn } from "../../lib/utils";
 import { Popover, PopoverPopup, PopoverCreateHandle } from "../ui/popover";
 import { DetailsSheet } from "../../mobile/DetailsSheet";
@@ -163,7 +168,7 @@ export function ThreadDetailsCard({
       // PR lists, lineage, side chats and automations scroll as they grow. Counting them toward
       // density would hide the section and workspace controls when the user asks to see more rows.
       const lists = element.querySelectorAll<HTMLElement>(
-        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-automations-panel]",
+        "[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-pr-list], [data-thread-automations-panel], [data-thread-details-tasks]",
       );
       const fittingHeight =
         next - Array.from(lists).reduce((sum, list) => sum + list.offsetHeight, 0);
@@ -206,19 +211,16 @@ export function ThreadDetailsCard({
   const card = (
     <div
       className={cn(
-        "isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden",
+        DETAILS_CARD_CLS,
         // The sheet is the container; the card inside it adds no surface of its own.
-        !sheet && "rounded-xl bg-[var(--surface-raised)] shadow-[var(--shadow-1)]",
-        !sheet &&
-          mode === "popover" &&
-          "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
+        !sheet && (mode === "inline" ? DETAILS_CARD_INLINE_CLS : DETAILS_CARD_POPOVER_CLS),
       )}
       style={placement ? { maxHeight: height } : undefined}
       onContextMenu={onContextMenu}
       data-thread-details-card
     >
       <ScrollArea scrollFade className="min-h-0">
-        <div ref={setContentElement} className={sheet ? "pb-2" : "py-1"}>
+        <div ref={setContentElement} className={sheet ? "pb-2" : undefined}>
           {children(density)}
         </div>
       </ScrollArea>

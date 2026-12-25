@@ -6,7 +6,11 @@ import type {
 import type { ProviderReadiness } from "@houston-app/contracts/houston/providerReadiness";
 import type { TimestampFormat } from "@houston-app/contracts/settings";
 
-import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { type Translate } from "../../i18n/useT";
+import { translate } from "../../i18n/translate";
+import { upcomingText } from "../usage/usageText";
+
+const english: Translate = (source, params) => translate("en", source, params);
 
 export const PROVIDER_STATUS_STYLES = {
   disabled: {
@@ -53,20 +57,25 @@ export function formatReadinessReset(
   resetsAt: string,
   timestampFormat: TimestampFormat,
   nowMs: number = Date.now(),
+  t: Translate = english,
 ): string | null {
   const resetMs = Date.parse(resetsAt);
   if (!Number.isFinite(resetMs)) return null;
   const remainingMs = resetMs - nowMs;
-  if (remainingMs <= 0) return "Usage is available again.";
+  if (remainingMs <= 0) return t("Usage is available again.");
   if (remainingMs < RESET_WINDOW_HOUR_MS) {
-    return `Resets in ${Math.max(1, Math.ceil(remainingMs / RESET_WINDOW_MINUTE_MS))} min.`;
+    return t("Resets in {minutes} min.", {
+      minutes: Math.max(1, Math.ceil(remainingMs / RESET_WINDOW_MINUTE_MS)),
+    });
   }
   if (remainingMs < RESET_WINDOW_DAY_MS) {
     const hours = Math.floor(remainingMs / RESET_WINDOW_HOUR_MS);
     const minutes = Math.floor((remainingMs % RESET_WINDOW_HOUR_MS) / RESET_WINDOW_MINUTE_MS);
-    return minutes === 0 ? `Resets in ${hours} h.` : `Resets in ${hours} h ${minutes} min.`;
+    return minutes === 0
+      ? t("Resets in {hours} h.", { hours })
+      : t("Resets in {hours} h {minutes} min.", { hours, minutes });
   }
-  return `Resets ${formatUpcomingTimestamp(resetsAt, timestampFormat, nowMs)}.`;
+  return t("Resets {when}.", { when: upcomingText(resetsAt, timestampFormat, nowMs) });
 }
 
 function providerReadinessStateKey(readiness: ProviderReadiness): ProviderStatusKey {
@@ -90,23 +99,26 @@ function providerReadinessStateKey(readiness: ProviderReadiness): ProviderStatus
 export function getProviderReadinessAction(
   readiness: ProviderReadiness,
   timestampFormat: TimestampFormat,
+  t: Translate = english,
 ): string | null {
   switch (readiness.state) {
     case "notInstalled":
       return readiness.reason === "missing"
-        ? "Install it, then check again."
-        : "Reinstall or fix the provider, then check again.";
+        ? t("Install it, then check again.")
+        : t("Reinstall or fix the provider, then check again.");
     case "turnedOff":
-      return "Turn it on in Settings.";
+      return t("Turn it on in Settings.");
     case "signedOut":
-      return "Sign in again.";
+      return t("Sign in again.");
     case "rejected":
-      return `Reauthorize the account (${readiness.code}) or use another provider.`;
+      return t("Reauthorize the account ({code}) or use another provider.", {
+        code: readiness.code,
+      });
     case "outOfUsage":
       return readiness.resetsAt === null
-        ? "Add usage or use another provider."
-        : (formatReadinessReset(readiness.resetsAt, timestampFormat) ??
-            "Wait for the usage window to reset.");
+        ? t("Add usage or use another provider.")
+        : (formatReadinessReset(readiness.resetsAt, timestampFormat, Date.now(), t) ??
+            t("Wait for the usage window to reset."));
     case "ready":
       return null;
   }
@@ -115,29 +127,30 @@ export function getProviderReadinessAction(
 function getReadinessSummary(
   readiness: ProviderReadiness,
   timestampFormat: TimestampFormat,
+  t: Translate,
 ): {
   readonly headline: string;
   readonly detail: string;
   readonly action: string | null;
 } | null {
   if (readiness.state === "ready") return null;
-  const action = getProviderReadinessAction(readiness, timestampFormat);
+  const action = getProviderReadinessAction(readiness, timestampFormat, t);
   const detail = action === null ? readiness.message : `${readiness.message} ${action}`;
   switch (readiness.state) {
     case "notInstalled":
       return {
-        headline: readiness.reason === "missing" ? "Not installed" : "Unavailable",
+        headline: readiness.reason === "missing" ? t("Not installed") : t("Unavailable"),
         detail,
         action,
       };
     case "turnedOff":
-      return { headline: "Turned off", detail, action };
+      return { headline: t("Turned off"), detail, action };
     case "signedOut":
-      return { headline: "Signed out", detail, action };
+      return { headline: t("Signed out"), detail, action };
     case "rejected":
-      return { headline: "Credentials rejected", detail, action };
+      return { headline: t("Credentials rejected"), detail, action };
     case "outOfUsage":
-      return { headline: "Out of usage", detail, action };
+      return { headline: t("Out of usage"), detail, action };
     default:
       return null;
   }
@@ -153,67 +166,70 @@ export function getProviderStatusKey(provider: ServerProvider | undefined): Prov
 export function getProviderSummary(
   provider: ServerProvider | undefined,
   timestampFormat: TimestampFormat,
+  t: Translate = english,
 ) {
   if (!provider) {
     return {
-      headline: "Checking provider status",
-      detail: "Waiting for the server to report installation and authentication details.",
+      headline: t("Checking provider status"),
+      detail: t("Waiting for the server to report installation and authentication details."),
     };
   }
   // Readiness folds a refused turn and a usage window into the same one state the server
   // publishes; it wins over the probe fields those states would otherwise contradict.
   const readinessSummary = provider.readiness
-    ? getReadinessSummary(provider.readiness, timestampFormat)
+    ? getReadinessSummary(provider.readiness, timestampFormat, t)
     : null;
   if (readinessSummary) return readinessSummary;
   if (!provider.enabled || provider.status === "disabled") {
     return {
-      headline: "Disabled",
+      headline: t("Disabled"),
       detail:
-        provider.message ?? "This provider is installed but disabled for new sessions in Houston.",
+        provider.message ??
+        t("This provider is installed but disabled for new sessions in Houston."),
     };
   }
   if (!provider.installed) {
     return {
-      headline: "Not found",
-      detail: provider.message ?? "CLI not detected on PATH.",
+      headline: t("Not found"),
+      detail: provider.message ?? t("CLI not detected on PATH."),
     };
   }
   if (provider.auth.status === "unauthenticated") {
     const authLabel = provider.auth.label ?? provider.auth.type;
     return {
-      headline: authLabel ? `Not authenticated · ${authLabel}` : "Not authenticated",
+      headline: authLabel ? `${t("Not authenticated")} · ${authLabel}` : t("Not authenticated"),
       detail: provider.message ?? null,
     };
   }
   if (isAntigravitySignInUnchecked(provider)) {
     return {
-      headline: "Installed · Sign-in not checked",
+      headline: t("Installed · Sign-in not checked"),
       detail: provider.message ?? null,
     };
   }
   if (provider.status === "warning") {
     return {
-      headline: "Needs attention",
+      headline: t("Needs attention"),
       detail:
-        provider.message ?? "The provider is installed, but the server could not fully verify it.",
+        provider.message ??
+        t("The provider is installed, but the server could not fully verify it."),
     };
   }
   if (provider.status === "error") {
     return {
-      headline: "Unavailable",
-      detail: provider.message ?? "The provider failed its startup checks.",
+      headline: t("Unavailable"),
+      detail: provider.message ?? t("The provider failed its startup checks."),
     };
   }
   if (provider.auth.status === "authenticated") {
     const authLabel = provider.auth.label ?? provider.auth.type;
     return {
-      headline: authLabel ? `Authenticated · ${authLabel}` : "Authenticated",
+      headline: authLabel ? `${t("Authenticated")} · ${authLabel}` : t("Authenticated"),
       detail: provider.message ?? null,
     };
   }
   return {
-    headline: "Available",
+    headline: t("Available"),
     detail: provider.message ?? null,
   };
 }
@@ -241,6 +257,7 @@ export function getProviderVersionAdvisoryPresentation(
   advisory: ServerProviderVersionAdvisory | undefined,
   compatibility?: ServerProviderCompatibilityAdvisory | undefined,
   showCompatibility = true,
+  t: Translate = english,
 ): {
   readonly title: string;
   readonly detail: string;
@@ -263,10 +280,12 @@ export function getProviderVersionAdvisoryPresentation(
     // Latest package versions cannot be updated into recommendations requiring another package.
     const isAlreadyLatest = advisory?.status === "current";
     return {
-      title: COMPATIBILITY_TITLES[compatibility.status],
+      title: t(COMPATIBILITY_TITLES[compatibility.status]),
       detail:
         compatibility.message ??
-        (recommendation ? `Use ${recommendation} for full support.` : "Update for full support."),
+        (recommendation
+          ? t("Use {version} for full support.", { version: recommendation })
+          : t("Update for full support.")),
       updateCommand:
         targetVersion || latestIsIncompatible || isAlreadyLatest
           ? null
@@ -284,7 +303,7 @@ export function getProviderVersionAdvisoryPresentation(
     return null;
   }
 
-  const label = "Update available";
+  const label = t("Update available");
   const version = advisory.latestVersion;
   const versionLabel = getProviderVersionLabel(version);
 
@@ -293,8 +312,8 @@ export function getProviderVersionAdvisoryPresentation(
     detail:
       advisory.message ??
       (versionLabel
-        ? `${label}: install ${versionLabel}.`
-        : `${label}: install the latest provider version.`),
+        ? t("Update available: install {version}.", { version: versionLabel })
+        : t("Update available: install the latest provider version.")),
     updateCommand: advisory.updateCommand,
     emphasis: "normal" as const,
     targetVersion: null,

@@ -60,7 +60,7 @@ export function WorkspaceMonogram(props: {
   );
 }
 
-/** A workspace's icon. A Lucide name Lucide no longer has draws nothing. */
+/** A workspace's icon. A Lucide icon sits in a softly tinted badge of its color; an unknown name draws a fallback. */
 export function WorkspaceIconGlyph(props: { icon: HoustonLayoutWorkspaceIcon; className: string }) {
   const { icon } = props;
   switch (icon.kind) {
@@ -69,7 +69,7 @@ export function WorkspaceIconGlyph(props: { icon: HoustonLayoutWorkspaceIcon; cl
         <span
           aria-hidden
           className={cn(
-            "inline-grid place-items-center text-headline leading-none",
+            "inline-grid shrink-0 place-items-center text-xs leading-none",
             props.className,
           )}
         >
@@ -79,71 +79,43 @@ export function WorkspaceIconGlyph(props: { icon: HoustonLayoutWorkspaceIcon; cl
     case "monogram":
       return <WorkspaceMonogram text={icon.text} color={icon.color} className={props.className} />;
     case "lucide": {
-      const className = cn(props.className, workspaceIconColorClassName(icon.color));
-      const placeholder = <span aria-hidden className={className} />;
-      // A chunk that fails to load leaves the icon's space empty instead of failing the sidebar.
+      const colorClass = workspaceIconColorClassName(icon.color);
+      const glyphClass = "size-[70%]";
+      const placeholder = <span aria-hidden className={glyphClass} />;
+      // A chunk that fails to load leaves the badge empty instead of failing the sidebar.
       return (
-        <RenderErrorBoundary fallback={placeholder} resetKeys={[icon.name]}>
-          <Suspense fallback={placeholder}>
-            <LucideGlyph name={icon.name} className={className} />
-          </Suspense>
-        </RenderErrorBoundary>
+        <span
+          aria-hidden
+          className={cn(
+            "inline-grid shrink-0 place-items-center rounded-[25%]",
+            props.className,
+            colorClass,
+          )}
+          style={{ backgroundColor: "color-mix(in srgb, currentColor 13%, transparent)" }}
+        >
+          <RenderErrorBoundary fallback={placeholder} resetKeys={[icon.name]}>
+            <Suspense fallback={placeholder}>
+              <LucideGlyph name={icon.name} className={glyphClass} />
+            </Suspense>
+          </RenderErrorBoundary>
+        </span>
       );
     }
   }
 }
 
-/** The color a workspace's guide line takes from its icon; an emoji brings none. */
-export function workspaceIconColor(
-  icon: HoustonLayoutWorkspaceIcon | undefined,
-): ProjectIconColor | null {
-  return icon === undefined || icon.kind === "emoji" ? null : icon.color;
-}
-
-/**
- * A row under a workspace heading, hung from the guide line by a branch into its vertical middle
- * (the default layout's title line). The line crosses the gap above and stops at the last row; an
- * emoji icon leaves it neutral, and a phone draws none.
- */
+/** A row under a workspace heading. */
 export function WorkspaceBranch({
-  last,
-  onScreen,
-  icon,
   children,
   closed = false,
   ...rest
 }: Omit<ComponentProps<"div">, "children" | "className"> & {
   /** The row's slot is closed while its card is lifted by a drag. */
   closed?: boolean;
-  last: boolean;
-  onScreen: boolean;
-  icon: HoustonLayoutWorkspaceIcon | undefined;
   children: ReactNode;
 }) {
-  const color = workspaceIconColor(icon);
   return (
-    <div
-      data-workspace-branch=""
-      className={cn("group/branch relative", closed && SIDEBAR_RAIL_ROW_CLOSED_CLS)}
-      {...rest}
-    >
-      {/* One opacity group: the line and the branch share pixels where they meet, and two
-          translucent strokes would add up there. */}
-      <span
-        aria-hidden
-        data-workspace-rail=""
-        className={cn(
-          "pointer-events-none absolute -start-1.75 -top-1 bottom-0 hidden w-1.75 group-first/branch:-top-0.5 sm:block",
-          color ? workspaceIconColorClassName(color) : "text-sidebar-foreground",
-          color ? (onScreen ? "opacity-80" : "opacity-45") : onScreen ? "opacity-40" : "opacity-20",
-        )}
-      >
-        {last ? null : <span className="absolute inset-y-0 start-0 w-px bg-current" />}
-        <span
-          data-workspace-elbow=""
-          className="absolute start-0 top-0 h-[calc(50%+2px)] w-full rounded-es-(--r-badge) border-s border-b border-current group-first/branch:h-[calc(50%+1px)]"
-        />
-      </span>
+    <div data-workspace-branch="" className={cn(closed && SIDEBAR_RAIL_ROW_CLOSED_CLS)} {...rest}>
       {children}
     </div>
   );

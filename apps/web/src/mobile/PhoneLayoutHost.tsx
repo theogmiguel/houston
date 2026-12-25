@@ -129,7 +129,7 @@ function LoadedPhoneLayoutHost({
             tabLabel={tabLabel}
           />
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {activeTab === null ? <LayoutLauncher tabId={null} context={null} /> : null}
+            {activeTab === null ? <LayoutLauncher /> : null}
             {shown.map((tab) => {
               const state = stateOf(tab);
               return (

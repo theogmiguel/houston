@@ -250,11 +250,17 @@ function ComboboxItem({
   );
 }
 
-function ComboboxEmpty({ className, ...props }: ComboboxPrimitive.Empty.Props) {
+function ComboboxEmpty({
+  className,
+  variant = "default",
+  ...props
+}: ComboboxPrimitive.Empty.Props & { variant?: "default" | "picker" }) {
   return (
     <ComboboxPrimitive.Empty
       className={cn(
-        "not-empty:p-2 text-center text-base text-muted-foreground sm:text-sm",
+        variant === "picker"
+          ? "not-empty:px-3.5 not-empty:py-3 text-start text-body text-(--houston) sm:text-body empty:h-0"
+          : "not-empty:p-2 text-center text-base text-muted-foreground sm:text-sm",
         className,
       )}
       data-slot="combobox-empty"

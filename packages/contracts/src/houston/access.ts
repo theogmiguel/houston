@@ -32,7 +32,7 @@ export type HoustonAccessPendingDeviceErrorReason =
 
 /** Names the device, the host setting and the limit, so a refused device knows what to fix. */
 export function pendingDeviceApprovalMessage(notice: AuthPendingApprovalNotice): string {
-  return `Device "${notice.deviceName}" is waiting for approval on ${notice.hostLabel}. Approve it under Settings ▸ Connections ▸ Sharing & access ▸ Require approval for new devices. If it is not approved within ${notice.limitHours} hours, it expires and must pair again.`;
+  return `Device "${notice.deviceName}" is waiting for approval on ${notice.hostLabel}. Approve it under Settings ▸ Connections ▸ Access ▸ Require approval for new devices. If it is not approved within ${notice.limitHours} hours, it expires and must pair again.`;
 }
 
 export class HoustonAccessPendingDeviceError extends Schema.TaggedError<HoustonAccessPendingDeviceError>()(

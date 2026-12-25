@@ -37,6 +37,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import { ThreadRepositoryResolver } from "../project/threadRepositories.ts";
 import { layerNoReadOnlyThreads, mayHoldHoustonTools, reviewPrompt } from "./sideThreads.ts";
 import {
   makeHarness,
@@ -274,6 +275,46 @@ describe("the side-thread policy", () => {
           assert.isUndefined(resolved.forced.sandboxPolicy, name);
         }
       }
+    }),
+  );
+
+  it.effect("a side thread in a folder of repositories stays read-only, or is refused", () =>
+    Effect.gen(function* () {
+      const repositories = ["/project-root/api", "/project-root/web"].map((root) => ({
+        key: root.slice("/project-root/".length),
+        root,
+        branch: null,
+        baseBranch: null,
+      }));
+      const resolveSide = Effect.fn(function* (instanceId: ProviderInstanceId) {
+        const thread = makeThread({
+          now: yield* DateTime.now,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          side: true,
+          worktreePath: null,
+          instanceId,
+        });
+        return yield* resolveWith(layerProjectStoreBase, thread).pipe(
+          Effect.provideService(ThreadRepositoryResolver, {
+            list: () => Effect.succeed(repositories),
+          }),
+        );
+      });
+      const { forced } = yield* resolveSide(codex);
+      assert.deepInclude(forced, { ...READ_ONLY, cwd: "/project-root" });
+      assert.deepEqual(forced.workspace?.extraRoots, []);
+      const start = yield* buildCodexTurnStartParams({
+        nativeThreadId: "native:side",
+        codexInput: [],
+        runtimePolicy: forced,
+        modelSelection: { instanceId: codex, model: "test-model" },
+      });
+      assert.deepEqual(start.sandboxPolicy, { type: "readOnly", networkAccess: false } as never);
+
+      const refused = yield* Effect.flip(resolveSide(antigravity));
+      assert.equal(refused._tag, "RuntimePolicyResolveError");
+      assert.include(String("cause" in refused && refused.cause), "needs a read-only run");
     }),
   );
 

@@ -17,16 +17,17 @@ import type {
 import {
   ArrowUpRightIcon,
   BookOpenIcon,
+  ChevronDownIcon,
   CopyIcon,
+  TerminalIcon,
   HammerIcon,
   LinkIcon,
   MessageCircleQuestionIcon,
-  MoreHorizontalIcon,
   RotateCcwIcon,
   SparklesIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { shortcutLabelForCommand } from "~/keybindings";
 import { readLocalApi } from "~/localApi";
@@ -61,7 +62,7 @@ import type { PickableEnvironment } from "./pullRequestProjectAssignment.logic";
 import { PullRequestThreadLinks } from "./PullRequestThreadLinks";
 import { useInlineActionConfirm } from "./useInlineActionConfirm";
 
-/** Everything else the reader can do with the pull request, behind the header's overflow button. */
+/** Everything else the reader can do with the pull request, behind the next step's arrow. */
 export function PullRequestActionsMenu({
   environmentId,
   reference,
@@ -104,6 +105,8 @@ export function PullRequestActionsMenu({
   perform,
   openOnHostText,
   copyReference,
+  checkoutCommand,
+  viewItems,
 }: {
   environmentId: EnvironmentId;
   reference: PullRequestRef;
@@ -156,6 +159,9 @@ export function PullRequestActionsMenu({
   perform: PerformPullRequestAction;
   openOnHostText: string;
   copyReference: (value: string, label: string) => void;
+  checkoutCommand: string | null;
+  /** What the reader can change about the tab on screen. */
+  viewItems?: ReactNode;
 }) {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const inlineConfirm = useInlineActionConfirm(pullRequestKey);
@@ -252,8 +258,8 @@ export function PullRequestActionsMenu({
                       ? `Refreshing ${terminology.singular}`
                       : `More ${terminology.singular} actions`
                   }
-                  size="icon-xs"
-                  variant="ghost-muted"
+                  size="icon-sm"
+                  variant="outline"
                   className="max-phone:size-11"
                 />
               }
@@ -261,7 +267,7 @@ export function PullRequestActionsMenu({
               {refreshing ? (
                 <RefreshIcon refreshing size="md" />
               ) : (
-                <MoreHorizontalIcon className="size-4" />
+                <ChevronDownIcon className="size-4" />
               )}
             </MenuTrigger>
           }
@@ -273,6 +279,12 @@ export function PullRequestActionsMenu({
         </TooltipPopup>
       </Tooltip>
       <MenuPopup align="end" side="bottom">
+        {viewItems ? (
+          <>
+            {viewItems}
+            <MenuSeparator />
+          </>
+        ) : null}
         <PullRequestThreadLinks
           display="menu-item"
           environmentId={environmentId}
@@ -473,6 +485,12 @@ export function PullRequestActionsMenu({
             {shortcutLabelForCommand(keybindings, "pullRequest.copyNumber")}
           </MenuShortcut>
         </MenuItem>
+        {checkoutCommand ? (
+          <MenuItem onClick={() => copyReference(checkoutCommand, "Checkout command")}>
+            <TerminalIcon className="size-3.5" />
+            Copy checkout command
+          </MenuItem>
+        ) : null}
         {detail.state === "open" && can("close") ? (
           <>
             <MenuSeparator />

@@ -12,6 +12,7 @@ const textVariants = cva("min-w-0", {
       headline: "text-headline",
       title: "text-title",
       display: "text-large-title",
+      inherit: "",
     },
     tone: {
       default: "text-foreground",

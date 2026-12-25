@@ -124,10 +124,10 @@ const needsYou = () => thread("asks", { hasPendingUserInput: true });
 const running = () => thread("busy", { runtime: { status: "running" } as never });
 
 describe("heading count", () => {
-  it("shows the thread count and an amber dot on a collapsed workspace whose threads need the user", async () => {
+  it("shows only an amber dot (no numeric count) on a collapsed workspace whose threads need the user", async () => {
     await using screen = await render(group([running(), needsYou(), thread("idle")]));
     const label = screen.getByRole("button", { name: /^Research/ }).element();
-    expect(label.querySelector("[data-heading-count]")?.textContent).toBe("3");
+    expect(label.querySelector("[data-heading-count]")).toBeNull();
     expect(label.querySelector("[data-needs-you-dot]")).not.toBeNull();
     expect(screen.container.querySelector("[data-attention-pip]")).toBeNull();
     expect(screen.container.textContent).not.toContain("busy");
@@ -154,7 +154,7 @@ describe("heading count", () => {
     expect(screen.container.querySelector("[data-attention-pip]")).toBeNull();
   });
 
-  it("keeps the open thread's row under a collapsed workspace and counts it with the rest", async () => {
+  it("keeps the open thread's row under a collapsed workspace without showing a numeric count", async () => {
     await using screen = await render(
       group([thread("open-one"), thread("other")], {
         open: true,
@@ -163,7 +163,7 @@ describe("heading count", () => {
     );
     expect(screen.container.querySelector("[data-thread-key$='open-one']")).not.toBeNull();
     expect(screen.container.querySelector("[data-thread-key$=':other']")).toBeNull();
-    expect(screen.getByRole("button", { name: /^Research 2$/ }).element()).toBeVisible();
+    expect(screen.getByRole("button", { name: /^Research$/ }).element()).toBeVisible();
   });
 
   it("shows no thread row under a collapsed workspace when none of its threads is open", async () => {
@@ -176,7 +176,8 @@ describe("heading count", () => {
       group([thread("a"), needsYou()], { open: true, focusedThreadKey: "env-1:a" }),
     );
     const heading = screen.getByRole("button", { name: /^Research/ }).element();
-    expect(heading.querySelector("[data-heading-count]")?.textContent).toBe("2");
+    expect(heading.querySelector("[data-heading-count]")).toBeNull();
+    expect(heading.querySelector("[data-needs-you-dot]")).not.toBeNull();
     expect(screen.container.querySelector("[data-attention-pip]")).toBeNull();
     expect(screen.container.querySelector("[data-thread-key$=':a']")).not.toBeNull();
     expect(screen.container.querySelector("[data-thread-key$=':asks']")).toBeNull();

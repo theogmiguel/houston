@@ -1,7 +1,8 @@
 import type { ComponentProps, ReactNode } from "react";
 
-import { formatDiffCount } from "@houston-app/client-runtime/diff-count";
+import { formatDiffTotal } from "@houston-app/client-runtime/diff-count";
 
+import { useLocale } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
 
 const ROW_CLASS =
@@ -89,7 +90,7 @@ export function ThreadDetailsRowMono({
   return <span className={cn("min-w-0 truncate font-mono", className)}>{children}</span>;
 }
 
-/** Added and removed line counts, each coloured only when it is not zero. */
+/** Added and removed line counts, each coloured only when it is not zero. Large totals are shortened to stay on one line. */
 export function ThreadDetailsRowDiffCount({
   insertions,
   deletions,
@@ -97,13 +98,14 @@ export function ThreadDetailsRowDiffCount({
   readonly insertions: number;
   readonly deletions: number;
 }) {
+  const locale = useLocale();
   return (
     <span className="flex gap-1.5 font-mono tabular-nums">
       <span className={insertions ? "text-diff-addition-foreground" : "text-muted-foreground"}>
-        +{formatDiffCount(insertions)}
+        +{formatDiffTotal(insertions, locale)}
       </span>
       <span className={deletions ? "text-diff-deletion-foreground" : "text-muted-foreground"}>
-        -{formatDiffCount(deletions)}
+        -{formatDiffTotal(deletions, locale)}
       </span>
     </span>
   );
@@ -119,6 +121,20 @@ export function ThreadDetailsRowLabelButton({ className, ...props }: ComponentPr
       type="button"
       className={cn(
         "flex min-w-0 cursor-pointer items-center self-stretch truncate rounded-md text-left text-body font-normal text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-64",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** The delivery block's title, which opens what it names. */
+export function ThreadDetailsTitleButton({ className, ...props }: ComponentProps<"button">) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "line-clamp-2 min-w-0 cursor-pointer rounded-sm text-left text-body font-medium wrap-break-word text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         className,
       )}
       {...props}

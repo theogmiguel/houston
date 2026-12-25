@@ -46,10 +46,14 @@ import * as McpProviderSessions from "@houston-app/provider-core/server/McpProvi
 import * as TestProviderHost from "@houston-app/provider-testing/TestProviderHost";
 import type * as AcpSessionRuntime from "@houston-app/provider-acp/server/AcpSessionRuntime";
 import { makeAcpAdapterV2 } from "@houston-app/provider-acp/server/adapter";
-import { makeAntigravityAcpRuntime } from "../../provider/acp/AntigravityAcpSupport.ts";
+import {
+  ANTIGRAVITY_ADDITIONAL_DIRECTORIES,
+  makeAntigravityAcpRuntime,
+} from "../../provider/acp/AntigravityAcpSupport.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
+import { makeProviderFailure } from "@houston-app/provider-core/server/failure";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import { makeTurnInput } from "./AcpAdapterV2.testkit.ts";
 import type * as ProviderContinuationRequests from "@houston-app/provider-core/server/ProviderContinuationRequests";
@@ -796,7 +800,7 @@ describe("AntigravityAdapterV2 workspace changes", () => {
               command: process.execPath,
               args: [mockAgentPath],
               cwd: input.cwd,
-              env: { HOUSTON_ACP_ANTIGRAVITY: "1" },
+              env: { HOUSTON_ACP_ANTIGRAVITY: "1", HOUSTON_ACP_SESSION_LIFECYCLE: "1" },
             },
           }).pipe(
             Effect.provideService(SecureRandom.SecureRandom, crypto),
@@ -5166,7 +5170,10 @@ describe("AntigravityAdapterV2 runtime mode ceiling", () => {
 // regression: #39917 a runtime that replaced a dead agent loaded the session, lost the model list,
 // and every later send failed on the rejected model.
 describe("AntigravityAdapterV2 runtime restart", () => {
-  const threadAfterAgentExit = (env: Record<string, string>) =>
+  const threadAfterAgentExit = (
+    env: Record<string, string>,
+    workspace?: ProviderAdapter.ProviderAdapterV2RuntimeWorkspace,
+  ) =>
     Effect.gen(function* () {
       const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const path = yield* Path.Path;
@@ -5216,6 +5223,7 @@ describe("AntigravityAdapterV2 runtime restart", () => {
         runtimeMode: "full-access",
         interactionMode: "default",
         cwd: process.cwd(),
+        ...(workspace === undefined ? {} : { workspace }),
       });
       const session = yield* adapter.openSession({
         threadId,
@@ -5233,14 +5241,14 @@ describe("AntigravityAdapterV2 runtime restart", () => {
         modelSelection,
         runtimePolicy,
       });
-      const send = (ordinal: number) =>
+      const send = (ordinal: number, turnPolicy = runtimePolicy) =>
         Effect.gen(function* () {
           yield* session.startTurn(
             makeTurnInput({
               threadId,
               providerThread,
               instanceId,
-              runtimePolicy,
+              runtimePolicy: turnPolicy,
               modelSelection,
               now: yield* DateTime.now,
               ordinal,
@@ -5256,8 +5264,83 @@ describe("AntigravityAdapterV2 runtime restart", () => {
       yield* terminate!(
         new EffectAcpErrors.AcpTransportError({ detail: "agent exited", cause: "exit" }),
       );
-      return { send, activations };
+      return { send, activations, adapter, runtimePolicy };
     });
+  const workspaceOver = (...folders: ReadonlyArray<string>) => ({
+    folders: folders.map((path) => ({ name: path.slice(1), path, isGitRepository: true })),
+    extraRoots: folders,
+  });
+  const requestsIn = (log: string) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      return (yield* fileSystem.readFileString(log))
+        .trim()
+        .split("\n")
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              method?: string;
+              params?: { cwd?: string; additionalDirectories?: unknown; prompt?: unknown };
+            },
+        );
+    });
+  const makeRequestLog = Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const logs = yield* fileSystem.makeTempDirectoryScoped({ prefix: "houston-ag-folders-" });
+    return path.join(logs, "requests.ndjson");
+  });
+
+  it.effect("opens and resumes a session with the folders outside the project", () =>
+    Effect.gen(function* () {
+      const log = yield* makeRequestLog;
+      const thread = yield* threadAfterAgentExit(
+        { HOUSTON_ACP_REQUEST_LOG_PATH: log, HOUSTON_ACP_SESSION_LIFECYCLE: "1" },
+        workspaceOver("/tracked"),
+      );
+      assert.strictEqual(
+        thread.adapter.supportsAdditionalDirectories,
+        ANTIGRAVITY_ADDITIONAL_DIRECTORIES,
+      );
+      const retracked = { ...thread.runtimePolicy, workspace: workspaceOver("/tracked-later") };
+      assert.deepEqual(yield* thread.send(2, retracked), Option.some("completed"));
+      const requests = yield* requestsIn(log);
+      const foldersOf = (method: string) =>
+        requests
+          .filter((request) => request.method === method)
+          .map(({ params }) => [params?.cwd, params?.additionalDirectories]);
+      const later = [process.cwd(), ["/tracked-later"]];
+      // The replacement runtime opens a session of its own before it resumes the thread's.
+      assert.deepEqual(foldersOf("session/new"), [[process.cwd(), ["/tracked"]], later]);
+      assert.deepEqual(foldersOf("session/resume"), [later]);
+      const prompt = requests.find(({ method }) => method === "session/prompt");
+      assert.include(
+        JSON.stringify(prompt?.params?.prompt),
+        "- tracked (Git repository): /tracked",
+      );
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
+  );
+
+  it.effect("sends no prompt when the running agent does not take the folders", () =>
+    Effect.gen(function* () {
+      const log = yield* makeRequestLog;
+      const thread = yield* threadAfterAgentExit({ HOUSTON_ACP_REQUEST_LOG_PATH: log });
+      const prompts = requestsIn(log).pipe(
+        Effect.map((requests) => requests.filter(({ method }) => method === "session/prompt")),
+      );
+      assert.lengthOf(yield* prompts, 1);
+      const error = yield* Effect.flip(
+        thread.send(2, { ...thread.runtimePolicy, workspace: workspaceOver("/tracked") }),
+      );
+      assert.equal(
+        makeProviderFailure({ cause: error }).message,
+        "The running Antigravity does not accept folders outside its working directory, so it cannot reach /tracked. Update Antigravity, then retry.",
+      );
+      assert.lengthOf(yield* prompts, 1);
+      // Without the folder the same session goes on.
+      assert.deepEqual(yield* thread.send(3), Option.some("completed"));
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
+  );
 
   it.effect("resumes the session when loading it would drop the model list", () =>
     Effect.gen(function* () {

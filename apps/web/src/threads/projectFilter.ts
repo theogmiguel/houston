@@ -1,6 +1,70 @@
+import type { EnvironmentId } from "@houston-app/contracts";
+
 import type { SidebarProjectSnapshot } from "../sidebarProjectGrouping";
 
 type FilterableGroup = Pick<SidebarProjectSnapshot, "projectKey">;
+type MachineFilterableGroup = Pick<SidebarProjectSnapshot, "memberProjects" | "memberProjectRefs">;
+
+/** A connected machine the rail can be limited to. */
+export interface SidebarMachineOption {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly isPrimary: boolean;
+}
+
+/** The connected machines, this computer first and the rest by label. */
+export function buildSidebarMachines(input: {
+  readonly connectedEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  readonly labelOf: (environmentId: EnvironmentId) => string | null;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+}): SidebarMachineOption[] {
+  return input.connectedEnvironmentIds
+    .map((environmentId) => ({
+      environmentId,
+      label: input.labelOf(environmentId) ?? "Remote",
+      isPrimary: environmentId === input.primaryEnvironmentId,
+    }))
+    .toSorted(
+      (a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.label.localeCompare(b.label),
+    );
+}
+
+/**
+ * The stored machine while it is still connected. A machine that went away means all
+ * machines, and the filter returns with the machine instead of emptying the rail.
+ */
+export function activeMachineFilterId(
+  machines: ReadonlyArray<Pick<SidebarMachineOption, "environmentId">>,
+  stored: string | null,
+): EnvironmentId | null {
+  return machines.find((machine) => machine.environmentId === stored)?.environmentId ?? null;
+}
+
+/**
+ * The groups with a project on the machine, each narrowed to its members there. A null machine
+ * keeps every group whole.
+ */
+export function applyMachineFilter<T extends MachineFilterableGroup>(
+  groups: ReadonlyArray<T>,
+  environmentId: string | null,
+): T[] {
+  if (environmentId === null) return [...groups];
+  return groups.flatMap((group) => {
+    const memberProjects = group.memberProjects.filter(
+      (member) => member.environmentId === environmentId,
+    );
+    if (memberProjects.length === 0) return [];
+    return [
+      {
+        ...group,
+        memberProjects,
+        memberProjectRefs: group.memberProjectRefs.filter(
+          (ref) => ref.environmentId === environmentId,
+        ),
+      },
+    ];
+  });
+}
 
 /**
  * The groups the filter keeps. A stored key whose project is gone matches

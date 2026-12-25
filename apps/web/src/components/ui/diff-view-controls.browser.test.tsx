@@ -43,7 +43,7 @@ function props(): ComponentProps<typeof DiffViewControls> {
 }
 
 describe("diff view controls", () => {
-  it("keeps every control inline in a wide toolbar", async () => {
+  it("keeps the tree and split toggles inline and the rest in one menu", async () => {
     const onDiffLayoutChange = vi.fn();
     const onWordWrapChange = vi.fn();
     const onIgnoreWhitespaceChange = vi.fn();
@@ -63,23 +63,33 @@ describe("diff view controls", () => {
       { router: false },
     );
 
-    expect(screen.getByRole("button", { name: "Diff options" }).elements()).toHaveLength(0);
     await userEvent.click(screen.getByRole("button", { name: "Split diff view" }));
     expect(onDiffLayoutChange).toHaveBeenCalledWith("split");
-    await userEvent.click(screen.getByRole("button", { name: "Disable diff line wrapping" }));
-    expect(onWordWrapChange).toHaveBeenCalledWith(false);
-    await userEvent.click(screen.getByRole("button", { name: "Show whitespace changes" }));
-    expect(onIgnoreWhitespaceChange).toHaveBeenCalledWith(false);
-    await userEvent.click(screen.getByRole("button", { name: "Hide test files" }));
-    expect(onHideTestFilesChange).toHaveBeenCalledWith(true);
     await userEvent.click(screen.getByRole("button", { name: "Show file tree" }));
     expect(onFileTreeOpenChange).toHaveBeenCalledWith(true);
-    await userEvent.click(screen.getByRole("button", { name: "Collapse all files" }));
+
+    const menu = screen.getByRole("button", { name: "Diff options" });
+    const choose = async (role: "menuitem" | "menuitemcheckbox", name: string) => {
+      await userEvent.click(menu);
+      await userEvent.click(page.getByRole(role, { name }));
+      await userEvent.keyboard("{Escape}");
+      await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+    };
+    await choose("menuitemcheckbox", "Wrap lines");
+    expect(onWordWrapChange).toHaveBeenCalledWith(false);
+    await choose("menuitemcheckbox", "Hide whitespace changes");
+    expect(onIgnoreWhitespaceChange).toHaveBeenCalledWith(false);
+    await choose("menuitemcheckbox", "Hide test files");
+    expect(onHideTestFilesChange).toHaveBeenCalledWith(true);
+    await choose("menuitem", "Collapse all files");
     expect(onToggleAllFiles).toHaveBeenCalledTimes(1);
-    await expect.element(screen.getByRole("button", { name: "Refresh diff" })).toBeVisible();
+    await userEvent.click(menu);
+    await expect.element(page.getByRole("menuitem", { name: "Refresh diff" })).toBeVisible();
+    // The tree has its own button here, so the menu does not repeat it.
+    expect(page.getByRole("menuitemcheckbox", { name: "File tree" }).elements()).toHaveLength(0);
   });
 
-  it("folds the view controls into an overflow menu in a narrow toolbar", async () => {
+  it("folds the tree toggle into the menu in a narrow toolbar", async () => {
     const onWordWrapChange = vi.fn();
     await using screen = await render(toolbar("20rem", { ...props(), onWordWrapChange }), {
       router: false,
@@ -130,11 +140,9 @@ describe("diff view controls", () => {
     expect(wide.getByRole("button", { name: "Diff options" }).elements()).toHaveLength(1);
     await userEvent.click(wide.getByRole("button", { name: "Diff options" }));
     await expect.element(page.getByRole("menuitem", { name: "Find in diff" })).toBeVisible();
-    // Wide toolbars keep the view controls inline, so the menu holds only the host's entries.
-    expect(page.getByRole("menuitemcheckbox", { name: "Wrap lines" }).elements()).toHaveLength(0);
   });
 
-  it("adds the folded view controls above the host's entries in a narrow toolbar", async () => {
+  it("adds the folded toggles above the host's entries in a narrow toolbar", async () => {
     const menuExtra = <DropdownMenuItem>Find in diff</DropdownMenuItem>;
     await using narrow = await render(toolbar("20rem", { ...props(), menuExtra }), {
       router: false,

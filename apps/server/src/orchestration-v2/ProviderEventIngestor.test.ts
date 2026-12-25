@@ -15,6 +15,7 @@ import {
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -39,6 +40,7 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 
 import { toolOutputImages } from "@houston-app/shared/toolOutput";
 import { AgentScope, type AgentMemoryKill } from "@houston-app/shared/AgentScope";
@@ -1090,6 +1092,127 @@ layer("ProviderEventIngestorV2", (it) => {
       assert.lengthOf(yield* ingestNode(node), 1);
       const projection = yield* projectionStore.getThreadProjection(threadId);
       assert.equal(projection.nodes.find((entry) => entry.id === nodeId)?.status, "waiting");
+    }),
+  );
+
+  it.effect("stores a provider update in one transaction, or none of it", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const sql = yield* SqlClient.SqlClient;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const threadId = threadEvent.threadId;
+      yield* eventSink.write({ events: [threadEvent] });
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const nodeId = NodeId.make(`${threadId}:tool`);
+      const node: OrchestrationV2ExecutionNode = {
+        id: nodeId,
+        threadId,
+        runId: null,
+        parentNodeId: null,
+        rootNodeId: nodeId,
+        kind: "tool_call",
+        status: "running",
+        countsForRun: true,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        runtimeRequestId: null,
+        checkpointScopeId: null,
+        startedAt: now,
+        completedAt: null,
+      };
+      const turnItem: OrchestrationV2TurnItem = {
+        id: TurnItemId.make(`${threadId}:tool`),
+        type: "command_execution",
+        threadId,
+        runId: null,
+        nodeId,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: "rg",
+        input: "rg houston",
+        startedAt: now,
+        completedAt: null,
+        updatedAt: now,
+      };
+      let transactions = 0;
+      const ingest = ingestor
+        .ingestNormalized({
+          providerSessionId,
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+          precedingEvents: [{ type: "node.updated", driver: CODEX_DRIVER, node }],
+          event: { type: "turn_item.updated", driver: CODEX_DRIVER, turnItem },
+        })
+        .pipe(
+          Effect.withTracer(
+            Tracer.make({
+              span: (options) => {
+                if (options.name === "sql.transaction") transactions++;
+                return new Tracer.NativeSpan(options);
+              },
+            }),
+          ),
+        );
+      const received: Array<OrchestrationV2StoredEvent> = [];
+      const subscriber = yield* eventSink.stream({ threadId }).pipe(
+        Stream.tap((stored) => Effect.sync(() => received.push(stored))),
+        Stream.take(3),
+        Stream.runDrain,
+        Effect.forkChild({ startImmediately: true }),
+      );
+
+      // The item's row fails after the node's event and row are written.
+      yield* sql`
+        CREATE TRIGGER fail_turn_item BEFORE INSERT ON orchestration_v2_projection_turn_items
+        BEGIN SELECT RAISE(ABORT, 'disk failure'); END
+      `;
+      const failed = yield* Effect.exit(ingest);
+      yield* sql`DROP TRIGGER fail_turn_item`;
+      assert.isTrue(Exit.isFailure(failed));
+      const rolledBack = yield* projectionStore.getThreadProjection(threadId);
+      assert.isEmpty(rolledBack.nodes);
+      assert.isEmpty(rolledBack.turnItems);
+      const eventRows = sql<{ readonly event_type: string }>`
+        SELECT event_type FROM orchestration_events WHERE stream_id = ${threadId} ORDER BY sequence
+      `;
+      assert.deepEqual(yield* eventRows, [{ event_type: "thread.created" }]);
+
+      transactions = 0;
+      const stored = yield* ingest;
+      assert.equal(transactions, 1);
+      yield* Fiber.join(subscriber);
+      const types = ["thread.created", "node.updated", "turn-item.updated"];
+      assert.deepEqual(
+        received.map(({ event }) => event.type),
+        types,
+      );
+      assert.deepEqual(
+        received.slice(1).map(({ sequence }) => sequence),
+        stored.map(({ sequence }) => sequence),
+      );
+      assert.isBelow(received[1]!.sequence, received[2]!.sequence);
+      assert.deepEqual(
+        (yield* eventRows).map((row) => row.event_type),
+        types,
+      );
+      const projection = yield* projectionStore.getThreadProjection(threadId);
+      assert.deepEqual(
+        projection.nodes.map(({ id, status }) => [id, status]),
+        [[nodeId, "running"]],
+      );
+      assert.lengthOf(projection.turnItems, 1);
     }),
   );
 

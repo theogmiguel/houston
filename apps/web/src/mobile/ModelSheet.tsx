@@ -20,7 +20,10 @@ import {
   ModelPickerContent,
   resolveModelPickerSelectedModel,
 } from "../components/chat/ModelPickerContent";
-import { getDisplayModelName } from "../components/chat/providerIconUtils";
+import {
+  getDisplayModelName,
+  getTriggerDisplayModelName,
+} from "../components/chat/providerIconUtils";
 import { ProviderInstanceIcon } from "../components/chat/ProviderInstanceIcon";
 import {
   getTraitsSectionVisibility,
@@ -37,6 +40,7 @@ import {
 } from "../components/ui/phone-recipes";
 import { PhoneSheetHeader } from "../components/ui/phone-sheet-header";
 import { Sheet, SheetPopup } from "../components/ui/sheet";
+import { cn } from "../lib/utils";
 import type { AppModelOption } from "../modelSelection";
 import type { ProviderInstanceEntry } from "../providerInstances";
 
@@ -56,6 +60,11 @@ export const ModelSheet = memo(function ModelSheet(props: {
   terminalOpen: boolean;
   traits: TraitsSelectionInput | null;
   effortDisplay: EffortDisplay;
+  /**
+   * For a toolbar that measures its overflow: false keeps every label whole, so the overflow
+   * shows; true drops the effort word and lets the model's name truncate.
+   */
+  crowded?: boolean | undefined;
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   planModeUiEnabled: boolean;
@@ -76,8 +85,9 @@ export const ModelSheet = memo(function ModelSheet(props: {
     model: props.model,
     options: props.modelOptionsByInstance.get(props.activeInstanceId) ?? [],
   });
+  const unavailable = selectedModel?.isUnavailable ? " (Unavailable)" : "";
   const modelLabel = selectedModel
-    ? `${getDisplayModelName(selectedModel)}${selectedModel.isUnavailable ? " (Unavailable)" : ""}`
+    ? `${getDisplayModelName(selectedModel)}${unavailable}`
     : props.model || "Choose model";
   const effort = describeComposerEffort(props.traits, props.effortDisplay, "sm");
   const showEffortPanel =
@@ -91,7 +101,11 @@ export const ModelSheet = memo(function ModelSheet(props: {
         data-composer-shortcut="composer.effort composer.mode"
         data-phone-model-sheet-trigger="true"
         onClick={() => props.onOpenChange(true)}
-        className={PHONE_MODEL_CHIP_CLS}
+        className={cn(
+          PHONE_MODEL_CHIP_CLS,
+          props.crowded === true && "shrink",
+          props.crowded === false && "max-w-none",
+        )}
       >
         <span className="flex min-w-0 items-center gap-1.5">
           <span className="inline-flex shrink-0 items-center">
@@ -111,10 +125,16 @@ export const ModelSheet = memo(function ModelSheet(props: {
             )}
           </span>
           <span className="truncate" data-composer-control-label>
-            {modelLabel}
+            {selectedModel
+              ? `${getTriggerDisplayModelName(selectedModel, activeEntry?.driverKind)}${unavailable}`
+              : modelLabel}
           </span>
           {/* The model name outranks the effort word: a narrow composer drops the word first. */}
-          <span className="contents @max-[22rem]/composer-surface:hidden">{effort.suffix}</span>
+          <span
+            className={props.crowded ? "hidden" : "contents @max-[22rem]/composer-surface:hidden"}
+          >
+            {effort.suffix}
+          </span>
           <ChevronDownIcon aria-hidden="true" className="size-3.25 shrink-0" />
         </span>
       </ComposerControl>

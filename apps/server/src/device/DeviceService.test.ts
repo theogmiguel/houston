@@ -1749,7 +1749,7 @@ describe("Simlock identity check", () => {
 
       expect(failure._tag).toBe("DeviceSimlockIdentityError");
       expect(failure.reason).toBe(
-        'Simlock device hosts are off. Turn on "Simlock device hosts" in Settings > Labs to check a gateway.',
+        'Simlock device hosts are off. Turn on "Simlock device hosts" in Settings > App > Labs to check a gateway.',
       );
       expect(requests).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(layer)),

@@ -66,8 +66,15 @@ it("offers Comment on a selection and cites the selected text", async () => {
   expect(window.getSelection()?.isCollapsed).toBe(true);
 });
 
-function savedCommentButton(showCommentButtonOnSelection: boolean): Disposable {
-  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, showCommentButtonOnSelection });
+function savedCommentButton(
+  showCommentButtonOnSelection: boolean,
+  privacyModeEnabled = false,
+): Disposable {
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    showCommentButtonOnSelection,
+    privacyModeEnabled,
+  });
   return { [Symbol.dispose]: () => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS) };
 }
 
@@ -107,4 +114,17 @@ it("offers the comment button when the setting is on", async () => {
   await expect
     .element(page.getByRole("button", { name: "Comment on selected text" }))
     .toBeVisible();
+});
+
+it("offers no comment button while privacy mode is on", async () => {
+  using _settings = savedCommentButton(true, true);
+  const onCite = vi.fn(() => true);
+  await using screen = await render(<Harness onCite={onCite} />);
+
+  await selectFirstWord(screen);
+
+  await expect
+    .poll(() => page.getByRole("button", { name: "Comment on selected text" }).query())
+    .toBeNull();
+  expect(onCite).not.toHaveBeenCalled();
 });

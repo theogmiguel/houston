@@ -1,60 +1,133 @@
 import type { PullRequestCheck, ScopedThreadRef } from "@houston-app/contracts";
+import { WrenchIcon } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
+import { cn } from "~/lib/utils";
+
+import { PullRequestCheckRowButton } from "../ui/pull-request-page-buttons";
+import { Button } from "../ui/button";
+import {
+  PR_ACTIVITY_META_CLS,
+  PR_ACTIVITY_STRONG_CLS,
+  PR_BODY_CLS,
+  PR_CHECK_CARD_CLS,
+  PR_MUTED_CLS,
+} from "../ui/pull-request-page-recipes";
 import { toastManager } from "../ui/toast";
-import { PullRequestCheckStatusIcon, pullRequestCheckStatusLabel } from "./pullRequestPresentation";
+import { pullRequestFindingKey, type PullRequestFinding } from "./pullRequestDetail.logic";
+import { pullRequestCheckDuration } from "./pullRequestNextStep.logic";
+import { pullRequestCheckStatusLabel, PullRequestCheckStatusIcon } from "./pullRequestPresentation";
+
+function isFailing(check: PullRequestCheck) {
+  return check.status === "failure" || check.status === "cancelled";
+}
+
+/** A run that did not finish on its own terms is told by its status, the rest by how long it took. */
+function checkEnd(check: PullRequestCheck) {
+  return check.status === "pending" ||
+    check.status === "skipped" ||
+    check.status === "action-required"
+    ? pullRequestCheckStatusLabel(check)
+    : (pullRequestCheckDuration(check) ?? pullRequestCheckStatusLabel(check));
+}
 
 export function PullRequestChecksTab({
   checks,
   threadRef,
+  stale,
+  onRefresh,
+  approve,
+  pendingFinding,
+  fixLabel,
+  onFixFinding,
 }: {
-  readonly checks: ReadonlyArray<PullRequestCheck>;
-  readonly threadRef: ScopedThreadRef | null;
+  checks: ReadonlyArray<PullRequestCheck>;
+  threadRef: ScopedThreadRef | null;
+  /** The list rollup moved on from these rows. */
+  stale: boolean;
+  onRefresh: () => void;
+  approve?: ReactNode;
+  pendingFinding: string | null;
+  fixLabel: string;
+  onFixFinding?: ((finding: PullRequestFinding) => void) | undefined;
 }) {
   const openLink = useOpenLink(threadRef);
+  const open = (url: string) => {
+    void openLink(url).catch((error: unknown) => {
+      console.error(error);
+      toastManager.add({ type: "error", title: "Unable to open check details" });
+    });
+  };
+  const failing = checks.filter(isFailing);
+  const rest = checks.filter((check) => !isFailing(check));
+
+  if (stale) {
+    return (
+      <div className={cn("flex items-center gap-2", PR_MUTED_CLS)}>
+        <span>Check details are out of date.</span>
+        <Button size="xs" variant="ghost" onClick={onRefresh}>
+          Refresh
+        </Button>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-full px-9 py-4">
-      <section className="mx-auto flex w-full max-w-[720px] flex-col gap-2">
-        <h2 className="text-[13px] leading-[18px] font-semibold text-[var(--t1)]">Checks</h2>
-        {checks.length === 0 ? (
-          <p className="text-xs text-[var(--houston)]">No checks reported.</p>
-        ) : (
-          <ul className="overflow-hidden rounded-[10px] border border-border bg-card">
-            {checks.map((check) => (
-              <li
-                key={`${check.name}:${check.status}`}
-                className="flex h-10 items-center gap-2.5 border-t border-border px-4 first:border-t-0"
-              >
-                <PullRequestCheckStatusIcon status={check.status} />
-                <span className="min-w-0 flex-1 truncate font-mono text-xs text-[var(--t1)]">
-                  {check.name}
-                </span>
-                <span className="shrink-0 text-xs text-[var(--houston)]">
-                  {check.description ?? pullRequestCheckStatusLabel(check)}
-                </span>
-                {check.url === null ? null : (
-                  <button
-                    type="button"
-                    className="shrink-0 text-xs text-[var(--houston)] underline-offset-2 hover:text-[var(--t1)] hover:underline"
-                    onClick={() => {
-                      if (!check.url) return;
-                      void openLink(check.url).catch((error: unknown) => {
-                        console.error(error);
-                        toastManager.add({ type: "error", title: "Unable to open check details" });
-                      });
-                    }}
-                  >
-                    Details
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="text-xs text-[var(--houston)]">
-          Merge is available when all checks pass. Squash and rebase are in the Merge menu.
-        </p>
-      </section>
+    <div className="flex min-w-0 flex-col gap-0.5">
+      {approve ? <div className="mb-2 flex">{approve}</div> : null}
+      {checks.length === 0 ? <p className={PR_MUTED_CLS}>No checks reported.</p> : null}
+      {failing.map((check, index) => {
+        const finding = { kind: "check", check } as const;
+        return (
+          <div
+            // oxlint-disable-next-line react/no-array-index-key -- Check names and URLs can repeat; these rows have no local state.
+            key={`${index}:${check.name}:${check.url ?? ""}`}
+            className={cn("mb-2 flex min-w-0 flex-col gap-2 p-3", PR_CHECK_CARD_CLS)}
+          >
+            <div className={cn("flex min-w-0 items-center gap-2 [&>svg]:size-4", PR_BODY_CLS)}>
+              <PullRequestCheckStatusIcon status={check.status} />
+              <span className={cn("min-w-0 flex-1 wrap-anywhere", PR_ACTIVITY_STRONG_CLS)}>
+                {check.name}
+              </span>
+              <span className={cn("shrink-0", PR_ACTIVITY_META_CLS)}>{checkEnd(check)}</span>
+            </div>
+            {check.description ? (
+              <p className={cn("ps-6 wrap-anywhere", PR_MUTED_CLS)}>{check.description}</p>
+            ) : null}
+            <div className="flex flex-wrap gap-1.5 ps-6">
+              {onFixFinding ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={pendingFinding !== null}
+                  onClick={() => onFixFinding(finding)}
+                >
+                  <WrenchIcon className="size-3" />
+                  {pendingFinding === pullRequestFindingKey(finding) ? "Preparing…" : fixLabel}
+                </Button>
+              ) : null}
+              {check.url ? (
+                <Button size="xs" variant="ghost" onClick={() => open(check.url ?? "")}>
+                  Open log
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        );
+      })}
+      {rest.map((check, index) => (
+        <PullRequestCheckRowButton
+          // oxlint-disable-next-line react/no-array-index-key -- Check names and URLs can repeat; these rows have no local state.
+          key={`${index}:${check.name}:${check.url ?? ""}`}
+          disabled={!check.url}
+          onClick={() => open(check.url ?? "")}
+        >
+          <PullRequestCheckStatusIcon status={check.status} />
+          <span className="min-w-0 flex-1 truncate">{check.name}</span>
+          <span className={cn("shrink-0", PR_ACTIVITY_META_CLS)}>{checkEnd(check)}</span>
+        </PullRequestCheckRowButton>
+      ))}
     </div>
   );
 }

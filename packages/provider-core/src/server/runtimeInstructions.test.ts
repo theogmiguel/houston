@@ -41,4 +41,27 @@ describe("buildRuntimeInstructions", () => {
     );
     assert.include(instructions, "call unwatch_pull_request");
   });
+
+  it("lists a thread's folders and sends the agent to each repository's own rules", () => {
+    const folders = [
+      { name: "api", path: "/work/dev/api", isGitRepository: true },
+      { name: "web", path: "/work/dev/web", isGitRepository: true },
+    ];
+    const instructions = buildRuntimeInstructions({
+      harness: "Codex",
+      runtimePolicy: { cwd: "/work/dev", workspace: { folders, extraRoots: [] } },
+    });
+
+    assert.include(instructions, "Your working directory: /work/dev\n");
+    assert.include(instructions, "- api (Git repository): /work/dev/api\n");
+    assert.include(instructions, "- web (Git repository): /work/dev/web\n");
+    assert.include(
+      instructions,
+      "Before you change anything in a repository, read that repository's own AGENTS.md or CLAUDE.md",
+    );
+    assert.equal(
+      buildRuntimeInstructions({ harness: "Codex", runtimePolicy: { cwd: "/work/dev" } }),
+      buildRuntimeInstructions({ harness: "Codex" }),
+    );
+  });
 });

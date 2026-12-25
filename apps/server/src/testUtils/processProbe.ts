@@ -20,6 +20,9 @@ export const makeProcessProbe = Effect.gen(function* () {
         }
       }
     });
+    // Killing the fixture process resets its connection (ECONNRESET on Windows); the reset is the
+    // exit signal, and `close` follows, so the error itself needs no handling beyond being heard.
+    socket.on("error", () => {});
     socket.on("close", () => {
       sockets.delete(socket);
       Deferred.doneUnsafe(exited, Effect.void);

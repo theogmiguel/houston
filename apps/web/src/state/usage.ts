@@ -124,7 +124,7 @@ export function mergeAnsweredUsage(
 
 const NO_HIDDEN_PROVIDERS: ReadonlySet<UsageProviderKind> = new Set();
 
-function withoutProviders(
+export function withoutProviders(
   environments: readonly EnvironmentUsageStatus[],
   hiddenProviders: ReadonlySet<UsageProviderKind>,
 ): readonly EnvironmentUsageStatus[] {
@@ -165,19 +165,35 @@ function deriveSelection(
   };
 }
 
-export function useUsage(
-  input: UsageSummaryInput,
-  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
-  hiddenProviders: ReadonlySet<UsageProviderKind> = NO_HIDDEN_PROVIDERS,
-): UsageView {
-  const windowKey = JSON.stringify({
+function usageWindowKey(input: UsageSummaryInput): string {
+  return JSON.stringify({
     sinceDay: input.sinceDay,
     untilDay: input.untilDay,
     timeZone: input.timeZone,
     resolution: input.resolution,
     sinceTime: input.sinceTime,
     untilTime: input.untilTime,
+    threadBreakdown: input.threadBreakdown,
   });
+}
+
+const usageByWindowsAtom = Atom.family((windowKeys: string) =>
+  Atom.make((get) =>
+    (JSON.parse(windowKeys) as string[]).map((windowKey) => get(usageByWindowAtom(windowKey))),
+  ).pipe(Atom.withLabel(`web-usage:windows:${windowKeys}`)),
+);
+
+/** Each environment's answer for each window, one list per window in the order asked. */
+export function useUsageWindows(inputs: readonly UsageSummaryInput[]) {
+  return useAtomValue(usageByWindowsAtom(JSON.stringify(inputs.map(usageWindowKey))));
+}
+
+export function useUsage(
+  input: UsageSummaryInput,
+  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null = null,
+  hiddenProviders: ReadonlySet<UsageProviderKind> = NO_HIDDEN_PROVIDERS,
+): UsageView {
+  const windowKey = usageWindowKey(input);
   const atom = usageByWindowAtom(windowKey);
   const environments = useAtomValue(atom);
   // Identity-based render sync needs a derivation retained by inputs across renders.

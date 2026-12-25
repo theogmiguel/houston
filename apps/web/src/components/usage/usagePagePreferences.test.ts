@@ -25,22 +25,24 @@ afterEach(() => {
 
 describe("Usage page preferences", () => {
   it("round-trips hidden providers and reads older saves without them", () => {
-    saveUsagePagePreferences({ metric: "cost", windowDays: 7, hiddenProviders: ["codex"] });
+    saveUsagePagePreferences({ metric: "cost", period: "7d", hiddenProviders: ["codex"] });
     expect(readUsagePagePreferences().hiddenProviders).toEqual(["codex"]);
 
-    values.set(key, '{"metric":"tokens","windowDays":30}');
-    expect(readUsagePagePreferences()).toEqual({ metric: "tokens", windowDays: 30 });
+    values.set(key, '{"metric":"limits","windowDays":30,"hiddenProviders":["claude"]}');
+    expect(readUsagePagePreferences()).toEqual({
+      metric: "limits",
+      hiddenProviders: ["claude"],
+    });
   });
 
   // regression: #10189 an invalid saved usage selection was never replaced
-  it.each([
-    "not-json",
-    '{"metric":"unknown","windowDays":7}',
-    '{"metric":"cost","windowDays":365}',
-  ])("replaces invalid preferences on the next save: %s", (value) => {
-    values.set(key, value);
-    expect(readUsagePagePreferences()).toEqual({ metric: "cost", windowDays: 30 });
-    saveUsagePagePreferences({ metric: "tokens", windowDays: 7 });
-    expect(readUsagePagePreferences()).toEqual({ metric: "tokens", windowDays: 7 });
-  });
+  it.each(["not-json", '{"metric":"unknown"}', '{"metric":"cost","period":"365d"}'])(
+    "replaces invalid preferences on the next save: %s",
+    (value) => {
+      values.set(key, value);
+      expect(readUsagePagePreferences()).toEqual({ metric: "cost" });
+      saveUsagePagePreferences({ metric: "tokens", period: "7d" });
+      expect(readUsagePagePreferences()).toEqual({ metric: "tokens", period: "7d" });
+    },
+  );
 });

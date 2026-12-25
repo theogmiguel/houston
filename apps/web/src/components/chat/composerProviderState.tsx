@@ -1,5 +1,4 @@
 import {
-  type ModelCapabilities,
   type ModelSelection,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -8,19 +7,11 @@ import {
   type ScopedThreadRef,
   type ServerProviderModel,
 } from "@houston-app/contracts";
-import {
-  buildExplicitProviderOptionSelectionsFromDescriptors,
-  getProviderOptionCurrentValue,
-  getProviderOptionDescriptors,
-  isClaudeUltrathinkPrompt,
-  normalizeModelSlug,
-} from "@houston-app/shared/model";
-
 import type { EffortDisplay } from "@houston-app/contracts/settings";
 import type { ReactNode } from "react";
 
 import type { DraftId } from "../../composerDraftStore";
-import { getProviderModelCapabilities } from "../../providerModels";
+import { resolveComposerOptionSelections } from "./composerProviderState.logic";
 import type { ComposerControlSize } from "./ComposerControl";
 import {
   getReasoningTraitStep,
@@ -30,26 +21,6 @@ import {
   TraitsMenuContent,
   TraitsPicker,
 } from "./TraitsPicker";
-
-type ComposerProviderStateInput = {
-  provider: ProviderDriverKind;
-  model: string;
-  models: ReadonlyArray<ServerProviderModel>;
-  promptInjectionState?: ComposerPromptInjectionState;
-  modelOptions: ReadonlyArray<ProviderOptionSelection> | null | undefined;
-  planModeEnabled: boolean;
-};
-
-type ComposerPromptInjectionState = "none" | "ultrathink";
-
-type ComposerProviderState = {
-  provider: ProviderDriverKind;
-  promptEffort: string | null;
-  modelOptionsForDispatch: ReadonlyArray<ProviderOptionSelection> | undefined;
-  composerFrameClassName?: string;
-  composerSurfaceClassName?: string;
-  modelPickerIconClassName?: string;
-};
 
 type TraitsRenderInput = {
   provider: ProviderDriverKind;
@@ -73,42 +44,6 @@ type TraitsRenderInput = {
   extraMenuOwnsModeShortcut?: boolean;
   extraMenuHint?: string;
 };
-
-export function getComposerPromptInjectionState(prompt: string): ComposerPromptInjectionState {
-  return isClaudeUltrathinkPrompt(prompt) ? "ultrathink" : "none";
-}
-
-/** Cursor ACP can default Fast to true; Houston requires a user selection. */
-export function withImplicitFastModeDefault(
-  caps: ModelCapabilities,
-  modelOptions: ReadonlyArray<ProviderOptionSelection> | null | undefined,
-): ReadonlyArray<ProviderOptionSelection> | undefined {
-  const hasExplicitFastMode = modelOptions?.some((selection) => selection.id === "fastMode");
-  if (hasExplicitFastMode) {
-    return modelOptions ?? undefined;
-  }
-  const hasFastModeDescriptor = caps.optionDescriptors?.some(
-    (descriptor) => descriptor.type === "boolean" && descriptor.id === "fastMode",
-  );
-  if (!hasFastModeDescriptor) {
-    return modelOptions ?? undefined;
-  }
-  return [...(modelOptions ?? []), { id: "fastMode", value: false }];
-}
-
-function resolveComposerOptionSelections(
-  models: ReadonlyArray<ServerProviderModel>,
-  model: string,
-  provider: ProviderDriverKind,
-  modelOptions: ReadonlyArray<ProviderOptionSelection> | null | undefined,
-  planModeEnabled: boolean,
-): {
-  caps: ModelCapabilities;
-  selections: ReadonlyArray<ProviderOptionSelection> | undefined;
-} {
-  const caps = getProviderModelCapabilities(models, model, provider, planModeEnabled);
-  return { caps, selections: withImplicitFastModeDefault(caps, modelOptions) };
-}
 
 export type ComposerTraitsTarget = {
   provider: ProviderDriverKind;
@@ -142,65 +77,6 @@ export function resolveComposerTraitsInput(
   const persistence = threadRef ? { threadRef } : draftId ? { draftId } : null;
   if (!persistence) return null;
   return { ...rest, ...persistence, modelOptions: selections };
-}
-
-export function getComposerProviderState(input: ComposerProviderStateInput): ComposerProviderState {
-  const {
-    provider,
-    model,
-    models,
-    modelOptions,
-    promptInjectionState = "none",
-    planModeEnabled,
-  } = input;
-  if (provider === "opencode") {
-    const normalizedModel = normalizeModelSlug(model, provider);
-    const modelIsInCatalog = models.some((candidate) => candidate.slug === normalizedModel);
-    if (!modelIsInCatalog) {
-      const preservedOptions = modelOptions?.filter(
-        (option) => planModeEnabled || option.id !== "agent" || option.value !== "plan",
-      );
-      return {
-        provider,
-        promptEffort: null,
-        modelOptionsForDispatch:
-          preservedOptions && preservedOptions.length > 0 ? preservedOptions : undefined,
-      };
-    }
-  }
-  const { caps, selections } = resolveComposerOptionSelections(
-    models,
-    model,
-    provider,
-    modelOptions,
-    planModeEnabled,
-  );
-  const descriptors = getProviderOptionDescriptors({ caps, selections });
-  const primarySelectDescriptor = descriptors.find(
-    (descriptor): descriptor is Extract<(typeof descriptors)[number], { type: "select" }> =>
-      descriptor.type === "select",
-  );
-  const primaryValue = getProviderOptionCurrentValue(primarySelectDescriptor ?? null);
-  const promptEffort = typeof primaryValue === "string" ? primaryValue : null;
-  const ultrathinkActive =
-    (primarySelectDescriptor?.promptInjectedValues?.length ?? 0) > 0 &&
-    promptInjectionState === "ultrathink";
-
-  return {
-    provider,
-    promptEffort,
-    modelOptionsForDispatch: buildExplicitProviderOptionSelectionsFromDescriptors(
-      descriptors,
-      selections,
-    ),
-    ...(ultrathinkActive
-      ? {
-          composerFrameClassName: "ultrathink-frame",
-          composerSurfaceClassName: "shadow-[0_0_0_1px_rgba(255,255,255,0.07)_inset]",
-          modelPickerIconClassName: "ultrathink-chroma",
-        }
-      : {}),
-  };
 }
 
 /** The caret stays on the same character when stepping strips a typed Ultrathink prefix. */

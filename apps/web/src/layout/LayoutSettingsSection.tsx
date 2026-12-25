@@ -2,7 +2,6 @@
  * The layout settings of this device: the template new chats open into, where opened things
  * land, and the trackpad swipe. Everything is stored per device and applies to every project.
  */
-import { useAtomValue } from "@effect/atom-react";
 import {
   ArrowRightToLineIcon,
   Columns2Icon,
@@ -37,9 +36,8 @@ import {
   SettingsRow,
   SettingsSection,
 } from "../components/settings/settingsLayout";
-import { shortcutLabelForCommand } from "../keybindings";
+import { useT } from "../i18n/useT";
 import { isMacPlatform } from "../lib/utils";
-import { primaryServerKeybindingsAtom } from "../state/server";
 import { LayoutTemplateEditor } from "./LayoutTemplateEditor";
 import {
   updateLayoutDeviceSettings,
@@ -105,8 +103,8 @@ function forgetRememberedSizes(): void {
 }
 
 export function LayoutSettingsSection() {
+  const t = useT();
   const settings = useLayoutDeviceSettingsStore((state) => state.settings);
-  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const [steps, setSteps] = useState<LayoutTemplate[]>([]);
   // Pointing at "When it doesn't fit" shows the strip running past its edges in the editor.
   const [previewingNoRoom, setPreviewingNoRoom] = useState(false);
@@ -131,18 +129,16 @@ export function LayoutSettingsSection() {
     updateLayoutDeviceSettings(patch);
     if ("terminalPlacement" in patch || "sidePanePlacement" in patch) forgetRememberedSizes();
   };
-  const terminalKey = shortcutLabelForCommand(keybindings, "terminal.toggle");
-  const sidePaneKey = shortcutLabelForCommand(keybindings, "rightPanel.toggle");
 
   return (
     <div className="space-y-6">
-      <section className="space-y-2" aria-label="Your layout">
+      <section className="space-y-2" aria-label={t("Your layout")}>
         <div className="flex min-h-7 items-center justify-between gap-4">
-          <LayoutSectionTitle>Your layout</LayoutSectionTitle>
+          <LayoutSectionTitle>{t("Your layout")}</LayoutSectionTitle>
           <div className="-me-2 flex shrink-0 items-center gap-1">
             <Button size="xs" variant="ghost-muted" disabled={steps.length === 0} onClick={undo}>
               <Undo2Icon aria-hidden />
-              Undo
+              {t("Undo")}
             </Button>
             <Button
               size="xs"
@@ -151,7 +147,7 @@ export function LayoutSettingsSection() {
               onClick={() => editTemplate(DEFAULT_LAYOUT_TEMPLATE)}
             >
               <RotateCcwIcon aria-hidden />
-              Reset
+              {t("Reset")}
             </Button>
           </div>
         </div>
@@ -164,7 +160,6 @@ export function LayoutSettingsSection() {
       <SettingsSection title="Behavior">
         <PlacementRow
           title="Terminal"
-          description={`Where ${terminalKey ?? "the terminal shortcut"} opens it.`}
           value={settings.terminalPlacement}
           defaultValue={DEFAULT_LAYOUT_SETTINGS.terminalPlacement}
           options={TERMINAL_OPTIONS}
@@ -172,7 +167,6 @@ export function LayoutSettingsSection() {
         />
         <PlacementRow
           title="Side pane"
-          description={`Where ${sidePaneKey ?? "the side pane shortcut"} opens diffs, files, the browser and pull requests.`}
           value={settings.sidePanePlacement}
           defaultValue={DEFAULT_LAYOUT_SETTINGS.sidePanePlacement}
           options={SIDE_PANE_OPTIONS}
@@ -180,7 +174,6 @@ export function LayoutSettingsSection() {
         />
         <PlacementRow
           title="Side pane opens on"
-          description="The tab the side pane shows first."
           value={settings.sidePaneOpensOn}
           defaultValue={DEFAULT_LAYOUT_SETTINGS.sidePaneOpensOn}
           options={SIDE_PANE_OPENS_ON_OPTIONS}
@@ -188,7 +181,6 @@ export function LayoutSettingsSection() {
         />
         <PlacementRow
           title="New tabs"
-          description="Where a new tab is added."
           value={settings.newTabPosition}
           defaultValue={DEFAULT_LAYOUT_SETTINGS.newTabPosition}
           options={NEW_TAB_OPTIONS}
@@ -196,7 +188,6 @@ export function LayoutSettingsSection() {
         />
         <PlacementRow
           title="When it doesn't fit"
-          description="What happens when a new pane has no room."
           value={settings.whenNoRoom}
           defaultValue={DEFAULT_LAYOUT_SETTINGS.whenNoRoom}
           options={WHEN_NO_ROOM_OPTIONS}
@@ -208,10 +199,12 @@ export function LayoutSettingsSection() {
         <SettingsSection title="Trackpad">
           <SettingsRow
             title="Three-finger swipe"
-            description='One flick moves one column, or one workspace up or down. In System Settings › Trackpad › More Gestures, set "Swipe between pages" to three fingers.'
+            status={t(
+              'In System Settings › Trackpad › More Gestures, set "Swipe between pages" to three fingers.',
+            )}
             control={
               <Switch
-                aria-label="Three-finger swipe"
+                aria-label={t("Three-finger swipe")}
                 checked={settings.threeFingerSwipe}
                 onCheckedChange={(threeFingerSwipe) =>
                   updateLayoutDeviceSettings({ threeFingerSwipe })
@@ -227,7 +220,6 @@ export function LayoutSettingsSection() {
 
 function PlacementRow<Value extends string>({
   title,
-  description,
   value,
   defaultValue,
   options,
@@ -235,7 +227,6 @@ function PlacementRow<Value extends string>({
   onPreviewChange,
 }: {
   title: string;
-  description: string;
   value: Value;
   defaultValue: Value;
   options: ReadonlyArray<PlacementOption<Value>>;
@@ -243,6 +234,7 @@ function PlacementRow<Value extends string>({
   /** Called while the row is pointed at, focused or its menu is open. */
   onPreviewChange?: (active: boolean) => void;
 }) {
+  const t = useT();
   const byValue = new Map(options.map((option) => [option.value, option]));
   const preview = (active: boolean) => onPreviewChange?.(active);
   return (
@@ -256,7 +248,6 @@ function PlacementRow<Value extends string>({
           }
         : {})}
       title={title}
-      description={description}
       resetAction={
         value !== defaultValue ? (
           <SettingResetButton label={title} onClick={() => onChange(defaultValue)} />
@@ -271,7 +262,7 @@ function PlacementRow<Value extends string>({
             if (option) onChange(option.value);
           }}
         >
-          <SelectTrigger size="compact" aria-label={title}>
+          <SelectTrigger size="compact" aria-label={t(title)}>
             <SelectValue>
               {(current: Value) => {
                 const option = byValue.get(current);
@@ -280,7 +271,7 @@ function PlacementRow<Value extends string>({
                 return (
                   <span className="flex items-center gap-2">
                     <LayoutMutedIcon icon={Icon} className="size-3.5" />
-                    {option.label}
+                    {t(option.label)}
                   </span>
                 );
               }}
@@ -289,7 +280,7 @@ function PlacementRow<Value extends string>({
           <SelectPopup align="end" alignItemWithTrigger={false}>
             {options.map((option) => (
               <SelectItem key={option.value} value={option.value}>
-                {option.label}
+                {t(option.label)}
               </SelectItem>
             ))}
           </SelectPopup>

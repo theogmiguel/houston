@@ -78,6 +78,10 @@ NodeTest.describe("server runtime exclusions", () => {
       "node_modules/pkg/examples/demo.js",
       "node_modules/@cursor/sdk/dist/esm/index.js",
       "node_modules/@cursor/sdk/dist/bundled/index.js",
+      "node_modules/playwright-core/lib/vite/traceViewer/index.html",
+      "node_modules/playwright-core/lib/vite/dashboard/index.html",
+      "node_modules/playwright-core/lib/vite/htmlReport/report.js",
+      "node_modules/@koromix/koffi-linux-x64/musl_x64/koffi.node",
     ]) {
       NodeAssert.equal(excluded(unloaded, target), true, unloaded);
     }
@@ -86,6 +90,9 @@ NodeTest.describe("server runtime exclusions", () => {
       "node_modules/pkg/native.node",
       "node_modules/@cursor/sdk/dist/cjs/index.js",
       "node_modules/@cursor/sdk/package.json",
+      "node_modules/playwright-core/lib/coreBundle.js",
+      "node_modules/playwright-core/lib/vite/recorder/index.html",
+      "node_modules/@koromix/koffi-linux-x64/linux_x64/koffi.node",
       "node_modules/pkg/LICENSE",
     ]) {
       NodeAssert.equal(excluded(kept, target), false, kept);

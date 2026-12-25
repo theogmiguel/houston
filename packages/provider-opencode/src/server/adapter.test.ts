@@ -186,6 +186,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   turnSettings: {
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
     readonly interactionMode?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["interactionMode"];
+    readonly workspace?: ProviderAdapter.ProviderAdapterV2RuntimeWorkspace;
   } = {},
   connection: { readonly external: boolean } = { external: true },
 ) {
@@ -199,6 +200,7 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
   const policy = runtimePolicy("full-access", {
     cwd: "/workspace",
     interactionMode: turnSettings.interactionMode ?? "default",
+    ...(turnSettings.workspace === undefined ? {} : { workspace: turnSettings.workspace }),
   });
   const adapter = yield* makeOpenCodeAdapterV2({
     instanceId,
@@ -1743,7 +1745,14 @@ describe("OpenCodeAdapterV2", () => {
           },
         },
         {},
-        { options: [{ id: "variant", value: "high" }], interactionMode: "plan" },
+        {
+          options: [{ id: "variant", value: "high" }],
+          interactionMode: "plan",
+          workspace: {
+            folders: [{ name: "api", path: "/workspace/api", isGitRepository: true }],
+            extraRoots: [],
+          },
+        },
       );
       yield* harness.startTurn();
       const snapshot = yield* harness.runtime.readThreadSnapshot({
@@ -1767,6 +1776,7 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(start?.agent, "plan");
       assert.equal(start?.variant, "high");
       assert.include(start?.system ?? "", "OpenCode");
+      assert.include(start?.system ?? "", "- api (Git repository): /workspace/api");
       assert.deepEqual(
         { agent: steer?.agent, variant: steer?.variant, system: steer?.system },
         { agent: start?.agent, variant: start?.variant, system: start?.system },

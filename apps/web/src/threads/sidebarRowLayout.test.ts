@@ -144,41 +144,66 @@ describe("layout edits", () => {
 });
 
 describe("item forms", () => {
-  it("saves Environment as wide, and keeps an unchanged layout saved as empty", () => {
+  it("saves a changed form, and keeps an unchanged layout saved as empty", () => {
     const layout = resolveSidebarRowLayout({});
     expect(storedSidebarRowLayout(layout)).toEqual({});
-    const stored = storedSidebarRowLayout(setSidebarRowTokenForm(layout, "environment", "wide"));
-    expect(stored.bottom).toContain("environment:wide");
-    expect(resolveSidebarRowLayout(stored).bottom.find((t) => t.id === "environment")?.form).toBe(
-      "wide",
+    const stored = storedSidebarRowLayout(setSidebarRowTokenForm(layout, "environment", "compact"));
+    expect(stored.hidden).toContain("environment:compact");
+    expect(resolveSidebarRowLayout(stored).hidden.find((t) => t.id === "environment")?.form).toBe(
+      "compact",
     );
+  });
+
+  it("reads a stored project name without a form as always shown", () => {
+    const layout = resolveSidebarRowLayout({ top: ["projectName"], middle: ["title"] });
+    expect(layout.top[0]).toMatchObject({ id: "projectName", form: "always" });
   });
 });
 
 describe("the default layout", () => {
-  it("is the card as it was: project and time on top, title, then the meta line", () => {
+  const written = (tokens: ReadonlyArray<{ id: string; form: string | null }>) =>
+    tokens.map((t) => (t.form ? `${t.id}:${t.form}` : t.id));
+
+  it("leads with a wrapping title over one line of facts, with no line kept empty", () => {
     const layout = resolveSidebarRowLayout({});
-    expect(ids(layout.top)).toEqual(["projectName", "spacer", "time"]);
-    expect(layout.middle.map((t) => `${t.id}:${t.form}`)).toEqual(["title:truncate"]);
-    expect(layout.bottom.map((t) => (t.form ? `${t.id}:${t.form}` : t.id))).toEqual([
+    expect(written(layout.top)).toEqual(["title:wrap"]);
+    expect(layout.middle).toEqual([]);
+    expect(written(layout.bottom)).toEqual([
+      "projectName:mixed",
+      "pullRequest",
       "branch:wide",
-      "tags",
       "spacer",
+      "subagents",
+      "time",
+    ]);
+    expect(ids(layout.hidden)).toEqual(["environment", "tags", "terminals", "issues", "agents"]);
+    expect(layout.keepLines).toEqual([]);
+  });
+
+  it("leaves a saved layout where it was, items it never mentions included", () => {
+    const layout = resolveSidebarRowLayout({
+      top: ["time"],
+      middle: ["title"],
+      bottom: ["branch"],
+    });
+    expect(ids(layout.top)).toEqual(["time", "projectName"]);
+    expect(ids(layout.bottom)).toEqual([
+      "branch",
+      "tags",
       "terminals",
-      "environment:compact",
+      "environment",
       "subagents",
       "pullRequest",
       "agents",
     ]);
     expect(ids(layout.hidden)).toEqual(["issues"]);
-    expect(layout.keepLines).toEqual(["middle", "bottom"]);
   });
 
   it("hides the items an older setting turned off only while no layout is stored", () => {
     const hidden = ["branch", "pullRequest", "subagents"] as const;
     const unstored = resolveSidebarRowLayout({}, undefined, hidden);
-    expect(ids(unstored.hidden)).toEqual(["issues", "branch", "pullRequest", "subagents"]);
-    expect(ids(unstored.bottom)).not.toContain("branch");
+    expect(ids(unstored.hidden)).toEqual(expect.arrayContaining([...hidden]));
+    expect(ids(unstored.bottom)).toEqual(["projectName", "spacer", "time"]);
     const stored = resolveSidebarRowLayout(
       { top: ["time"], middle: ["title"], bottom: ["branch"], hidden: [] },
       undefined,

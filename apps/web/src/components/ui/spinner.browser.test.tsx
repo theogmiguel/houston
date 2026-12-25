@@ -45,6 +45,45 @@ describe("spinning glyphs", () => {
     }
   });
 
+  it("step on one shared 30 Hz grid, however far apart they mount or resume", async () => {
+    const glyphs = (more: boolean, offScreen = false) => (
+      <div style={offScreen ? { position: "fixed", top: "-500px" } : undefined}>
+        <StreamingGlyph />
+        {more ? (
+          <>
+            <Spinner />
+            <RefreshIcon refreshing />
+          </>
+        ) : null}
+      </div>
+    );
+    await using screen = await render(glyphs(false), { router: false });
+    const spins = () =>
+      document.getAnimations().filter((animation) => {
+        const target = (animation.effect as KeyframeEffect).target;
+        return target !== null && screen.container.contains(target);
+      });
+    const onGrid = () =>
+      spins().map((animation) => {
+        const style = getComputedStyle((animation.effect as KeyframeEffect).target!);
+        const steps = Number(/^steps\((\d+)/.exec(style.animationTimingFunction)?.[1]);
+        const stepMs = (parseFloat(style.animationDuration) * 1000) / steps;
+        return [animation.playState, animation.startTime, Math.round(stepMs * 10) / 10];
+      });
+    const aligned = ["running", 0, 33.3];
+
+    await expect.poll(onGrid).toEqual([aligned]);
+    await screen.rerender(glyphs(true));
+    await expect.poll(onGrid).toEqual([aligned, aligned, aligned]);
+
+    await screen.rerender(glyphs(true, true));
+    await expect
+      .poll(() => spins().map((animation) => animation.playState))
+      .toEqual(["paused", "paused", "paused"]);
+    await screen.rerender(glyphs(true));
+    await expect.poll(onGrid).toEqual([aligned, aligned, aligned]);
+  });
+
   it("pause the streaming glyph while it is off-screen", async () => {
     await using screen = await render(
       <div>

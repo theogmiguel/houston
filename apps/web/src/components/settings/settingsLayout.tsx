@@ -3,7 +3,7 @@ import { AuthSettingsWriteScope } from "@houston-app/contracts";
 import { usePrimaryEnvironmentId, usePrimaryEnvironment } from "../../state/environments";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { useServerConfigs } from "../../state/entities";
-import { InfoIcon, Undo2Icon } from "lucide-react";
+import { CircleAlertIcon, InfoIcon, RotateCcwIcon } from "lucide-react";
 import {
   DEFAULT_SERVER_SETTINGS,
   isManagedSettingPath,
@@ -20,18 +20,15 @@ import {
 } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
+import { Skeleton } from "../ui/skeleton";
 import { PHONE_SETTINGS_TAP_TARGETS_CLS } from "../ui/phone-recipes";
-import { PageHeading } from "../ui/page-heading";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useT } from "../../i18n/useT";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
-import { SettingsScopeSentence } from "./SettingsScopeSentence";
-import {
-  SETTINGS_SECTION_DESCRIPTIONS,
-  SETTINGS_SECTION_LABELS,
-  type SettingsPath,
-} from "./settingsSearch";
+import { AppliesTo } from "./shell/AppliesTo";
+import { InnerScreenBar } from "./shell/InnerScreenBar";
 import {
   isProjectScopedSettingKey,
   listProjectOverrides,
@@ -39,7 +36,7 @@ import {
   scopedSettingsAreMixed,
   scopedSettingsSource,
 } from "./scopedSettings";
-import { useOpenProviderInstanceId } from "./openProviderInstance";
+import { useSaveFailure } from "./saveFailures";
 import { useClearProjectOverrides, useClearScopedSettings } from "./useScopedSettings";
 import {
   SettingInheritance,
@@ -63,6 +60,9 @@ interface SettingsSearchTargetContextValue {
 }
 
 const noop = () => undefined;
+
+/** "line" is the one-line row a tab section holds: no description, the state under the label. */
+export const SettingsRowLayoutContext = createContext<"stacked" | "line">("stacked");
 const SettingsSearchTargetContext = createContext<SettingsSearchTargetContextValue>({
   targetId: null,
   highlightTarget: true,
@@ -102,7 +102,8 @@ function scrollAndFocusSettingsTarget(target: HTMLElement, highlight = true): vo
   const scroll = () =>
     scrollTarget.scrollIntoView({
       behavior: reducedMotion ? "auto" : "smooth",
-      block: "center",
+      // A tab's section is read from its heading down; a row is shown with its surroundings.
+      block: target.dataset?.settingsSection === undefined ? "center" : "start",
     });
   scroll();
   const panel = target.parentElement?.closest<HTMLElement>(
@@ -198,17 +199,22 @@ export const SETTINGS_PICKER_TRIGGER_CLASSNAME =
 
 export function PolicyTooltip({
   children,
-  label = "Background policy details",
+  label,
 }: {
   readonly children: string;
   readonly label?: string;
 }) {
+  const t = useT();
   return (
     <Tooltip>
       <TooltipTrigger
         delay={200}
         render={
-          <Button size="icon-micro" variant="ghost-muted" aria-label={label}>
+          <Button
+            size="icon-micro"
+            variant="ghost-muted"
+            aria-label={label ?? t("Background policy details")}
+          >
             <InfoIcon className="size-3.5" />
           </Button>
         }
@@ -332,6 +338,7 @@ export function SettingsRow({
   mixed: mixedOverride,
   managed,
   hideInheritance = false,
+  projectVisible = false,
   children,
   className,
   ...rowProps
@@ -351,8 +358,11 @@ export function SettingsRow({
   managed?: string | undefined;
   /** Keeps the row's inert state and reset while leaving the inheritance glyph out. */
   hideInheritance?: boolean;
+  /** Keeps a line row under a chosen project although no setting of it is project scoped. */
+  projectVisible?: boolean;
   children?: ReactNode;
 }) {
+  const line = useContext(SettingsRowLayoutContext) === "line";
   const targetRef = useSettingsSearchTarget<HTMLDivElement>(rowProps.id);
   const t = useT();
   const primarySettingsAvailable = usePrimarySettingsAvailable();
@@ -384,6 +394,18 @@ export function SettingsRow({
               policy !== undefined &&
               lockablePaths.some((path) => isManagedSettingPath(policy, path)),
           )?.organization;
+  const saveFailure = useSaveFailure(lockablePaths);
+  // Values are on their way while a selected machine is still answering.
+  const loading =
+    line &&
+    serverScoped &&
+    context !== null &&
+    context.connectedEnvironments.length === 0 &&
+    context.environments.some(
+      (environment) =>
+        environment.connection.phase === "connecting" ||
+        (environment.connection.phase === "connected" && environment.serverConfig === null),
+    );
   const clearOverrides = useClearScopedSettings();
   const clearProjectOverrides = useClearProjectOverrides();
   const isProjectScope =
@@ -449,24 +471,24 @@ export function SettingsRow({
     managed !== undefined && control
       ? inertControl(managed)
       : managedBy !== undefined && control
-        ? inertControl(`Managed by ${managedBy}.`)
+        ? inertControl(t("Managed by {organization}.", { organization: managedBy }))
         : unavailable && control
           ? inertControl(
               !canWriteSettings
-                ? `This connection lacks permission to change settings on ${
-                    context
+                ? t("This connection lacks permission to change settings on {target}.", {
+                    target: context
                       ? context.connectedEnvironments
                           .filter((target) => !writableIds.has(target.environmentId))
                           .map((target) => target.label)
-                          .join(", ") || "the selected environment"
-                      : (primaryEnvironment?.label ?? "the primary environment")
-                  }.`
+                          .join(", ") || t("the selected environment")
+                      : (primaryEnvironment?.label ?? t("the primary environment")),
+                  })
                 : context
-                  ? "Reconnect the selected environment to change this setting."
-                  : PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE,
+                  ? t("Reconnect the selected environment to change this setting.")
+                  : t(PRIMARY_SETTINGS_UNAVAILABLE_MESSAGE),
             )
           : environmentWide && control
-            ? inertControl("Environment-wide setting. Select an environment to change it.")
+            ? inertControl(t("Environment-wide setting. Select an environment to change it."))
             : control;
   const customized =
     context !== null &&
@@ -480,16 +502,16 @@ export function SettingsRow({
       }),
     );
   const inheritance: { state: SettingInheritanceState; summary: string } = mixed
-    ? { state: "mixed", summary: "Mixed across selected environments" }
+    ? { state: "mixed", summary: t("Mixed across selected environments") }
     : source === "project"
-      ? { state: "overridden", summary: "Overridden for this project" }
+      ? { state: "overridden", summary: t("Overridden for this project") }
       : source === "houston.json"
-        ? { state: "inherited", summary: "Inherited from the repository's houston.json" }
+        ? { state: "inherited", summary: t("Inherited from the repository's houston.json") }
         : source === "environment" && scopedKeys.length > 0
-          ? { state: "inherited", summary: `Inherited from ${inheritedFrom}` }
+          ? { state: "inherited", summary: t("Inherited from {source}", { source: inheritedFrom }) }
           : customized
-            ? { state: "environment", summary: "Set on the environment" }
-            : { state: "default", summary: "Built-in default" };
+            ? { state: "environment", summary: t("Set on the environment") }
+            : { state: "default", summary: t("Built-in default") };
   const renderedInheritance =
     context && serverScoped && settingKeys.length > 0 && !hideInheritance ? (
       <SettingInheritance
@@ -508,6 +530,87 @@ export function SettingsRow({
       />
     ) : null;
   const renderedStatus = status;
+
+  if (line) {
+    if (isProjectScope && scopedKeys.length === 0 && !projectVisible) return null;
+    const overridden = source === "project" || source === "mixed";
+    // The accent and the reset already say a project changed it; the glyph is for the rest.
+    const showGlyph = mixed || overridingProjects.length > 0 || source === "houston.json";
+    return (
+      <div
+        {...rowProps}
+        ref={targetRef}
+        tabIndex={rowProps.id ? -1 : rowProps.tabIndex}
+        data-slot="settings-row"
+        data-overridden={overridden ? "" : undefined}
+        className={cn(
+          "@container/settings-row min-h-11 px-4 py-2 aria-disabled:opacity-64 aria-disabled:[&_*]:text-muted-foreground",
+          className,
+        )}
+      >
+        <div className="flex min-h-7 items-center justify-between gap-6 max-phone:flex-wrap max-phone:gap-y-2">
+          <div className="min-w-0">
+            <div className="flex min-h-5 items-center gap-1.5">
+              <h3 className="text-body text-foreground">
+                {typeof title === "string" ? t(title) : title}
+              </h3>
+              {showGlyph ? renderedInheritance : null}
+            </div>
+            {renderedStatus ? (
+              <div className="text-xs text-muted-foreground">{renderedStatus}</div>
+            ) : null}
+          </div>
+          {loading ? (
+            <Skeleton className="h-3.5 w-28 shrink-0" />
+          ) : renderedReset || renderedControl ? (
+            <div
+              data-slot="settings-row-control"
+              className="flex min-w-0 items-center justify-end gap-1.5 max-phone:ms-auto [&_[data-slot=select-trigger]]:border-transparent [&_[data-slot=select-trigger]]:bg-transparent! [&_[data-slot=select-trigger]]:shadow-none [&_[data-slot=select-trigger]]:w-auto! [&_[data-slot=select-trigger]]:min-w-11! [&>div:has([data-slot=select-trigger])]:w-auto"
+            >
+              {renderedReset}
+              {renderedControl ? (
+                <div
+                  className={cn(
+                    "flex min-w-0 flex-wrap items-center justify-end gap-2",
+                    overridden
+                      ? "[&_[data-slot=select-trigger]]:text-(--accent-ink) [&_button]:text-(--accent-ink) [&_input]:text-(--accent-ink)"
+                      : "[&_[data-slot=select-trigger]]:text-foreground",
+                  )}
+                >
+                  {renderedControl}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+        {saveFailure ? (
+          <Alert variant="stateError" className="mt-2 mb-1">
+            <CircleAlertIcon />
+            <AlertTitle>
+              {typeof title === "string" ? t(title) : title}
+              {": "}
+              {t("not saved. The value shown still applies.")}
+            </AlertTitle>
+            <AlertDescription className="whitespace-pre-line">
+              {saveFailure.message}
+            </AlertDescription>
+            <AlertAction>
+              <Button variant="outline" size="sm" onClick={saveFailure.retry}>
+                {t("Try again")}
+              </Button>
+            </AlertAction>
+          </Alert>
+        ) : null}
+        {unavailable && children ? (
+          <div inert className="opacity-50">
+            {children}
+          </div>
+        ) : (
+          children
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -576,6 +679,7 @@ export function SettingResetButton({
   disabled?: boolean;
   onClick: () => void;
 }) {
+  const t = useT();
   return (
     <Tooltip>
       <TooltipTrigger
@@ -583,49 +687,22 @@ export function SettingResetButton({
           <Button
             size="icon-micro"
             variant="ghost-muted"
-            aria-label={`Reset ${label} to default`}
+            aria-label={t("Reset {label} to default", { label: t(label) })}
             disabled={disabled}
             onClick={(event) => {
               event.stopPropagation();
               onClick();
             }}
           >
-            <Undo2Icon className="size-3" />
+            <RotateCcwIcon className="size-3" />
           </Button>
         }
       />
-      <TooltipPopup side="top">{tooltip}</TooltipPopup>
+      <TooltipPopup side="top">{t(tooltip)}</TooltipPopup>
     </Tooltip>
   );
 }
 
-const SETTINGS_DETAIL_PAGE_HEADINGS: Readonly<
-  Record<string, { readonly title: string; readonly description: string }>
-> = {
-  "/settings/open-source-licenses": {
-    title: "Open source licenses",
-    description: "The third-party software this app includes.",
-  },
-};
-
-/** The one-line description every settings page opens with; its title is the breadcrumb. */
-function SettingsPageHeading() {
-  const t = useT();
-  const openProviderInstanceId = useOpenProviderInstanceId();
-  const pathname = useLocation({
-    select: (location) => location.pathname.replace(/\/+$/, "") || "/",
-  });
-  const section =
-    (Object.hasOwn(SETTINGS_SECTION_LABELS, pathname)
-      ? {
-          title: SETTINGS_SECTION_LABELS[pathname as SettingsPath],
-          description: SETTINGS_SECTION_DESCRIPTIONS[pathname as SettingsPath],
-        }
-      : undefined) ?? SETTINGS_DETAIL_PAGE_HEADINGS[pathname];
-  // A provider's own page opens with that provider's header instead.
-  if (section === undefined || openProviderInstanceId !== undefined) return null;
-  return <PageHeading title={t(section.title)} description={t(section.description)} />;
-}
 const LEADING_HASH = /^#/;
 
 export function SettingsPageContainer({
@@ -633,8 +710,11 @@ export function SettingsPageContainer({
   className,
   width = "readable",
   searchTargetFallbacks,
+  headerAction,
 }: {
   children: ReactNode;
+  /** A button on the back row of an inner screen. */
+  headerAction?: ReactNode;
   className?: string;
   width?: WorkspacePageWidth;
   /** Anchor to focus instead when a hash names a row that is not mounted, or an id that moved. */
@@ -673,13 +753,13 @@ export function SettingsPageContainer({
           width={width}
           className={cn(
             width === "readable" &&
-              "max-w-(--settings-w) gap-7 px-6 pt-8 pb-16 sm:px-8 max-phone:px-4 max-phone:pt-6",
+              "max-w-[52rem] gap-7 px-6 pt-7 pb-12 sm:px-8 max-phone:px-4 max-phone:pt-5",
             className,
           )}
         >
-          <div className="flex flex-col gap-3">
-            <SettingsPageHeading />
-            <SettingsScopeSentence />
+          <div className="flex flex-col gap-3 empty:hidden">
+            <InnerScreenBar action={headerAction} />
+            <AppliesTo />
           </div>
           {children}
         </WorkspacePageContainer>
