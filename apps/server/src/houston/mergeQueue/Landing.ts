@@ -551,7 +551,7 @@ const make = Effect.gen(function* () {
           const again = `press Merge head again after ${until}`;
           const waiting =
             kind === "notProcessed"
-              ? `${message}; it keeps its place ${retriesItself ? `and is tried again after ${until}` : `; ${again}`}`
+              ? `${message}; it keeps its place${retriesItself ? ` and is tried again after ${until}` : `; ${again}`}`
               : `${message}; the queue reads the request ${retriesItself ? "before it tries again" : `again; if it stays open, ${again}`}`;
           const sends = sentMerge.unanswered + (kind === "unknown" ? 1 : 0);
           const kept = kind === "unknown" ? { ...sentMerge, unanswered: sends } : earlier;
