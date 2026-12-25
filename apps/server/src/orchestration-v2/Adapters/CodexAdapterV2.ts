@@ -1483,6 +1483,8 @@ export function codexThreadRuntimeParams(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  /** Every MCP server Codex would load for the thread, which a read-only run switches off. */
+  readonly configuredMcpServers?: CodexConfiguredMcpServers;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1519,12 +1521,21 @@ export function codexThreadRuntimeParams(input: {
       ...(input.threadId === null
         ? {}
         : { [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId }),
-      // Houston: the read-only sandbox does not cover MCP tool calls, so a read-only run
-      // replaces every configured MCP server with Houston's own, when it holds a credential.
+      // Houston: the read-only sandbox does not cover MCP tool calls, so a read-only run disables
+      // every configured server by name (Codex merges this table, keeping the others) and keeps
+      // Houston's. Plugins and apps add servers of their own.
       ...(isReadOnlySandbox(input.runtimePolicy)
         ? {
-            mcp_servers:
-              houstonServer === undefined
+            "features.plugins": false,
+            "features.apps": false,
+            mcp_servers: {
+              ...Object.fromEntries(
+                Object.entries(input.configuredMcpServers ?? {}).map(([name, server]) => [
+                  name,
+                  disabledCodexMcpServer(server),
+                ]),
+              ),
+              ...(houstonServer === undefined
                 ? {}
                 : {
                     houston: {
@@ -1534,7 +1545,8 @@ export function codexThreadRuntimeParams(input: {
                     ...(directHoustonServer === undefined
                       ? {}
                       : { [CODEX_HOUSTON_DIRECT_MCP_SERVER]: directHoustonServer }),
-                  },
+                  }),
+            },
           }
         : houstonServer === undefined
           ? {}
@@ -1594,6 +1606,29 @@ function isReadOnlySandbox(policy: ProviderAdapter.ProviderAdapterV2RuntimePolic
     (sandbox as { readonly type?: unknown }).type === "readOnly"
   );
 }
+
+const CodexConfiguredMcpServer = Schema.Struct({
+  command: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+type CodexConfiguredMcpServers = Readonly<Record<string, typeof CodexConfiguredMcpServer.Type>>;
+// Codex always sends the table, so a reply without it is not read as "no servers".
+const decodeCodexConfiguredMcpServers = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    config: Schema.Struct({
+      mcp_servers: Schema.Record(Schema.String, CodexConfiguredMcpServer),
+    }),
+  }),
+);
+/** Codex refuses an entry without a transport, even a disabled one. */
+function disabledCodexMcpServer({ command, url }: typeof CodexConfiguredMcpServer.Type) {
+  return {
+    ...(typeof command === "string" ? { command } : {}),
+    ...(typeof url === "string" ? { url } : {}),
+    enabled: false,
+  };
+}
+const CODEX_READ_ONLY_REFUSAL = "readOnlyThread";
 
 const decodeCodexResumeMetadata = Schema.decodeUnknownEffect(
   Schema.Struct({ thread: Schema.Struct({ id: Schema.String, updatedAt: Schema.Number }) }),
@@ -1660,7 +1695,9 @@ export function makeCodexAppServerProtocolLogger(input: {
     return undefined;
   }
 
-  return (event) => {
+  const withoutConfiguration = makeCodexConfigurationRedactor();
+  return (protocolEvent) => {
+    const event = withoutConfiguration(protocolEvent);
     if (!shouldPersistProviderEvent("native", event)) return Effect.void;
     return nativeEventLogger
       .write(
@@ -1675,6 +1712,70 @@ export function makeCodexAppServerProtocolLogger(input: {
       )
       .pipe(Effect.ignore);
   };
+}
+
+/**
+ * A `config/read` reply is the user's whole Codex configuration, and a thread's params carry their
+ * MCP servers' commands and URLs. Secrets sit there under any name, so none of it is logged. Only
+ * decoded frames need this: raw ones are never persisted.
+ */
+function makeCodexConfigurationRedactor() {
+  const configReads = new Set<unknown>();
+  return <E extends { readonly direction: string; readonly payload: unknown }>(event: E): E => {
+    const message = event.payload;
+    if (!isRecord(message)) return event;
+    const { id, method, params } = message;
+    if (event.direction === "outgoing") {
+      if (method === "config/read") configReads.add(id);
+      if (
+        (method === "thread/start" || method === "thread/resume" || method === "thread/fork") &&
+        isRecord(params) &&
+        isRecord(params.config)
+      ) {
+        const config = redactCodexMcpTransports(params.config);
+        return { ...event, payload: { ...message, params: { ...params, config } } };
+      }
+    } else if (method === undefined && configReads.has(id)) {
+      // An error reply can quote the file it failed to read.
+      const { result, error } = message;
+      return {
+        ...event,
+        payload: {
+          id,
+          ...(result === undefined ? {} : { result: "[REDACTED]" }),
+          ...(isRecord(error) ? { error: { code: error.code, message: "[REDACTED]" } } : {}),
+        },
+      };
+    }
+    return event;
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A thread config's MCP servers, as `mcp_servers` or `mcp_servers.<name>` keys, without transports. */
+function redactCodexMcpTransports(config: Record<string, unknown>): Record<string, unknown> {
+  const server = (entry: unknown) =>
+    isRecord(entry)
+      ? Object.fromEntries(
+          Object.entries(entry).map(([key, value]) => [
+            key,
+            key === "command" || key === "args" || key === "url" ? "[REDACTED]" : value,
+          ]),
+        )
+      : entry;
+  return Object.fromEntries(
+    Object.entries(config).map(([key, value]) => [
+      key,
+      key.startsWith("mcp_servers.")
+        ? server(value)
+        : key === "mcp_servers" && isRecord(value)
+          ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, server(entry)]))
+          : value,
+    ]),
+  );
 }
 
 function redactCodexProtocolValue(value: unknown): unknown {
@@ -7290,6 +7391,46 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           );
         });
 
+        // Params for thread/start, resume and fork. A read-only thread needs the names of the
+        // configured MCP servers, and does not begin when they cannot be read.
+        const threadRuntimeParams = Effect.fn("CodexAdapterV2.threadRuntimeParams")(function* (
+          params: Parameters<typeof codexThreadRuntimeParams>[0],
+        ) {
+          if (!isReadOnlySandbox(params.runtimePolicy)) return codexThreadRuntimeParams(params);
+          // No cause: a request or decode error can quote the Codex configuration.
+          const refuse = (detail: string) =>
+            new ProviderSetupError({
+              instanceId: adapterOptions.instanceId,
+              operation: CODEX_READ_ONLY_REFUSAL,
+              detail: `The read-only Codex thread was not started. ${detail}`,
+            });
+          const cwd = params.runtimePolicy?.cwd;
+          yield* ensureInitialized;
+          const configured = yield* client.raw
+            .request("config/read", { includeLayers: false, ...(cwd == null ? {} : { cwd }) })
+            .pipe(
+              Effect.flatMap(decodeCodexConfiguredMcpServers),
+              // A failed request's span would record Codex's message.
+              Effect.withTracerEnabled(false),
+              Effect.timeout("10 seconds"),
+              Effect.mapError(() =>
+                refuse("Houston could not list the MCP servers Codex would load for it."),
+              ),
+            );
+          const servers = configured.config.mcp_servers;
+          // Houston's entry would merge with the fields of a configured server of the same name.
+          const houstonNames = Object.keys(
+            codexThreadRuntimeParams(params).config.mcp_servers as object,
+          );
+          const taken = Object.keys(servers).find((name) => houstonNames.includes(name));
+          if (taken !== undefined) {
+            return yield* refuse(
+              `Your Codex configuration has its own MCP server called "${taken}", a name Houston uses. Rename or remove it; an entry left by an older version of Houston can be deleted.`,
+            );
+          }
+          return codexThreadRuntimeParams({ ...params, configuredMcpServers: servers });
+        });
+
         // Codex refuses to resume a session archived elsewhere until it is unarchived.
         const resumeNativeThread = Effect.fn("CodexAdapterV2.resumeNativeThread")(function* (
           threadId: string,
@@ -7737,15 +7878,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ensureInitialized.pipe(
               Effect.andThen(mcpSessions.read(threadInput.threadId)),
               Effect.flatMap((mcpSession) =>
-                client.request(
-                  "thread/start",
-                  codexThreadRuntimeParams({
-                    threadId: threadInput.threadId,
-                    mcpSession,
-                    modelSelection: threadInput.modelSelection,
-                    runtimePolicy: threadInput.runtimePolicy,
-                  }),
-                ),
+                threadRuntimeParams({
+                  threadId: threadInput.threadId,
+                  mcpSession,
+                  modelSelection: threadInput.modelSelection,
+                  runtimePolicy: threadInput.runtimePolicy,
+                }),
+              ),
+              Effect.flatMap((params) =>
+                client.request("thread/start", {
+                  ...params,
+                  // Without it Codex may mark an untrusted project trusted and then load the
+                  // project's own servers, which were not in the list.
+                  ...(isReadOnlySandbox(threadInput.runtimePolicy)
+                    ? { sandbox: "read-only" as const }
+                    : {}),
+                }),
               ),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
@@ -7770,19 +7918,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
-              const resume = resumeNativeThread(nativeThreadId, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+              const params = yield* threadRuntimeParams({
+                threadId: appThreadId,
+                mcpSession: yield* readMcpSession(appThreadId),
+                ...(threadInput.modelSelection === undefined
+                  ? {}
+                  : { modelSelection: threadInput.modelSelection }),
+                ...(threadInput.runtimePolicy === undefined
+                  ? {}
+                  : { runtimePolicy: threadInput.runtimePolicy }),
               });
+              const resume = resumeNativeThread(nativeThreadId, { excludeTurns: true, ...params });
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(resume),
                 Effect.flatMap(decodeCodexResumeMetadata),
@@ -8570,12 +8716,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (!loaded) {
                 yield* resumeNativeThread(threadId, {
                   excludeTurns: true,
-                  ...codexThreadRuntimeParams({
+                  ...(yield* threadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
-                  }),
+                    // The shared app-server's policy is the one of whichever thread opened it.
+                    runtimePolicy: threadInput.runtimePolicy ?? input.runtimePolicy,
+                  })),
                 });
               }
               const response = yield* ensureInitialized.pipe(
@@ -8616,19 +8763,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
+              const params = yield* threadRuntimeParams({
+                threadId: threadInput.targetThreadId,
+                mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                ...(threadInput.modelSelection === undefined
+                  ? {}
+                  : { modelSelection: threadInput.modelSelection }),
+                ...(threadInput.runtimePolicy === undefined
+                  ? {}
+                  : { runtimePolicy: threadInput.runtimePolicy }),
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterForkThreadError({
+                      driver: CODEX_PROVIDER,
+                      providerThreadId: threadInput.sourceProviderThread.id,
+                      cause,
+                    }),
+                ),
+              );
               const fork = client.request("thread/fork", {
                 threadId,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
-                ...codexThreadRuntimeParams({
-                  threadId: threadInput.targetThreadId,
-                  mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+                ...params,
               });
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(
