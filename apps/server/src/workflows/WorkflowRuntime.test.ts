@@ -9,7 +9,6 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { assert, it } from "@effect/vitest";
-import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -41,6 +40,7 @@ import * as ServerConfig from "../config.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as HoustonSecrets from "../houston/secrets/HoustonSecrets.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import { databaseFileLayer } from "../testUtils/databaseFile.ts";
 
 /** Waits to be let go. */
 const hold = `T3.workflow("hold", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
@@ -126,7 +126,7 @@ const setup = Effect.fn("setup")(function* (
   const at = (name: string) => path.join(directory, name);
   yield* fileSystem.makeDirectory(directory);
   yield* fileSystem.writeFileString(at("hold.ts"), hold);
-  const database = NodeSqliteClient.layer({ filename: path.join(home, "state.sqlite") });
+  const database = databaseFileLayer(path.join(home, "state.sqlite"));
   yield* Effect.provide(createWorkflowTables, database);
   const folder = { path: directory, info: yield* fileSystem.stat(directory) };
   const approvalContext = yield* Layer.build(

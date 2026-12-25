@@ -1,5 +1,4 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -12,6 +11,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { createWorkflowTables } from "../houston/workflows/migration.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import { databaseFileLayer } from "../testUtils/databaseFile.ts";
 
 const sender = { answeredBy: "t3 CLI", answeredAt: "2026-01-01T00:00:00.000Z" };
 
@@ -22,7 +22,7 @@ const withStore = <A, E>(
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-workflow-store-" });
-    const database = NodeSqliteClient.layer({ filename: path.join(directory, "state.sqlite") });
+    const database = databaseFileLayer(path.join(directory, "state.sqlite"));
     const migrated = Layer.effectDiscard(createWorkflowTables);
     return yield* Effect.provide(
       use,
