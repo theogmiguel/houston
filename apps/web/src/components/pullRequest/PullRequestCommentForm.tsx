@@ -1,13 +1,15 @@
 import { sourceControlClients } from "@houston-app/client-runtime/source-control-clients";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { EnvironmentId, PullRequestDetailView, PullRequestRef } from "@houston-app/contracts";
-import { SendIcon } from "lucide-react";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
 
 import { TextFieldSpeechControls, useTextFieldSpeech } from "~/speech/useTextFieldSpeech";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 
+import { cn } from "~/lib/utils";
+
 import { Button } from "../ui/button";
+import { PR_BODY_CLS, PR_DOCK_CLS } from "../ui/pull-request-page-recipes";
 import { toastManager } from "../ui/toast";
 import { PullRequestGlyph } from "./pullRequestIcons";
 import {
@@ -26,7 +28,8 @@ export function PullRequestCommentForm({
   textareaRef,
   onCommentAction,
   onCommented,
-  onClose,
+  onAsk,
+  review,
 }: {
   environmentId: EnvironmentId;
   /** False while the form stays mounted but hidden; dictation is cancelled then. */
@@ -40,7 +43,10 @@ export function PullRequestCommentForm({
     action: "close" | "reopen",
   ) => Promise<{ readonly commentPosted: boolean }>;
   onCommented: () => void;
-  onClose: () => void;
+  /** Hands what was typed to the thread instead of the host. */
+  onAsk?: ((text: string) => void) | undefined;
+  /** The review control, at the end of the bar. */
+  review: ReactNode;
 }) {
   const [body, setBody] = useState("");
   const [submitting, setSubmitting] = useState<"comment" | "close" | "reopen" | null>(null);
@@ -80,10 +86,7 @@ export function PullRequestCommentForm({
     setSubmitting(action);
     if (action !== "comment") {
       const result = await onCommentAction(trimmed, action);
-      if (result.commentPosted) {
-        setBody("");
-        onClose();
-      }
+      if (result.commentPosted) setBody("");
       setSubmitting(null);
       return;
     }
@@ -101,7 +104,6 @@ export function PullRequestCommentForm({
     }
     setBody("");
     setSubmitting(null);
-    onClose();
     onCommented();
   };
 
@@ -111,39 +113,41 @@ export function PullRequestCommentForm({
     speech.preparing || (body.trim().length === 0 && !speech.blocksSubmission) || locked;
 
   return (
-    <div className="space-y-2">
-      <PullRequestMarkdownTextarea
-        ref={textareaRef}
-        completionScope={pullRequestCompletionScope(detail, environmentId, reference)}
-        // Lock while posting because success clears the draft.
-        disabled={locked}
-        readOnly={speech.freezesEditor}
-        value={body}
-        rows={3}
-        placeholder="Leave a comment"
-        aria-label={`Comment on this ${sourceControlClients.get(detail.provider).changeRequest.singular}`}
-        onValueChange={setBody}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (
-            event.key === "Enter" &&
-            (event.metaKey || event.ctrlKey) &&
-            !event.shiftKey &&
-            !event.altKey
-          ) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (!event.repeat) submitAfterDictation("comment");
-          }
-        }}
-      />
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <div className="mr-auto flex min-w-0 flex-wrap items-center gap-1">
-          <TextFieldSpeechControls speech={speech} disabled={locked} />
-        </div>
-        {followUpAction === null ? null : (
+    <div className={cn("flex min-w-0 flex-wrap items-end gap-2 py-2 pe-2 ps-4", PR_DOCK_CLS)}>
+      <div className={cn("min-w-[12rem] flex-1 self-center", PR_BODY_CLS)}>
+        <PullRequestMarkdownTextarea
+          ref={textareaRef}
+          completionScope={pullRequestCompletionScope(detail, environmentId, reference)}
+          // Lock while posting because success clears the draft.
+          disabled={locked}
+          readOnly={speech.freezesEditor}
+          value={body}
+          rows={1}
+          unstyled
+          className="flex max-h-40 w-full [&_textarea]:resize-none"
+          placeholder="Comment, or ask the thread to change something"
+          aria-label={`Comment on this ${sourceControlClients.get(detail.provider).changeRequest.singular}`}
+          onValueChange={setBody}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+            if (
+              event.key === "Enter" &&
+              (event.metaKey || event.ctrlKey) &&
+              !event.shiftKey &&
+              !event.altKey
+            ) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat) submitAfterDictation("comment");
+            }
+          }}
+        />
+      </div>
+      <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
+        <TextFieldSpeechControls speech={speech} disabled={locked} />
+        {followUpAction === null || body.trim().length === 0 ? null : (
           <Button
-            size="xs"
+            size="sm"
             variant={followUpAction === "close" ? "destructive-outline" : "outline"}
             disabled={submitDisabled}
             {...(followUpAction === "close"
@@ -176,13 +180,23 @@ export function PullRequestCommentForm({
             )}
           </Button>
         )}
+        {onAsk && body.trim().length > 0 ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={locked}
+            onClick={() => speech.submitAfterDictation((text) => onAsk(text.trim()))}
+          >
+            Ask the thread
+          </Button>
+        ) : null}
+        {review}
         <Button
-          size="xs"
+          size="sm"
           variant="outline"
           disabled={submitDisabled}
           onClick={() => submitAfterDictation("comment")}
         >
-          <SendIcon className="size-3.5" />
           {submitting === "comment" ? "Posting..." : "Comment"}
         </Button>
       </div>

@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off - fixture keys are derived lexically.
+import * as NodePath from "node:path";
 import { assert, it } from "@effect/vitest";
 import {
   type ManagedPolicySummary,
@@ -20,8 +22,9 @@ import type { ProviderInstance } from "@houston-app/provider-core/server/driver"
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import { ANTIGRAVITY_ADDITIONAL_DIRECTORIES } from "../provider/acp/AntigravityAcpSupport.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
-import { ThreadRepositoryResolver } from "../project/threadRepositories.ts";
+import { type ThreadRepository, ThreadRepositoryResolver } from "../project/threadRepositories.ts";
 import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
 
 const projectId = ProjectId.make("project:runtime-policy");
@@ -71,15 +74,25 @@ const claudeInstanceId = ProviderInstanceId.make("claude");
 const supportedRuntimeModesByInstance = new Map<ProviderInstanceId, ReadonlyArray<RuntimeMode>>([
   [grokInstanceId, ["approval-required", "auto", "full-access"]],
 ]);
+/** Antigravity instances by the version their last status check found. */
+const antigravityVersions = new Map<ProviderInstanceId, string | null>([
+  [ProviderInstanceId.make("agy-1-5-22"), "1.5.22"],
+  [ProviderInstanceId.make("agy-1-6-0"), "1.6.0"],
+  [ProviderInstanceId.make("agy-1-10-0"), "1.10.0"],
+  [ProviderInstanceId.make("agy-unversioned"), null],
+]);
 const providerInstanceFor = (instanceId: ProviderInstanceId) =>
   ({
-    driverKind: instanceId,
+    driverKind: antigravityVersions.has(instanceId) ? "antigravity" : instanceId,
     orchestrationAdapter: {
-      supportsAdditionalDirectories: instanceId === claudeInstanceId,
+      supportsAdditionalDirectories: antigravityVersions.has(instanceId)
+        ? ANTIGRAVITY_ADDITIONAL_DIRECTORIES
+        : instanceId === claudeInstanceId,
     },
     snapshot: {
       getSnapshot: Effect.succeed({
         supportedRuntimeModes: supportedRuntimeModesByInstance.get(instanceId),
+        version: antigravityVersions.get(instanceId) ?? null,
       } as ServerProvider),
     },
   }) as unknown as ProviderInstance;
@@ -214,6 +227,159 @@ it.layer(
   );
 });
 
+const repositoriesAt = (roots: ReadonlyArray<string>): ReadonlyArray<ThreadRepository> =>
+  roots.map((root) => ({
+    key: NodePath.relative("/project-root", root).replaceAll("\\", "/") || ".",
+    root,
+    branch: null,
+    baseBranch: null,
+  }));
+
+/** Resolves a thread of a project whose folder is `/project-root` and covers `roots`. */
+const resolveOver = Effect.fn(function* (
+  roots: ReadonlyArray<string>,
+  instanceId: ProviderInstanceId = providerInstanceId,
+  thread: Partial<OrchestrationV2AppThread> = {},
+) {
+  const policy = yield* RuntimePolicy.RuntimePolicyV2;
+  return yield* policy
+    .resolve({
+      thread: { ...makeThread({ now: yield* DateTime.now, worktreePath: null }), ...thread },
+      modelSelection: { instanceId, model: "test-model" },
+    })
+    .pipe(
+      Effect.provideService(ThreadRepositoryResolver, {
+        list: () => Effect.succeed(repositoriesAt(roots)),
+      }),
+    );
+});
+
+it.layer(layerTest)("RuntimePolicyV2 in a folder that holds repositories", (it) => {
+  const modes = { runtimeMode: "full-access", interactionMode: "default" } as const;
+  const plainFolder = ["/project-root/api", "/project-root/group/web"];
+
+  it.effect("starts in the project folder and names every repository", () =>
+    Effect.gen(function* () {
+      assert.deepStrictEqual(yield* resolveOver(plainFolder), {
+        ...modes,
+        cwd: "/project-root",
+        directories: plainFolder,
+        workspace: {
+          folders: [
+            { name: "api", path: "/project-root/api", isGitRepository: true },
+            { name: "group/web", path: "/project-root/group/web", isGitRepository: true },
+          ],
+          extraRoots: [],
+        },
+      });
+    }),
+  );
+
+  it.effect("keeps the first repository when it holds all the others", () =>
+    Effect.gen(function* () {
+      for (const roots of [
+        ["/project-root/api"],
+        ["/project-root", "/project-root/sibling"],
+        ["/project-root", "/project-root/..sibling"],
+      ]) {
+        assert.deepStrictEqual(yield* resolveOver(roots), {
+          ...modes,
+          cwd: roots[0]!,
+          directories: roots,
+        });
+      }
+    }),
+  );
+
+  it.effect("leaves a provider that reads additional directories in the first repository", () =>
+    Effect.gen(function* () {
+      for (const roots of [plainFolder, [...plainFolder, "/tracked"]]) {
+        assert.deepStrictEqual(yield* resolveOver(roots, claudeInstanceId), {
+          ...modes,
+          cwd: "/project-root/api",
+          directories: roots,
+        });
+      }
+    }),
+  );
+
+  it.effect("hands Antigravity 1.6.0 the repositories outside the project folder", () =>
+    Effect.gen(function* () {
+      const tracked = { name: "tracked", path: "/tracked", isGitRepository: true };
+      const folder = (name: string) => ({
+        name,
+        path: `/project-root/${name}`,
+        isGitRepository: true,
+      });
+      for (const instance of ["agy-1-6-0", "agy-1-10-0"]) {
+        const instanceId = ProviderInstanceId.make(instance);
+        const overRepository = ["/project-root", "/project-root/sibling", "/tracked"];
+        assert.deepStrictEqual(yield* resolveOver(overRepository, instanceId), {
+          ...modes,
+          cwd: "/project-root",
+          directories: overRepository,
+          workspace: { folders: [folder("sibling"), tracked], extraRoots: ["/tracked"] },
+        });
+        const overPlainFolder = [...plainFolder, "/tracked"];
+        assert.deepStrictEqual(yield* resolveOver(overPlainFolder, instanceId), {
+          ...modes,
+          cwd: "/project-root",
+          directories: overPlainFolder,
+          workspace: {
+            folders: [folder("api"), folder("group/web"), tracked],
+            extraRoots: ["/tracked"],
+          },
+        });
+      }
+    }),
+  );
+
+  it.effect("refuses an Antigravity older than 1.6.0 or without a version", () =>
+    Effect.gen(function* () {
+      for (const [instance, found] of [
+        ["agy-1-5-22", "1.5.22"],
+        ["agy-unversioned", "unknown"],
+      ] as const) {
+        const instanceId = ProviderInstanceId.make(instance);
+        const error = yield* Effect.flip(
+          resolveOver(["/project-root", "/project-root-docs"], instanceId),
+        );
+        assert.equal(
+          error.message,
+          `Provider antigravity cannot run in this project's folder: it is limited to its working directory /project-root and cannot reach /project-root-docs. That needs Antigravity 1.6.0 or newer; the version found is ${found}. Update Antigravity, pass target.projectId of a single-folder project, or pick another provider.`,
+        );
+        // A folder of repositories needs nothing from the version.
+        assert.equal((yield* resolveOver(plainFolder, instanceId)).cwd, "/project-root");
+      }
+    }),
+  );
+
+  it.effect("refuses every other provider a repository outside the project folder", () =>
+    Effect.gen(function* () {
+      for (const instanceId of [providerInstanceId, grokInstanceId]) {
+        const error = yield* Effect.flip(resolveOver([...plainFolder, "/tracked"], instanceId));
+        assert.equal(
+          error.message,
+          `Provider ${instanceId} cannot run in this project's folder: it is limited to its working directory /project-root and cannot reach /tracked. Pass target.projectId of a single-folder project, or pick another provider.`,
+        );
+      }
+    }),
+  );
+
+  it.effect("leaves a worktree thread in its worktree", () =>
+    Effect.gen(function* () {
+      const worktreePath = "/work/wt/feature";
+      for (const instanceId of [providerInstanceId, claudeInstanceId]) {
+        assert.deepStrictEqual(yield* resolveOver(plainFolder, instanceId, { worktreePath }), {
+          ...modes,
+          cwd: worktreePath,
+          directories: [worktreePath],
+        });
+      }
+    }),
+  );
+});
+
 it.layer(
   layerWithPolicy({
     organization: "Example Corp",
@@ -285,8 +451,12 @@ it.layer(layerWithPolicy().pipe(Layer.provideMerge(layerTaskFolders)))(
           thread: makeThread({ now, worktreePath: taskFolderRecord.folderPath }),
           modelSelection,
         });
-        assert.equal(resolved.cwd, "/work/task");
-        assert.deepStrictEqual(resolved.directories, ["/work/task/api", "/work/task/web"]);
+        assert.deepStrictEqual(resolved, {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/work/task",
+          directories: ["/work/task/api", "/work/task/web"],
+        });
       }),
     );
 
@@ -298,8 +468,12 @@ it.layer(layerWithPolicy().pipe(Layer.provideMerge(layerTaskFolders)))(
           thread: makeThread({ now, worktreePath: taskFolderRecord.folderPath }),
           modelSelection: { instanceId: claudeInstanceId, model: "test-model" },
         });
-        assert.equal(resolved.cwd, "/work/task");
-        assert.deepStrictEqual(resolved.directories, ["/work/task/api", "/work/task/web"]);
+        assert.deepStrictEqual(resolved, {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/work/task",
+          directories: ["/work/task/api", "/work/task/web"],
+        });
       }),
     );
   },

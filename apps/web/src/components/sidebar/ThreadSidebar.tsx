@@ -30,7 +30,6 @@ import {
 import { type EnvironmentId, ThreadId } from "@houston-app/contracts";
 
 import { openThreadInLayout } from "../../threads/openThreadInLayout";
-import { useComposerDraftStore } from "../../composerDraftStore";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { openAddProjectDialog } from "../AddProjectDialog";
@@ -43,10 +42,12 @@ import {
 import {
   selectFocusedLayoutGhostId,
   selectFocusedTab,
+  workspaceIconKey,
   type LayoutWorkspace,
 } from "../../layout/layoutModel";
 import { chatTargetThreadRef } from "../../layout/layoutThreadRef";
-import { runInNewLayoutTab, useLayoutStore } from "../../layout/layoutStore";
+import { useLayoutStore } from "../../layout/layoutStore";
+import { openDraftInWorkspace } from "../../threads/openDraftInWorkspace";
 import {
   applyOptimisticMemberships,
   threadRefOfMembershipKey as threadRefOfKey,
@@ -102,14 +103,22 @@ import {
 } from "../../threads/sidebarModel";
 import { closedAgeLabel } from "../../threads/statusWord";
 import {
+  activeMachineFilterId,
   activeProjectFilterKeys,
+  applyMachineFilter,
   applyProjectFilter,
+  buildSidebarMachines,
   groupContainsWorkspace,
   orderSidebarProjectGroups,
 } from "../../threads/projectFilter";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
-import { useEnvironmentMachines, usePrimaryEnvironmentId } from "../../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentMachines,
+  useEnvironments,
+  usePrimaryEnvironmentId,
+} from "../../state/environments";
 import { ProjectFilterContext, ProjectFilterPicker } from "./ProjectFilterPicker";
 import { jumpHintLabels } from "../../threads/jumpHints";
 import { useRevealOpenThread } from "../../threads/useRevealOpenThread";
@@ -162,6 +171,7 @@ import type { NeedsYouEntry } from "./needsYouSection";
 import { buildNeedsYouEntries, isNeedsYouThread } from "./needsYouSection";
 import {
   WORKSPACE_GAP_ATTRIBUTE,
+  WORKSPACE_PINNED_ATTRIBUTE,
   WORKSPACE_REORDER_ATTRIBUTE,
   useWorkspaceReorderDrag,
   type WorkspaceReorderDrag,
@@ -176,14 +186,12 @@ import { useThreadActions } from "../../hooks/useThreadActions";
 import { useT } from "~/i18n/useT";
 import {
   useNewThreadHandler,
-  resolveWorkspaceNewThreadTarget,
+  resolveOnlyProjectRef,
   type NewThreadHandler,
 } from "../../hooks/useHandleNewThread";
-import { resolveThreadActionProjectRef } from "../../lib/chatThreadActions";
 import {
   resolveShortcutCommand,
   shouldShowThreadJumpHintsForModifiers,
-  shortcutLabelForCommand,
   threadJumpIndexFromCommand,
   threadTraversalDirectionFromCommand,
 } from "../../keybindings";
@@ -209,7 +217,6 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/men
 import { NeedsYouAnswerBlock } from "../ui/needs-you-answer";
 import { needsYouAnswerKey } from "../ui/needs-you-answer-model";
 import { SidebarContent, SidebarHeader, useSidebar, useSidebarVisibility } from "../ui/sidebar";
-import { SidebarRowLayoutDialog } from "../settings/SidebarRowLayoutDialog";
 import { ThreadCard, HighlightedText } from "./ThreadCard";
 import { WorkspaceBranch, WorkspaceIconGlyph } from "../ui/workspace-icon";
 import { requestWorkspaceIcon } from "./workspaceIconRequest";
@@ -221,7 +228,6 @@ import {
   SIDEBAR_GROUP_CHEVRON_CLS,
   SIDEBAR_GROUP_CHEVRON_EXPANDED_CLS,
   SIDEBAR_GROUP_COUNT_CLS,
-  SIDEBAR_GROUP_EMPTY_CLS,
   SIDEBAR_GROUP_EDITOR_CLS,
   SIDEBAR_GROUP_EDITOR_LINE_CLS,
   SIDEBAR_GROUP_HEADING_CLS,
@@ -273,6 +279,11 @@ import { useThreadSearch } from "../../state/queries";
 import { findForMessageMatch, openThreadFindOnQuery } from "../chat/threadFindStore";
 import { parseThreadRoutePathname } from "../../threadRoutes";
 
+const SidebarRowLayoutDialog = lazy(() =>
+  import("../settings/SidebarRowLayoutDialog").then((module) => ({
+    default: module.SidebarRowLayoutDialog,
+  })),
+);
 // A run no thread started opens over the sidebar only when someone opens it, so its dialog loads then.
 const WorkflowRunDialog = lazy(() =>
   import("../workflows/WorkflowRunDialog").then((module) => ({
@@ -304,9 +315,23 @@ export function ThreadSidebar({
   const openProjectGroups = orderSidebarProjectGroups(projectGroups);
   const storedFilterKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setStoredFilterKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
-  const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const filterKeys = activeProjectFilterKeys(openProjectGroups, storedFilterKeys);
-  const orderedProjectGroups = applyProjectFilter(openProjectGroups, filterKeys);
+  const storedMachineId = useUiStateStore((store) => store.sidebarMachineScopeId);
+  const setStoredMachineId = useUiStateStore((store) => store.setSidebarMachineScopeId);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const { environments } = useEnvironments();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const machines = buildSidebarMachines({
+    connectedEnvironmentIds,
+    labelOf: (environmentId) =>
+      environments.find((environment) => environment.environmentId === environmentId)?.label ??
+      null,
+    primaryEnvironmentId,
+  });
+  // One machine has nothing to filter by, so a stored choice only applies while several are connected.
+  const machineId = machines.length > 1 ? activeMachineFilterId(machines, storedMachineId) : null;
+  const machineProjectGroups = applyMachineFilter(openProjectGroups, machineId);
+  const filterKeys = activeProjectFilterKeys(machineProjectGroups, storedFilterKeys);
+  const orderedProjectGroups = applyProjectFilter(machineProjectGroups, filterKeys);
   const projects = orderedProjectGroups.flatMap((group) =>
     group.memberProjects.flatMap((member) => {
       const project = allProjects.find(
@@ -347,7 +372,8 @@ export function ThreadSidebar({
   const wakeClock = useSnoozeWakeClock(threads);
   const nowIso = new Date(wakeClock).toISOString();
 
-  const [rowLayoutOpen, setRowLayoutOpen] = useState(false);
+  // Null until first opened; it then stays mounted so closing can animate.
+  const [rowLayoutOpen, setRowLayoutOpen] = useState<boolean | null>(null);
   const [search, setSearch] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
   const [selection, setSelection] = useState<ThreadSelection>(clearThreadSelection);
@@ -454,12 +480,19 @@ export function ThreadSidebar({
     },
   );
 
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentMachines = useEnvironmentMachines();
   // A selection made under one filter can hold threads the next filter hides.
   const changeProjectFilter = useStableCallback((keys: string[]) => {
     setSelection(clearThreadSelection());
     setStoredFilterKeys(keys);
+  });
+  // Choosing a machine drops the project choices that have no project on it.
+  const changeMachineFilter = useStableCallback((environmentId: EnvironmentId | null) => {
+    setSelection(clearThreadSelection());
+    setStoredMachineId(environmentId);
+    setStoredFilterKeys(
+      activeProjectFilterKeys(applyMachineFilter(openProjectGroups, environmentId), filterKeys),
+    );
   });
   const openProjectSettings = (group: SidebarProjectSnapshot) => {
     void navigate({
@@ -510,42 +543,12 @@ export function ThreadSidebar({
   useRevealOpenThread(railRef, revealShell === undefined ? null : threadKeyOf(revealShell));
 
   const openNewThreadInWorkspace = useStableCallback((workspaceId: string) => {
-    const focusedDraftThread =
-      focusedContent?.kind === "chat" && focusedContent.target.kind === "draft"
-        ? useComposerDraftStore.getState().getDraftSession(focusedContent.target.draftId)
-        : null;
-    const target = resolveWorkspaceNewThreadTarget({
-      projects: allProjects,
-      projectOrder,
-      focusedProjectRef: resolveThreadActionProjectRef({
-        activeThread: focusedShell,
-        activeDraftThread: focusedDraftThread,
-        defaultProjectRef: null,
-        handleNewThread,
-      }),
-    });
-    if (target.kind === "picker") {
-      openCommandPalette({ open: "new-thread-in" });
+    const onlyProjectRef = resolveOnlyProjectRef(allProjects);
+    if (onlyProjectRef === null) {
+      openCommandPalette({ open: "new-thread-in", workspaceId });
       return;
     }
-    void runInNewLayoutTab(
-      async () => {
-        const opened = await handleNewThread(target.projectRef);
-        if (opened === null) return;
-        const targetWorkspace = useLayoutStore
-          .getState()
-          .layout.workspaces.find((workspace) => workspace.id === workspaceId);
-        if (targetWorkspace === undefined) return;
-        // A reused empty draft may already have a tab in another workspace; moving it keeps one.
-        useLayoutStore
-          .getState()
-          .placeContent(
-            { kind: "chat", target: { kind: "draft", draftId: opened.draftId } },
-            { kind: "column", workspaceId, index: targetWorkspace.columns.length },
-          );
-      },
-      { workspaceId },
-    );
+    void openDraftInWorkspace(workspaceId, () => handleNewThread(onlyProjectRef));
   });
 
   // Opening a thread the filter hides (history, a link, the palette) widens the filter once, so
@@ -556,14 +559,17 @@ export function ThreadSidebar({
       : projectKeyOf(revealShell.environmentId, revealShell.projectId);
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- widens the persisted project filter when navigation lands on a project the filter hides
   useEffect(() => {
-    if (openProjectKey === null || filterKeys.length === 0) return;
+    if (openProjectKey === null || (filterKeys.length === 0 && machineId === null)) return;
     const hidden = !orderedProjectGroups.some((group) =>
       group.memberProjectRefs.some(
         (ref) => projectKeyOf(ref.environmentId, ref.projectId) === openProjectKey,
       ),
     );
     // oxlint-disable-next-line react/set-state-in-effect -- the filter is persisted client state that navigation must be able to widen
-    if (hidden) changeProjectFilter([]);
+    if (hidden) {
+      changeProjectFilter([]);
+      setStoredMachineId(null);
+    }
     // Only a change of the open project widens; choosing a filter while a thread is open keeps it.
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- the filter and project list are read when the open project changes, not on every change of them
   }, [openProjectKey]);
@@ -884,14 +890,29 @@ export function ThreadSidebar({
     })();
   });
 
-  // A shelf row dropped into the rail returns to its workspace without moving the user.
-  const returnShelfThreadFromDrag = (source: ThreadDragSource) => {
+  // A shelf row dropped onto a workspace moves there first (so reopening a closed thread from a
+  // soft-deleted workspace does not restore the old workspace), then wakes or reopens without
+  // moving the user.
+  const returnShelfThreadFromDrag = (
+    source: ThreadDragSource,
+    targetWorkspaceId: string,
+    placement?: { readonly index: number },
+  ) => {
     const thread = threadById.get(source.threadId);
     if (thread === undefined) return false;
     const action = shelfReturnAction(thread, nowIso);
-    if (action === "wake") wakeShelfThread(thread, false);
-    else if (action === "reopen") reopenShelfThread(thread, false);
-    return action !== null;
+    if (action === null) return false;
+    const target = targetWorkspaceId === NEW_WORKSPACE_DROP ? "new-workspace" : targetWorkspaceId;
+    const current = memberships.byThread.get(threadKeyOf(thread))?.workspaceId;
+    const needsMove = target === "new-workspace" || target !== current;
+    void (async () => {
+      if (needsMove) {
+        await moveThreadToWorkspace(thread, target, placement);
+      }
+      if (action === "wake") wakeShelfThread(thread, false);
+      else reopenShelfThread(thread, false);
+    })();
+    return true;
   };
 
   // Shows the thread in its new workspace at once, at the slot the drop chose, and returns what
@@ -975,7 +996,7 @@ export function ThreadSidebar({
         placement === undefined || target === "new-workspace"
           ? undefined
           : placeArrivingThread(threadKeyOf(thread), target, placement.index);
-      void moveThreadToWorkspaceWithFeedback({
+      return moveThreadToWorkspaceWithFeedback({
         thread: { environmentId: thread.environmentId, threadId: thread.id },
         threadTitle: thread.title,
         target:
@@ -991,7 +1012,11 @@ export function ThreadSidebar({
   // A drop calls the move the thread menu calls; a tab without a server thread moves as a tab.
   const dropOnWorkspace = useStableCallback(
     (source: DraggedThread, targetWorkspaceId: string, placement?: { readonly index: number }) => {
-      if (!isTabDragSource(source) && returnShelfThreadFromDrag(source)) return;
+      if (
+        !isTabDragSource(source) &&
+        returnShelfThreadFromDrag(source, targetWorkspaceId, placement)
+      )
+        return;
       const sourceKey = dragSourceThreadKey(source);
       if (
         placement !== undefined &&
@@ -1072,6 +1097,8 @@ export function ThreadSidebar({
     thread.pullRequests.some((pullRequest) => `#${pullRequest.number}`.includes(query));
   const heldShown = searching ? shelves.held.filter(matchesQuery) : shelves.held;
   const closedShown = searching ? shelves.closed.filter(matchesQuery) : shelves.closed;
+  const heldSpansProjects = spansProjects(heldShown);
+  const closedSpansProjects = spansProjects(closedShown);
   const messageSearch = useThreadSearch(
     [...new Set(projects.map((project) => project.environmentId))],
     query,
@@ -1371,13 +1398,16 @@ export function ThreadSidebar({
                         }
                       : { onNewWorkspace: startCreatingWorkspace })}
                     projectFilter={
-                      openProjectGroups.length > 1 ? (
+                      openProjectGroups.length > 1 || machines.length > 1 ? (
                         <ProjectFilterPicker
-                          groups={openProjectGroups}
+                          groups={machineProjectGroups}
                           activeKeys={filterKeys}
                           primaryEnvironmentId={primaryEnvironmentId}
                           machineByEnvironmentId={environmentMachines}
+                          machines={machines}
+                          machineId={machineId}
                           onChange={changeProjectFilter}
+                          onMachineChange={changeMachineFilter}
                           onOpenSettings={openProjectSettings}
                         />
                       ) : null
@@ -1453,6 +1483,7 @@ export function ThreadSidebar({
                         runningSubagentsByThread.get(subagentParentKey(thread)) ?? 0
                       }
                       projectTitle={projectTitleOf(thread)}
+                      projectsDiffer={shelf === "snoozed" ? heldSpansProjects : closedSpansProjects}
                       timeLabel={
                         shelf === "snoozed" && thread.snoozedUntil !== null
                           ? formatUpcomingTimestamp(thread.snoozedUntil, timestampFormat)
@@ -1533,7 +1564,11 @@ export function ThreadSidebar({
                 </div>
               ) : null}
               {isPage ? null : <SidebarChromeFooter />}
-              <SidebarRowLayoutDialog open={rowLayoutOpen} onOpenChange={setRowLayoutOpen} />
+              {rowLayoutOpen === null ? null : (
+                <Suspense fallback={null}>
+                  <SidebarRowLayoutDialog open={rowLayoutOpen} onOpenChange={setRowLayoutOpen} />
+                </Suspense>
+              )}
               {dragging !== null ? (
                 <span aria-hidden className="sr-only">
                   Dragging thread
@@ -1784,6 +1819,15 @@ function workspaceRowId(workspaceId: string) {
   return `workspace:${workspaceId}`;
 }
 
+/** True when rows drawn together belong to more than one project, so each needs to name its own. */
+function spansProjects(
+  threads: ReadonlyArray<Pick<EnvironmentThreadShell, "environmentId" | "projectId">>,
+): boolean {
+  return (
+    new Set(threads.map((thread) => projectKeyOf(thread.environmentId, thread.projectId))).size > 1
+  );
+}
+
 /** The threads that wait on the user, lifted above the workspaces when the rail shows them. */
 export function SidebarNeedsYouSection({
   entries,
@@ -1846,6 +1890,7 @@ export function SidebarNeedsYouSection({
             scopedThreadKey(scopeThreadRef(entry.thread.environmentId, entry.thread.id)) ===
             openThreadKey,
         ) ?? null);
+  const projectsDiffer = spansProjects(entries.map((entry) => entry.thread));
   return (
     <section
       aria-label={t("Needs you")}
@@ -1879,6 +1924,7 @@ export function SidebarNeedsYouSection({
                 dragging={dragging?.threadId === thread.id}
                 runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
                 projectTitle={projectTitleOf(thread)}
+                projectsDiffer={projectsDiffer}
                 onOpen={
                   entry.group === "back"
                     ? () => onOpenThread(thread)
@@ -1961,7 +2007,7 @@ interface SidebarWorkspaceGroupProps {
     placement?: { readonly index: number },
   ) => void;
   onCreateWorkspace: () => void;
-  /** Opens a ready draft thread in this workspace. */
+  /** Starts a new thread in this workspace, asking for its project when there is a choice. */
   onCreateThread: (workspaceId: string) => void;
   onRenameThread: (thread: EnvironmentThreadShell, title: string) => void;
   onSetAutoClose: (thread: EnvironmentThreadShell, enabled: boolean) => void;
@@ -1984,8 +2030,8 @@ export interface RailOrder {
 /** The height of the gap a drag opens when the dragged card's own height is unknown, a typical two-line card. */
 const RAIL_GAP_DEFAULT_PX = 52;
 
-/** The height of the gap a workspace drag opens when the lifted heading's own height is unknown: a 24px heading row. */
-const WORKSPACE_GAP_DEFAULT_PX = 24;
+/** The height of the gap a workspace drag opens when the lifted heading's own height is unknown: a 28px heading row. */
+const WORKSPACE_GAP_DEFAULT_PX = 28;
 
 /** One layout workspace: its heading, then the threads whose chat tab it holds. */
 function SidebarWorkspaceGroupRow({
@@ -2025,8 +2071,6 @@ function SidebarWorkspaceGroupRow({
   const { workspaceId, name: workspaceName, threads } = section;
   const [renamingByUser, setRenaming] = useState(false);
   const renaming = renamingByUser || naming;
-  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const newThreadShortcut = shortcutLabelForCommand(keybindings, "chat.new");
   const dragState = useThreadDragState();
   const dropTarget = dragState?.target ?? null;
   const isDropTarget = dropTarget?.kind === "workspace" && dropTarget.workspaceId === workspaceId;
@@ -2100,6 +2144,7 @@ function SidebarWorkspaceGroupRow({
       )
     : undefined;
   const shownThreads = revealedThread === undefined ? (collapsed ? [] : threads) : [revealedThread];
+  const projectsDiffer = spansProjects(threads);
   // The thread being dragged leaves its slot while its card is lifted, and the workspace the drop
   // would land in opens a gap where the thread will go.
   const draggedKey = dragState === null ? null : dragSourceThreadKey(dragState.source);
@@ -2129,7 +2174,7 @@ function SidebarWorkspaceGroupRow({
     setRenaming(false);
     if (naming) {
       finishNewWorkspaceNaming();
-      // A named workspace opens a ready draft, so it is ready to start a thread in.
+      // A named workspace goes straight to its first thread.
       onCreateThread(workspaceId);
     }
     return null;
@@ -2235,6 +2280,7 @@ function SidebarWorkspaceGroupRow({
       data-workspace-key={workspaceId}
       data-drop-over={isDropTarget || undefined}
       {...{ [WORKSPACE_REORDER_ATTRIBUTE]: "" }}
+      {...(section.pinned ? { [WORKSPACE_PINNED_ATTRIBUTE]: "" } : {})}
     >
       <div
         ref={headerRef}
@@ -2338,7 +2384,7 @@ function SidebarWorkspaceGroupRow({
               >
                 {section.icon ? (
                   <span data-workspace-icon="" className="inline-grid shrink-0 place-items-center">
-                    <WorkspaceIconGlyph icon={section.icon} className="size-3.5" />
+                    <WorkspaceIconGlyph icon={section.icon} className="size-4.5" />
                   </span>
                 ) : null}
                 <span data-workspace-name="" className={sidebarGroupNameCls(open)}>
@@ -2351,22 +2397,9 @@ function SidebarWorkspaceGroupRow({
                     className="size-3 shrink-0 text-secondary-label"
                   />
                 ) : null}
-                {threads.length === 0 && section.empty ? (
+                {collapsed && threads.some((thread) => isNeedsYouThread(thread, nowIso)) ? (
                   <span className={SIDEBAR_ROW_TRAILING_CLS} data-heading-trailing="">
-                    <span className={SIDEBAR_GROUP_EMPTY_CLS}>{t("empty")}</span>
-                  </span>
-                ) : collapsed ? (
-                  <span className={SIDEBAR_ROW_TRAILING_CLS} data-heading-trailing="">
-                    {threads.some((thread) => isNeedsYouThread(thread, nowIso)) ? (
-                      <span
-                        aria-hidden
-                        className={SIDEBAR_NEEDS_YOU_DOT_CLS}
-                        data-needs-you-dot=""
-                      />
-                    ) : null}
-                    <span className={SIDEBAR_GROUP_COUNT_CLS} data-heading-count="">
-                      {threads.length}
-                    </span>
+                    <span aria-hidden className={SIDEBAR_NEEDS_YOU_DOT_CLS} data-needs-you-dot="" />
                   </span>
                 ) : null}
               </TooltipTrigger>
@@ -2392,12 +2425,7 @@ function SidebarWorkspaceGroupRow({
                 <PlusIcon aria-hidden className="size-3.5" />
               </TooltipTrigger>
               <TooltipPopup side="top">
-                {newThreadShortcut === null
-                  ? t("New thread in {name}", { name: workspaceName })
-                  : t("New thread in {name} · {shortcut}", {
-                      name: workspaceName,
-                      shortcut: newThreadShortcut,
-                    })}
+                {t("New thread in {name}", { name: workspaceName })}
               </TooltipPopup>
             </Tooltip>
             <button
@@ -2417,7 +2445,7 @@ function SidebarWorkspaceGroupRow({
       <AnimatedHeight layoutOnly>
         {threads.length === 0 && section.empty && !collapsed && gapIndex === null ? (
           <div data-workspace-empty="" className={cn(SIDEBAR_GROUP_THREADS_CLS, "py-1")}>
-            <WorkspaceBranch last onScreen={open} icon={section.icon}>
+            <WorkspaceBranch>
               <div
                 className={cn(
                   "flex items-center gap-2 px-2 text-xs text-secondary-label",
@@ -2436,20 +2464,13 @@ function SidebarWorkspaceGroupRow({
           </div>
         ) : shownThreads.length === 0 && gapIndex === null ? null : (
           <div data-workspace-guide="" ref={listRef} className={SIDEBAR_GROUP_THREADS_CLS}>
-            {railItems.map((item, index) => {
-              const last = index === railItems.length - 1;
+            {railItems.map((item) => {
               if (item === "gap") {
                 // The slot is empty space the rows slide apart to make. Only an empty workspace
                 // has nothing to slide, so its slot gets an outline to show where the thread lands.
                 const emptyWorkspace = shownThreads.length === 0;
                 return (
-                  <WorkspaceBranch
-                    key="rail-gap"
-                    last={last}
-                    onScreen={open}
-                    icon={section.icon}
-                    data-rail-gap=""
-                  >
+                  <WorkspaceBranch key="rail-gap" data-rail-gap="">
                     <div
                       aria-hidden
                       className={
@@ -2466,9 +2487,6 @@ function SidebarWorkspaceGroupRow({
               return (
                 <WorkspaceBranch
                   key={thread.id}
-                  last={last}
-                  onScreen={open}
-                  icon={section.icon}
                   closed={key === liftedKey}
                   {...{ [RAIL_ROW_ATTRIBUTE]: key }}
                   {...((thread.pinnedAt ?? null) === null
@@ -2489,6 +2507,7 @@ function SidebarWorkspaceGroupRow({
                     dragging={dragging?.threadId === thread.id}
                     runningSubagents={runningSubagents.get(subagentParentKey(thread)) ?? 0}
                     projectTitle={projectTitleOf(thread)}
+                    projectsDiffer={projectsDiffer}
                     timeLabel={
                       thread.settledOverride === "settled"
                         ? closedAgeLabel(thread, Date.parse(nowIso))
@@ -2537,6 +2556,7 @@ function sameWorkspaceSection(
     previous.pinned === next.pinned &&
     previous.hidden === next.hidden &&
     previous.empty === next.empty &&
+    workspaceIconKey(previous.icon) === workspaceIconKey(next.icon) &&
     sameThreadRowList(previous.threads, next.threads) &&
     sameThreadRowList(previous.needsYouThreads, next.needsYouThreads)
   );

@@ -5,9 +5,9 @@ tab's **Open a page** list.
 
 ## Views
 
-The Tasks page has three views:
+The menu beside the search picks how tasks are listed, and **Sources** is at the right:
 
-- **Queue** groups work as **Your turn**, **Agents working**, **Stopped**, **Up next** and
+- **By next step** groups work as **Your turn**, **Agents working**, **Stopped**, **Up next** and
   **Backlog**, each row with its next action. Done and archived tasks are folded below the
   list under **Done and archived**.
 - **By project** lists each project's deliveries, their slices, then ungrouped tasks. It
@@ -16,7 +16,7 @@ The Tasks page has three views:
   pages and GitHub, GitLab, Azure DevOps, Forgejo and Linear issues are on the Issues page,
   and a task can be created from an issue.
 
-Search by title or key, and scope the list to one project or **All workspaces**. Select a
+Search by title or key, and scope the list to one project or **All projects**. Select a
 task to open its detail in the right panel; the task's URL carries its key.
 
 ## Task fields
@@ -100,7 +100,7 @@ merges, the task moves to **Done**. A stopped, failed or interrupted attempt can
 
 ## Sources
 
-Slack is configured in **Settings ▸ Task sources**; it can also be opened from the **Sources**
+Slack is configured in **Settings ▸ Connections ▸ Task sources**; it can also be opened from the **Sources**
 view. Every issue tracker is on the **Issues** page, and a task is created from an issue rather
 than imported by a source.
 
@@ -127,9 +127,21 @@ or your own decision.
 
 ## Scheduled tasks
 
-**Settings ▸ Automations ▸ Scheduled tasks** runs a prompt on a schedule, optionally with a webhook.
+**Settings ▸ Threads ▸ Automations ▸ Scheduled tasks** runs a prompt on a schedule, optionally with a webhook.
 A scheduled task survives closing the window because the server owns it. **New task** sets
 the prompt, schedule, project, provider and model; each row can be enabled, run now or
 deleted, and shows its next run and webhook deliveries.
-A task not bound to a thread runs in a new worktree, which follows **Settings ▸ Worktrees ▸
-Start from remote** (or the project's override).
+With no task yet, the page explains what a task does and offers three starters (a nightly check,
+issue triage on weekdays and a flaky-test watch); a starter fills in **New task** and creates
+nothing until you save.
+A task not bound to a thread runs in a new worktree, which follows **Settings ▸ Threads ▸ New threads ▸
+Start worktrees from** (or the project's override).
+
+A task that continues one conversation can choose what happens when a run fires while that
+thread is busy. **Wait for the turn to finish** (the default, and what every earlier task does)
+queues the prompt behind the running turn. **Steer into the running turn** delivers it inside
+that turn, as a message sent while the agent works. An idle thread starts a new turn either way.
+If the thread's provider cannot steer a running turn, the prompt waits for the turn to end
+instead, and the task's row says which provider could not steer. Fresh-session and
+new-thread tasks have no running turn to join, so the choice is not offered for them, and an
+agent saving a task with `delivery: "steer"` and either of those modes gets an error naming both.

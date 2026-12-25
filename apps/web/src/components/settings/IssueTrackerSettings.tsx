@@ -30,7 +30,7 @@ import { searchableSetting } from "./settingsSearch";
 type TrackerIcon = ElementType<{ className?: string }>;
 
 /** Web art per tracker kind; the server supplies everything else about a tracker. */
-const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
+export const TRACKER_ICONS: Partial<Record<string, TrackerIcon>> = {
   linear: LinearIcon,
   notion: FileTextIcon,
 };

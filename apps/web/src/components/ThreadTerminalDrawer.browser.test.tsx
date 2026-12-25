@@ -180,3 +180,73 @@ it("holds an open drawer's height while its code loads", async () => {
     column.remove();
   }
 });
+
+function Sessions(props: {
+  threadRef: ScopedThreadRef;
+  mode: "drawer" | "panel";
+  terminalIds: string[];
+  onActiveTerminalChange?: (terminalId: string) => void;
+}) {
+  return (
+    <ThreadTerminalDrawer
+      mode={props.mode}
+      threadRef={props.threadRef}
+      threadId={props.threadRef.threadId}
+      cwd="/repo"
+      height={240}
+      terminalIds={props.terminalIds}
+      activeTerminalId="term-1"
+      terminalGroups={[{ id: "group-1", terminalIds: ["term-1"] }]}
+      activeTerminalGroupId="group-1"
+      terminalLabelsById={new Map([["term-2", "pnpm dev"]])}
+      runningTerminalIds={new Set(["term-2"])}
+      onSplitTerminal={() => {}}
+      onSplitTerminalVertical={() => {}}
+      onNewTerminal={() => {}}
+      onActiveTerminalChange={props.onActiveTerminalChange ?? (() => {})}
+      onCloseTerminal={() => {}}
+      onHeightChange={() => {}}
+      keybindings={[]}
+    />
+  );
+}
+
+it("lists the sessions as tabs in the bar, marking the one with a running process", async () => {
+  const { other } = setup();
+  const onActive = vi.fn();
+  await using screen = await render(
+    <Sessions
+      threadRef={other}
+      mode="panel"
+      terminalIds={["term-1", "term-2"]}
+      onActiveTerminalChange={onActive}
+    />,
+  );
+  const tabs = screen.container.querySelectorAll<HTMLElement>('[role="tab"]');
+  expect([...tabs].map((tab) => tab.textContent)).toEqual(["Terminal 1", "pnpm dev"]);
+  expect(tabs[0]!.getAttribute("aria-selected")).toBe("true");
+  expect(tabs[0]!.querySelector('[data-slot="live-dot"]')).toBeNull();
+  expect(tabs[1]!.querySelector('[data-slot="live-dot"]')).not.toBeNull();
+  expect(screen.container.querySelectorAll('[aria-label="Close pnpm dev"]')).toHaveLength(1);
+  await act(async () => tabs[1]!.click());
+  expect(onActive).toHaveBeenCalledWith("term-2");
+});
+
+it("keeps a session's terminal when more sessions open and when the frame changes", async () => {
+  const { other } = setup();
+  await using screen = await render(
+    <Sessions threadRef={other} mode="drawer" terminalIds={["term-1"]} />,
+  );
+  await vi.waitFor(() => expect(fixture.pendingSurfaces).toHaveLength(1));
+  const viewport = () =>
+    screen.container.querySelector<HTMLElement>('[class*="terminal-background"][tabindex="-1"]')!;
+  const first = viewport();
+  await screen.rerender(
+    <Sessions threadRef={other} mode="drawer" terminalIds={["term-1", "term-2"]} />,
+  );
+  await screen.rerender(
+    <Sessions threadRef={other} mode="panel" terminalIds={["term-1", "term-2"]} />,
+  );
+  expect(viewport()).toBe(first);
+  expect(fixture.pendingSurfaces).toHaveLength(1);
+});

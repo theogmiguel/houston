@@ -728,7 +728,7 @@ describe("PullRequestWatchReactor rate-limit pause", () => {
       Effect.gen(function* () {
         yield* TestClock.setTime(Date.parse(NOW));
         const requirement =
-          "Bitbucket needs API credentials on the server. Add them in Settings → Source Control.";
+          "Bitbucket needs API credentials on the server. Add them in Settings → Connections → Source control and issue trackers.";
         const fixture = yield* makeHarness({
           link: makeLink({
             host: "bitbucket.org",

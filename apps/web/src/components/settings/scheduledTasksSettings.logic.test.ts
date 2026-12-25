@@ -20,8 +20,11 @@ import {
   scheduledTaskDefaultModel,
   defaultScheduledTaskProjectId,
   matchesScheduledTaskScope,
+  offersSteerDelivery,
+  SCHEDULED_TASK_STARTERS,
   scheduleFromDraft,
   taskToDraft,
+  withThreadMode,
 } from "./scheduledTasksSettings.logic";
 
 const laptopId = EnvironmentId.make("laptop");
@@ -167,6 +170,57 @@ describe("editing scheduled task branch settings", () => {
     const draft = taskToDraft(legacyTask);
     expect(draft.baseRef).toBe("release");
     expect(draft.startFromOrigin).toBe(false);
+  });
+});
+
+describe("scheduled task delivery", () => {
+  it("opens a task saved before delivery existed as queue", () => {
+    expect(taskToDraft(legacyTask).delivery).toBe("queue");
+    expect(taskToDraft({ ...legacyTask, delivery: "steer" }).delivery).toBe("steer");
+  });
+
+  it("offers steer only where one conversation continues", () => {
+    expect(offersSteerDelivery("continue")).toBe(true);
+    expect(offersSteerDelivery("fresh_session")).toBe(false);
+    expect(offersSteerDelivery("new_thread")).toBe(false);
+  });
+
+  it("drops a steer choice when the destination cannot steer", () => {
+    const steering = {
+      ...taskToDraft(legacyTask),
+      threadMode: "continue" as const,
+      delivery: "steer" as const,
+    };
+    expect(withThreadMode(steering, "continue").delivery).toBe("steer");
+    expect(withThreadMode(steering, "fresh_session")).toMatchObject({
+      threadMode: "fresh_session",
+      delivery: "queue",
+    });
+    expect(withThreadMode(steering, "new_thread").delivery).toBe("queue");
+  });
+});
+
+describe("scheduled task starters", () => {
+  it("turn into the schedules their badges promise", () => {
+    const blank = taskToDraft({
+      ...legacyTask,
+      schedule: { type: "fixed_time", timeOfDay: "09:00" },
+    });
+    const schedules = Object.fromEntries(
+      SCHEDULED_TASK_STARTERS.map(({ id, draft }) => [
+        id,
+        scheduleFromDraft({ ...blank, ...draft }),
+      ]),
+    );
+    expect(schedules).toEqual({
+      "nightly-check": { type: "fixed_time", timeOfDay: "02:00" },
+      "issue-triage": { type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2, 3, 4, 5] },
+      "flaky-test-watch": { type: "interval", everyMs: 6 * 60 * 60_000 },
+    });
+  });
+
+  it("carry a prompt, so the editor never opens with an empty one", () => {
+    expect(SCHEDULED_TASK_STARTERS.every(({ draft }) => draft.prompt.trim().length > 0)).toBe(true);
   });
 });
 

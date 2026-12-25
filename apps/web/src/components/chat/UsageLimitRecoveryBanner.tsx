@@ -10,16 +10,18 @@ import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@houston-app/shared/usageLimits";
-import { GaugeIcon } from "lucide-react";
+import { EllipsisIcon, GaugeIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { Button, InlineButton } from "../ui/button";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
-import { copyAdminRequest } from "./ThreadErrorBanner";
+import { copyAdminRequest } from "./composerFailure";
+import { composerFloatingLayerProps } from "./composerEventScope";
 import type { Translate } from "~/i18n/useT";
 
 type RecoveryProps = {
@@ -210,16 +212,28 @@ function RecoveryActions({
   }
   // Inline errors would widen the actions column and crush the title.
   return (
-    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
+    <span className="flex items-center gap-x-2 pe-1">
+      {snoozed ? (
+        <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggle("snooze")}>
+          {t("Bring back now")}
+        </InlineButton>
+      ) : (
+        <Menu>
+          <MenuTrigger
+            disabled={pending || resetPassed}
+            render={
+              <Button size="icon-xs" variant="ghost-muted" aria-label={t("More limit actions")} />
+            }
+          >
+            <EllipsisIcon />
+          </MenuTrigger>
+          <MenuPopup {...composerFloatingLayerProps} side="top" align="end" width="content">
+            <MenuItem onClick={() => void toggle("snooze")}>{t("Hold until reset")}</MenuItem>
+          </MenuPopup>
+        </Menu>
+      )}
       <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggle("resume")}>
-        {pending ? t("Saving...") : scheduled ? t("Cancel auto-resume") : t("Resume at reset")}
-      </InlineButton>
-      <InlineButton
-        touchTarget="padded"
-        disabled={pending || (!snoozed && resetPassed)}
-        onClick={() => void toggle("snooze")}
-      >
-        {pending ? t("Saving...") : snoozed ? t("Bring back now") : t("Hold until reset")}
+        {pending ? t("Saving…") : scheduled ? t("Cancel auto-resume") : t("Resume at reset")}
       </InlineButton>
     </span>
   );

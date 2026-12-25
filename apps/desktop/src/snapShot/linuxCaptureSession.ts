@@ -10,7 +10,7 @@ export const HYPRLAND_CAPTURE_ACTION = "capture-window";
 
 export class CaptureSetupRequiredError extends Error {
   constructor(state: string, options?: ErrorOptions) {
-    super(`${state} Open Settings → SnapShots to continue setup.`, options);
+    super(`${state} Open Settings → App → Shortcuts → SnapShots to continue setup.`, options);
   }
 }
 export const NIRI_CAPTURE_PATH = "/dev/houston/SnapShot";

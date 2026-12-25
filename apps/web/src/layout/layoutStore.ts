@@ -10,6 +10,7 @@ import {
   fitLayoutColumns,
   LAYOUT_READABLE_COLUMN_PX,
   closeLayoutTab,
+  closeLayoutTabs,
   closeLayoutTabsWhere,
   createLayoutState,
   cycleLayoutColumnWidth,
@@ -27,6 +28,7 @@ import {
   focusLayoutWorkspaceStep,
   moveLayoutFocused,
   moveLayoutTab,
+  moveLayoutTabs,
   moveLayoutChatToColumn,
   moveLayoutTabToNewWorkspace,
   moveLayoutTabToWorkspace,
@@ -262,6 +264,8 @@ export interface LayoutStoreState {
   showChatInNewWorkspace: (target: ThreadRouteTarget, name: string | null) => void;
   /** A user's close notifies subscribeLayoutThreadsClosedByUser for draft surface cleanup. */
   closeTabByUser: (tabId: string) => void;
+  /** One update for tabs of a pane; reports the chats it took off the layout like `closeTabByUser`. */
+  closeTabsByUser: (tabIds: readonly string[]) => void;
   /**
    * Focus the tab showing this chat, in any workspace, if one does. A
    * sidebar click on the thread already behind the URL (seen from the empty
@@ -285,6 +289,8 @@ export interface LayoutStoreState {
     drawnUnitWidth?: number,
   ) => void;
   moveTab: (tabId: string, destination: LayoutTabDestination) => void;
+  /** Moves tabs of one pane together, in their order. */
+  moveTabs: (tabIds: readonly string[], destination: LayoutTabDestination) => void;
   /** Move the tab showing this content to the destination, or open one there. */
   placeContent: (content: LayoutTabContent, destination: LayoutTabDestination) => void;
   focusTab: (tabId: string) => void;
@@ -425,6 +431,7 @@ export const useLayoutStore = create<LayoutStoreState>()((set) => {
     showChatInNewWorkspace: (target, name) =>
       apply((layout) => showLayoutChatInNewWorkspace(layout, { kind: "chat", target }, name)),
     closeTabByUser: (tabId) => closeByUser((layout) => closeLayoutTab(layout, tabId)),
+    closeTabsByUser: (tabIds) => closeByUser((layout) => closeLayoutTabs(layout, tabIds)),
     focusChat: (target) =>
       apply((layout) => {
         const existing = findLayoutTabByContent(layout, { kind: "chat", target });
@@ -477,6 +484,8 @@ export const useLayoutStore = create<LayoutStoreState>()((set) => {
         true,
       ),
     moveTab: (tabId, destination) => apply((layout) => moveLayoutTab(layout, tabId, destination)),
+    moveTabs: (tabIds, destination) =>
+      apply((layout) => moveLayoutTabs(layout, tabIds, destination)),
     placeContent: (content, destination) =>
       apply((layout) => placeLayoutContent(layout, content, destination)),
     focusTab: (tabId) => apply((layout) => focusLayoutTab(layout, tabId)),

@@ -1,3 +1,4 @@
+import { useRouter } from "@tanstack/react-router";
 import { BUILT_IN_THEMES } from "@houston-app/shared/themePalettes";
 import { MonitorIcon, MoonIcon, PaletteIcon, SunIcon } from "lucide-react";
 
@@ -12,6 +13,8 @@ import {
   type CommandPaletteActionItem,
   type CommandPaletteSubmenuItem,
 } from "./CommandPalette.logic";
+import { isAppModalPage, useCloseAppModal } from "./sidebar/mainAppLocation";
+import { useThemeDockStore } from "./settings/themeDockStore";
 import { toggleThemeEditorForTheme } from "./settings/themeEditorStore";
 import {
   STANDARD_THEME_CARDS,
@@ -65,6 +68,8 @@ export function useCommandPaletteThemeItems() {
     setThemeHalf,
   } = useTheme();
   const themeCards = useThemeCards();
+  const router = useRouter();
+  const closeAppModal = useCloseAppModal();
 
   const changeThemeItem: CommandPaletteSubmenuItem = {
     kind: "submenu",
@@ -161,5 +166,18 @@ export function useCommandPaletteThemeItems() {
     },
   };
 
-  return { changeThemeItem, changeAppearanceItem, themeEditorItem };
+  const themeOnScreenItem: CommandPaletteActionItem = {
+    kind: "action",
+    value: "action:theme-on-screen",
+    searchTerms: ["theme", "appearance", "colors", "preview", "edit on screen"],
+    title: "Edit theme on screen",
+    icon: <PaletteIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      // Settings and usage cover the threads the panel previews on.
+      if (isAppModalPage(router.state.location.pathname)) await closeAppModal();
+      useThemeDockStore.getState().openDock();
+    },
+  };
+
+  return { changeThemeItem, changeAppearanceItem, themeEditorItem, themeOnScreenItem };
 }

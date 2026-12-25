@@ -579,6 +579,31 @@ describe("MuseAdapterV2", () => {
     ),
   );
 
+  it.effect("names a multi-folder thread's repositories in each turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeFakeMuse();
+      const folders = [{ name: "api", path: "/work/dev/api", isGitRepository: true }];
+      const policy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        ...runtimePolicy,
+        workspace: { folders, extraRoots: [] },
+      });
+      const harness = yield* makeHarness(
+        fake,
+        INSTANCE_ID,
+        undefined,
+        undefined,
+        undefined,
+        policy,
+      );
+      yield* startConversation(harness, fake);
+      const turnStart = fake.calls.find((call) => call.method === "turn/start");
+      assert.include(
+        JSON.stringify(turnStart?.params.input),
+        "- api (Git repository): /work/dev/api",
+      );
+    }).pipe(Effect.scoped, Effect.provide(testLayer)),
+  );
+
   it.effect("pins sessions and turns to native canonical case", () =>
     Effect.gen(function* () {
       using _realpath = vi.spyOn(NodeFSP, "realpath").mockResolvedValue("/workspace/eevee");

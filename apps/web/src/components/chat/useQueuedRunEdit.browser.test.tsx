@@ -10,6 +10,7 @@ import {
 import { useImperativeHandle, type RefObject } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { ATTACHMENT_ONLY_BOOTSTRAP_PROMPT } from "@houston-app/shared/composerContextReferences";
+import { wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
 import { toastManager } from "../ui/toast";
 
 import { act, render } from "../../../test/render";
@@ -265,6 +266,21 @@ describe("useQueuedRunEdit", () => {
         }),
       }),
     );
+  });
+
+  it("saves an expanded skill as its text, not as the fenced block", async () => {
+    const { hook } = setup();
+    mocks.editQueuedRun.mockResolvedValue({ _tag: "Success" });
+    await using _screen = await render(view(THREAD_A, "queued", hook));
+    await beginChangedEdit(hook);
+
+    const draft = `Use this:\n${wrapSkillBlock("tdd", "# TDD\n\nWrite the test first.")}\nthen go.`;
+    await act(() => requireHook(hook).saveEdit(savedContent(draft), () => {}));
+
+    await vi.waitFor(() => expect(mocks.editQueuedRun).toHaveBeenCalledOnce());
+    const saved = mocks.editQueuedRun.mock.calls[0]![0] as { input: { text: string } };
+    expect(saved.input.text).toBe("Use this:\n# TDD\n\nWrite the test first.\nthen go.");
+    expect(saved.input.text).not.toContain("```skill:");
   });
 
   it("keeps an open edit when the user leaves the thread and comes back", async () => {

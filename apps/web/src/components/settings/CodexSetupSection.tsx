@@ -103,6 +103,13 @@ interface CodexSetupSectionProps {
   readonly onSignInCancelled?: (() => void) | undefined;
 }
 
+// The provider list also sits on Connections, but sign-in returns to the instance's own page.
+function returnToProviderInstance(url: URL, instanceId: string): void {
+  if (url.pathname !== "/settings/providers" && url.pathname !== "/settings/connections") return;
+  url.pathname = "/settings/providers";
+  url.searchParams.set("instanceId", instanceId);
+}
+
 export function CodexSetupSection(props: CodexSetupSectionProps) {
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const [requested, setRequested] = useState(false);
@@ -303,8 +310,7 @@ function ManagedCodexSetup({
   const remoteWeb = clientCallback && !window.hostBridge;
   const returnUrl = new URL(window.location.href);
   if (returnUrl.pathname === "/welcome") returnUrl.hash = `agents:${environmentId}`;
-  if (returnUrl.pathname === "/settings/providers")
-    returnUrl.searchParams.set("instanceId", instanceId);
+  returnToProviderInstance(returnUrl, instanceId);
   const needsManualCallback = remoteWeb;
   const callbackHelpId = useId();
   const [callbackHelpOpen, setCallbackHelpOpen] = useState(false);
@@ -484,8 +490,7 @@ function ManagedCodexSetup({
     setRequestedMethodId(methodId);
     const returnUrl = new URL(window.location.href);
     if (returnUrl.pathname === "/welcome") returnUrl.hash = `agents:${environmentId}`;
-    if (returnUrl.pathname === "/settings/providers")
-      returnUrl.searchParams.set("instanceId", instanceId);
+    returnToProviderInstance(returnUrl, instanceId);
     const { clientCallback, remoteWeb, primaryAuthEnvironmentId } =
       readSignInRouting(environmentId);
     if (primaryAuthEnvironmentId) {

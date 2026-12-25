@@ -1613,7 +1613,7 @@ export const make = Effect.gen(function* () {
       if (!saved.simlockDeviceHostsEnabled)
         return yield* new DeviceSimlockIdentityError({
           reason:
-            'Simlock device hosts are off. Turn on "Simlock device hosts" in Settings > Labs to check a gateway.',
+            'Simlock device hosts are off. Turn on "Simlock device hosts" in Settings > App > Labs to check a gateway.',
         });
       const environment = yield* HostProcess.Environment;
       const gatewayUrl = (

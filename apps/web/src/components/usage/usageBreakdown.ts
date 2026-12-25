@@ -8,18 +8,6 @@ import {
 
 import type { ShareSegment } from "./UsageShareBar";
 
-export function sortModelsByTokens(models: readonly ModelTotals[]) {
-  return models.toSorted(
-    (left, right) => right.totalTokens - left.totalTokens || right.costUsd - left.costUsd,
-  );
-}
-
-/** Unknown cost yields null cost share; unpriced models still have token shares. */
-export function modelShare(model: ModelTotals, metric: "cost" | "tokens"): number | null {
-  if (metric === "tokens") return model.tokenShare;
-  return isModelCostUnknown(model) ? null : model.costShare;
-}
-
 /** Returns null without input; cache writes count as misses because input was fully processed. */
 export function cacheHitRate({ tokens }: ModelTotals): number | null {
   const input = tokens.uncachedInputTokens + tokens.cachedInputTokens + tokens.cacheCreationTokens;
@@ -71,24 +59,5 @@ export function speedCostSegments(cost: SpeedCost): readonly ShareSegment[] {
     { label: "Standard", value: cost.standard, color: ink(34) },
     { label: "Fast", value: cost.fast, color: ink(66) },
     { label: "Ultrafast", value: cost.ultrafast, color: ink(100) },
-  ];
-}
-
-const BOARD_INK = {
-  cacheRead: `color-mix(in srgb, var(--accent-ink) 75%, transparent)`,
-  cacheWrite: `color-mix(in srgb, var(--accent-ink) 40%, transparent)`,
-  output: "var(--t1)",
-  input: `color-mix(in srgb, var(--t1) 35%, transparent)`,
-  other: ink(44),
-};
-
-/** Board order: cache reads, cache writes, output, input. */
-export function costTypeBoardSegments(cost: CategoryCost): readonly ShareSegment[] {
-  return [
-    { label: "Cache reads", value: cost.cacheRead, color: BOARD_INK.cacheRead },
-    { label: "Cache writes", value: cost.cacheWrite, color: BOARD_INK.cacheWrite },
-    { label: "Output", value: cost.output, color: BOARD_INK.output },
-    { label: "Input", value: cost.input, color: BOARD_INK.input },
-    { label: "Other", value: cost.unsplit >= 0.005 ? cost.unsplit : 0, color: BOARD_INK.other },
   ];
 }

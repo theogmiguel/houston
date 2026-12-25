@@ -495,6 +495,8 @@ export const decorateProviderRegistry = Effect.fn("decorateProviderRegistry")(fu
       raw.getProviderMaintenanceCapabilitiesForInstance,
     setProviderMaintenanceActionState: (input) =>
       raw.setProviderMaintenanceActionState(input).pipe(Effect.flatMap(decorate)),
+    setProviderAutoUpdateState: (input) =>
+      raw.setProviderAutoUpdateState(input).pipe(Effect.flatMap(decorate)),
     get streamChanges() {
       return Stream.fromPubSub(published);
     },

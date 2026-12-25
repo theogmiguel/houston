@@ -9,9 +9,14 @@ import {
   expandAssistantCitationsForProvider,
   serializeAssistantCitation,
 } from "@houston-app/shared/assistantCitations";
+import { wrapSkillBlock } from "@houston-app/shared/composerSkillBlock";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { dispatchShellCommandSubmission, submitComposerDraft } from "./composerSubmission";
+import {
+  dispatchShellCommandSubmission,
+  getComposerPromptLengthValidationMessage,
+  submitComposerDraft,
+} from "./composerSubmission";
 
 const assistantCitation = {
   version: 1 as const,
@@ -24,6 +29,18 @@ const assistantCitation = {
   prefix: "",
   suffix: "",
 };
+
+describe("expanded skill length", () => {
+  it("counts the skill text and not its fence", () => {
+    const body = "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+    const wrapped = wrapSkillBlock("tdd", body);
+    expect(wrapped.length).toBeGreaterThan(PROVIDER_SEND_TURN_MAX_INPUT_CHARS);
+    expect(getComposerPromptLengthValidationMessage(wrapped)).toBeNull();
+    expect(getComposerPromptLengthValidationMessage(`${wrapped}\nmore`)).toContain(
+      "over the 120,000-character limit",
+    );
+  });
+});
 
 describe("submitComposerDraft", () => {
   it("keeps an oversized draft editable and sends a corrected follow-up", () => {

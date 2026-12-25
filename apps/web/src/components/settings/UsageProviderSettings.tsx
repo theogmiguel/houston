@@ -1,7 +1,7 @@
 import type { EnvironmentId, UnifiedSettings } from "@houston-app/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { PlusIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "../../state/server";
@@ -19,7 +19,7 @@ import { Button } from "../ui/button";
 import { Switch } from "../ui/switch";
 import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";
 import { searchableSetting } from "./settingsSearch";
-import { SettingsRow, SettingsSection } from "./settingsLayout";
+import { SettingsRow } from "./settingsLayout";
 
 export function UsageProviderSettings({
   environmentId,
@@ -27,14 +27,18 @@ export function UsageProviderSettings({
   sources,
   cursorKeychainUsageEnabled,
   readOnly,
-  extraRows,
+  machineName,
+  anchor = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
   readonly sources: UnifiedSettings["usageLimitSources"];
   readonly cursorKeychainUsageEnabled: boolean;
   readonly readOnly: boolean;
-  readonly extraRows?: ReactNode;
+  /** Names the machine when several are listed. */
+  readonly machineName?: string | undefined;
+  /** Carries the search anchors; only one machine's rows may. */
+  readonly anchor?: boolean;
 }) {
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const updateCursorSettings = useAtomCommand(serverEnvironment.updateSettings, {
@@ -61,12 +65,14 @@ export function UsageProviderSettings({
     setUpdatingCursor(false);
   };
 
+  const suffix = machineName === undefined ? "" : ` on ${machineName}`;
   return (
     <>
-      <SettingsSection
-        {...searchableSetting("usage-providers")}
-        title="Usage"
-        headerAction={
+      <SettingsRow
+        {...(anchor ? { id: searchableSetting("usage-providers").id } : {})}
+        title={`${searchableSetting("usage-providers").title}${suffix}`}
+        {...(entries.length === 0 ? { status: "No hubs configured." } : {})}
+        control={
           !readOnly ? (
             <Button size="xs" variant="outline" onClick={() => setAdding(true)}>
               <PlusIcon className="size-3" aria-hidden />
@@ -74,51 +80,41 @@ export function UsageProviderSettings({
             </Button>
           ) : null
         }
-      >
-        {platform?.os === "darwin" ? (
+      />
+      {platform?.os === "darwin" ? (
+        <SettingsRow
+          {...(anchor ? { id: searchableSetting("cursor-keychain-usage").id } : {})}
+          title={`${searchableSetting("cursor-keychain-usage").title}${suffix}`}
+          control={
+            <Switch
+              aria-label={`Cursor account usage${suffix}`}
+              checked={cursorKeychainUsageEnabled}
+              disabled={readOnly || updatingCursor}
+              onCheckedChange={(enabled) => void setCursorUsageEnabled(enabled)}
+            />
+          }
+        />
+      ) : null}
+      {entries.map(([id, source]) => {
+        const label = source.label?.trim() || source.url;
+        return (
           <SettingsRow
-            id="cursor-keychain-usage"
-            title="Cursor account usage"
-            description="Read your existing Cursor CLI login from macOS Keychain to show account history and monthly limits. macOS may ask you to allow access."
+            key={id}
+            title={`${label}${suffix}`}
+            status={`CLI Proxy${source.enabled ? "" : " · Disabled"}${
+              label !== source.url ? ` · ${source.url}` : ""
+            }`}
             control={
-              <Switch
-                aria-label="Cursor account usage"
-                checked={cursorKeychainUsageEnabled}
-                disabled={readOnly || updatingCursor}
-                onCheckedChange={(enabled) => void setCursorUsageEnabled(enabled)}
-              />
+              !readOnly ? (
+                <RemoveUsageProviderButton
+                  label={label}
+                  onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
+                />
+              ) : null
             }
           />
-        ) : null}
-        {entries.length === 0 ? (
-          <SettingsRow title="No hubs configured." />
-        ) : (
-          entries.map(([id, source]) => {
-            const label = source.label?.trim() || source.url;
-            return (
-              <SettingsRow
-                key={id}
-                title={label}
-                description={
-                  <span className="break-all">
-                    CLI Proxy{source.enabled ? "" : " · Disabled"}
-                    {label !== source.url ? ` · ${source.url}` : ""}
-                  </span>
-                }
-                control={
-                  !readOnly ? (
-                    <RemoveUsageProviderButton
-                      label={label}
-                      onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
-                    />
-                  ) : null
-                }
-              />
-            );
-          })
-        )}
-        {extraRows}
-      </SettingsSection>
+        );
+      })}
       {adding && !readOnly ? (
         <AddUsageLimitSourceDialog
           open

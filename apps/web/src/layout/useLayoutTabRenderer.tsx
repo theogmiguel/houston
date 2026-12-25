@@ -5,14 +5,12 @@ import type { ReactNode } from "react";
 
 import { openThreadInLayout } from "../threads/openThreadInLayout";
 import type { ThreadOpenIntent } from "../threads/threadOpenContext";
-import { LayoutChatGate } from "./LayoutChatGate";
-import { LayoutChatTab } from "./LayoutChatTab";
-import { LayoutLauncher } from "./LayoutLauncher";
+import { LayoutDraftSlot } from "./LayoutLauncher";
 import { LayoutPageTab } from "./LayoutPageTab";
 import { LayoutSurfaceTab } from "./LayoutSurfaceTab";
 import { chatTargetThreadRef } from "./layoutThreadRef";
 import { selectFocusedTab, type LayoutState, type LayoutTab } from "./layoutModel";
-import { LayoutPaneContext } from "./layoutPaneContext";
+import { LayoutPaneContext, type LayoutPaneState } from "./layoutPaneContext";
 import type { LayoutTabRenderContext } from "./WorkspaceStrip";
 
 /**
@@ -47,20 +45,10 @@ export function useLayoutTabRenderer(
     const body = (() => {
       switch (content.kind) {
         case "chat":
-          return (
-            <LayoutChatGate target={content.target}>
-              <LayoutChatTab
-                tab={tab}
-                target={content.target}
-                split={context.split}
-                onOpenThread={openThread}
-              />
-            </LayoutChatGate>
-          );
+        case "launcher":
+          return <LayoutDraftSlot tab={tab} split={context.split} onOpenThread={openThread} />;
         case "surface":
           return <LayoutSurfaceTab content={content} />;
-        case "launcher":
-          return <LayoutLauncher tabId={tab.id} context={content.context} />;
         default:
           return <LayoutPageTab content={content} />;
       }
@@ -73,9 +61,40 @@ export function useLayoutTabRenderer(
     // The strip reports `related: false`; a chat whose surface has focus overrides it here. The
     // provider is always present so that gaining or losing `related` never remounts the tab.
     return (
-      <LayoutPaneContext value={related ? { ...context, related: true } : context}>
+      <TabPaneContext state={context} related={related}>
         {body}
-      </LayoutPaneContext>
+      </TabPaneContext>
     );
   };
+}
+
+/**
+ * The strip builds a new state object on every render, and the chat below re-renders for each new
+ * context value. Built from the fields, the value keeps its identity while they do not change.
+ */
+function TabPaneContext({
+  state,
+  related,
+  children,
+}: {
+  readonly state: LayoutPaneState;
+  readonly related: boolean;
+  readonly children: ReactNode;
+}) {
+  const { tabId, paneId, split, narrow, leadingEdge, trailingEdge, focused } = state;
+  const { visible, near, kept } = state;
+  const value: LayoutPaneState = {
+    tabId,
+    paneId,
+    split,
+    narrow,
+    leadingEdge,
+    trailingEdge,
+    focused,
+    related: related || state.related,
+    visible,
+    near,
+    kept,
+  };
+  return <LayoutPaneContext value={value}>{children}</LayoutPaneContext>;
 }

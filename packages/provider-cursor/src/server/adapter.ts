@@ -1024,6 +1024,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
           Queue.offer(events, event).pipe(Effect.asVoid);
+        const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+          Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
 
         const resolveItemOrdinal = (context: ActiveCursorTurn, nativeItemId: string) =>
           Effect.sync(() => {
@@ -1093,69 +1095,71 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             nativeId: segment.nativeItemId,
             strength: "weak" as const,
           };
-          yield* emitProviderEvent({
-            type: "node.updated",
-            driver: CursorAgentSdk.CURSOR_PROVIDER,
-            node: {
-              id: nodeId,
-              threadId: context.input.threadId,
-              runId: context.input.runId,
-              parentNodeId: context.input.rootNodeId,
-              rootNodeId: context.input.rootNodeId,
-              kind: "assistant_message",
-              status: completed ? "completed" : "running",
-              countsForRun: false,
-              providerThreadId: context.input.providerThread.id,
-              providerTurnId: context.providerTurnId,
-              nativeItemRef,
-              runtimeRequestId: null,
-              checkpointScopeId: null,
-              startedAt: segment.startedAt,
-              completedAt: completed ? now : null,
+          yield* emitUpdate([
+            {
+              type: "node.updated",
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              node: {
+                id: nodeId,
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                parentNodeId: context.input.rootNodeId,
+                rootNodeId: context.input.rootNodeId,
+                kind: "assistant_message",
+                status: completed ? "completed" : "running",
+                countsForRun: false,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: segment.startedAt,
+                completedAt: completed ? now : null,
+              },
             },
-          });
-          yield* emitProviderEvent({
-            type: "message.updated",
-            driver: CursorAgentSdk.CURSOR_PROVIDER,
-            message: {
-              createdBy: "agent",
-              creationSource: "provider",
-              id: messageId,
-              threadId: context.input.threadId,
-              runId: context.input.runId,
-              nodeId,
-              role: "assistant",
-              text: segment.text,
-              attachments: [],
-              streaming: !completed,
-              createdAt: segment.startedAt,
-              updatedAt: now,
+            {
+              type: "message.updated",
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              message: {
+                createdBy: "agent",
+                creationSource: "provider",
+                id: messageId,
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                nodeId,
+                role: "assistant",
+                text: segment.text,
+                attachments: [],
+                streaming: !completed,
+                createdAt: segment.startedAt,
+                updatedAt: now,
+              },
             },
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CursorAgentSdk.CURSOR_PROVIDER,
-            turnItem: {
-              id: turnItemId,
-              threadId: context.input.threadId,
-              runId: context.input.runId,
-              nodeId,
-              providerThreadId: context.input.providerThread.id,
-              providerTurnId: context.providerTurnId,
-              nativeItemRef,
-              parentItemId: null,
-              ordinal,
-              status: completed ? "completed" : "running",
-              title: null,
-              startedAt: segment.startedAt,
-              completedAt: completed ? now : null,
-              updatedAt: now,
-              type: "assistant_message",
-              messageId,
-              text: segment.text,
-              streaming: !completed,
+            {
+              type: "turn_item.updated",
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              turnItem: {
+                id: turnItemId,
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                nodeId,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef,
+                parentItemId: null,
+                ordinal,
+                status: completed ? "completed" : "running",
+                title: null,
+                startedAt: segment.startedAt,
+                completedAt: completed ? now : null,
+                updatedAt: now,
+                type: "assistant_message",
+                messageId,
+                text: segment.text,
+                streaming: !completed,
+              },
             },
-          });
+          ]);
         });
 
         const emitReasoning = Effect.fnUntraced(function* (
@@ -1181,50 +1185,52 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             nativeId: segment.nativeItemId,
             strength: "weak" as const,
           };
-          yield* emitProviderEvent({
-            type: "node.updated",
-            driver: CursorAgentSdk.CURSOR_PROVIDER,
-            node: {
-              id: nodeId,
-              threadId: context.input.threadId,
-              runId: context.input.runId,
-              parentNodeId: context.input.rootNodeId,
-              rootNodeId: context.input.rootNodeId,
-              kind: "reasoning",
-              status: completed ? "completed" : "running",
-              countsForRun: false,
-              providerThreadId: context.input.providerThread.id,
-              providerTurnId: context.providerTurnId,
-              nativeItemRef,
-              runtimeRequestId: null,
-              checkpointScopeId: null,
-              startedAt: segment.startedAt,
-              completedAt: completed ? now : null,
+          yield* emitUpdate([
+            {
+              type: "node.updated",
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              node: {
+                id: nodeId,
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                parentNodeId: context.input.rootNodeId,
+                rootNodeId: context.input.rootNodeId,
+                kind: "reasoning",
+                status: completed ? "completed" : "running",
+                countsForRun: false,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: segment.startedAt,
+                completedAt: completed ? now : null,
+              },
             },
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CursorAgentSdk.CURSOR_PROVIDER,
-            turnItem: {
-              id: turnItemId,
-              threadId: context.input.threadId,
-              runId: context.input.runId,
-              nodeId,
-              providerThreadId: context.input.providerThread.id,
-              providerTurnId: context.providerTurnId,
-              nativeItemRef,
-              parentItemId: null,
-              ordinal,
-              status: completed ? "completed" : "running",
-              title: null,
-              startedAt: segment.startedAt,
-              completedAt: completed ? now : null,
-              updatedAt: now,
-              type: "reasoning",
-              text: segment.text,
-              streaming: !completed,
+            {
+              type: "turn_item.updated",
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              turnItem: {
+                id: turnItemId,
+                threadId: context.input.threadId,
+                runId: context.input.runId,
+                nodeId,
+                providerThreadId: context.input.providerThread.id,
+                providerTurnId: context.providerTurnId,
+                nativeItemRef,
+                parentItemId: null,
+                ordinal,
+                status: completed ? "completed" : "running",
+                title: null,
+                startedAt: segment.startedAt,
+                completedAt: completed ? now : null,
+                updatedAt: now,
+                type: "reasoning",
+                text: segment.text,
+                streaming: !completed,
+              },
             },
-          });
+          ]);
         });
 
         const appendTextSegment = Effect.fnUntraced(function* (input: {
@@ -1436,16 +1442,18 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   : { output: cursorToolOutput(toolCall) }),
               };
           }
-          yield* emitProviderEvent({
-            type: "node.updated",
-            driver: CursorAgentSdk.CURSOR_PROVIDER,
-            node,
-          });
-          yield* emitProviderEvent({
-            type: "turn_item.updated",
-            driver: CursorAgentSdk.CURSOR_PROVIDER,
-            turnItem,
-          });
+          yield* emitUpdate([
+            {
+              type: "node.updated",
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              node,
+            },
+            {
+              type: "turn_item.updated",
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              turnItem,
+            },
+          ]);
         });
 
         const ensureToolStarted = Effect.fnUntraced(function* (
@@ -1792,16 +1800,18 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               ordinal: 100,
               now,
             });
-            yield* emitProviderEvent({
-              type: "message.updated",
-              driver: CursorAgentSdk.CURSOR_PROVIDER,
-              message: promptArtifacts.message,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CursorAgentSdk.CURSOR_PROVIDER,
-              turnItem: promptArtifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "message.updated",
+                driver: CursorAgentSdk.CURSOR_PROVIDER,
+                message: promptArtifacts.message,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CursorAgentSdk.CURSOR_PROVIDER,
+                turnItem: promptArtifacts.turnItem,
+              },
+            ]);
           }
 
           yield* emitProviderEvent({
@@ -1928,16 +1938,18 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 ordinal: ++subagent.nextChildOrdinal,
                 now,
               });
-              yield* emitProviderEvent({
-                type: "message.updated",
-                driver: CursorAgentSdk.CURSOR_PROVIDER,
-                message: resultArtifacts.message,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CursorAgentSdk.CURSOR_PROVIDER,
-                turnItem: resultArtifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "message.updated",
+                  driver: CursorAgentSdk.CURSOR_PROVIDER,
+                  message: resultArtifacts.message,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CursorAgentSdk.CURSOR_PROVIDER,
+                  turnItem: resultArtifacts.turnItem,
+                },
+              ]);
             }
             subagent.resultProjected = true;
           }
@@ -2367,7 +2379,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               detail: "Cursor turn requires non-empty text or attachments.",
             });
           }
-          const text = `${userText}\n\n${buildRuntimeInstructions({ harness: "Cursor", model: turnInput.modelSelection.model })}`;
+          const text = `${userText}\n\n${buildRuntimeInstructions({ harness: "Cursor", model: turnInput.modelSelection.model, runtimePolicy: turnInput.runtimePolicy })}`;
           return images.length === 0
             ? text
             : ({

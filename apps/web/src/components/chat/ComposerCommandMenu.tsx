@@ -1,10 +1,6 @@
 import { formatProviderSkillDisplayName } from "@houston-app/shared/inlineSkills";
 import type { ComposerPathSearchTarget } from "@houston-app/client-runtime/state/threads";
 import {
-  resolveProviderSkillSourceKind,
-  type ProviderSkillSourceKind,
-} from "@houston-app/client-runtime/providerSkills";
-import {
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectEntry,
@@ -16,36 +12,40 @@ import {
   type ServerProviderSlashCommand,
 } from "@houston-app/contracts";
 import {
-  ArrowDownIcon,
-  ArrowUpIcon,
   BotIcon,
   ChartNoAxesColumnIcon,
   ChromeIcon,
-  CodeIcon,
-  CornerDownLeftIcon,
-  Maximize2Icon,
-  MessagesSquareIcon,
+  CpuIcon,
+  EraserIcon,
+  EyeIcon,
+  FilePlus2Icon,
+  HistoryIcon,
+  ListTodoIcon,
+  MessageCircleIcon,
+  MessageSquareIcon,
+  Minimize2Icon,
   PenLineIcon,
   SparklesIcon,
   TerminalIcon,
-  ZapIcon,
 } from "lucide-react";
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { type ComposerSlashCommand, type ComposerTriggerKind } from "../../composer-logic";
 import type { TerminalCommandEntry } from "../../composerTerminalCommands";
 import { cn } from "~/lib/utils";
 import type { Translate } from "~/i18n/useT";
 import { observeResize } from "~/lib/observeResize";
+import { Command, CommandGroup, CommandGroupLabel, CommandItem, CommandList } from "../ui/command";
+import { SKILL_PREVIEW_PANE_CLS } from "../ui/composer-skill-recipes";
 import {
-  Command,
-  CommandFooter,
-  CommandGroup,
-  CommandGroupLabel,
-  CommandItem,
-  CommandList,
-} from "../ui/command";
-import { Kbd, KbdGroup } from "../ui/kbd";
+  COMPOSER_MENU_CLS,
+  COMPOSER_MENU_END_CLS,
+  COMPOSER_MENU_ICON_SLOT_CLS,
+  COMPOSER_MENU_NAME_CLS,
+  COMPOSER_MENU_NOTE_CLS,
+  COMPOSER_MENU_ROW_CLS,
+  COMPOSER_MENU_STATUS_CLS,
+} from "../ui/composer-picker-recipes";
 import { overlayMotionFromEdge } from "../ui/overlayMotion";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -54,80 +54,99 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { slashCommandSections } from "./composerSlashCommandSearch";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 
-export type ComposerCommandItem =
-  | {
-      id: string;
-      type: "path";
-      path: string;
-      pathKind: ProjectEntry["kind"];
-      searchTarget: ComposerPathSearchTarget;
-      label: string;
-      description: string;
-    }
-  | {
-      id: string;
-      type: "slash-command";
-      command: ComposerSlashCommand;
-      label: string;
-      description: string;
-    }
-  | {
-      id: string;
-      type: "terminal-command";
-      entry: TerminalCommandEntry;
-      label: string;
-      description: string;
-    }
-  | {
-      id: string;
-      type: "provider-slash-command";
-      provider: ProviderDriverKind;
-      command: ServerProviderSlashCommand;
-      label: string;
-      description: string;
-    }
-  | {
-      id: string;
-      type: "skill";
-      provider: ProviderDriverKind;
-      skill: ServerProviderSkill;
-      label: string;
-      description: string;
-    }
-  | {
-      id: string;
-      type: "pull-request";
-      pullRequest: PullRequestContextMetadata;
-      label: string;
-      description: string;
-    }
-  | {
-      id: string;
-      type: "thread";
-      thread: ScopedThreadRef;
-      label: string;
-      description: string;
-    }
-  | {
-      id: string;
-      type: "environment";
-      environmentId: EnvironmentId;
-      machine: EnvironmentMachineKind;
-      label: string;
-      description: string;
-    }
-  | {
-      id: string;
-      type: "model";
-      instanceId: ProviderInstanceId;
-      model: string;
-      driverKind: ProviderDriverKind;
-      providerDisplayName: string;
-      acpRegistryAgentId: string | undefined;
-      acpRegistryIconUrl: string | undefined;
-      label: string;
-      description: string;
-    };
+type ComposerCommandItemDetails = {
+  /** The heading this row sits under; rows of a group are adjacent. */
+  group?: string;
+  /** The typed text, drawn in bold where the name contains it. */
+  match?: string;
+  /** A quiet word at the end of the row: a source or a place. */
+  end?: string;
+};
+
+export type ComposerCommandItem = ComposerCommandItemDetails &
+  (
+    | {
+        id: string;
+        type: "path";
+        path: string;
+        pathKind: ProjectEntry["kind"];
+        searchTarget: ComposerPathSearchTarget;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "slash-command";
+        command: ComposerSlashCommand;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "terminal-command";
+        entry: TerminalCommandEntry;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "provider-slash-command";
+        provider: ProviderDriverKind;
+        command: ServerProviderSlashCommand;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "skill";
+        provider: ProviderDriverKind;
+        skill: ServerProviderSkill;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "skill-expand";
+        provider: ProviderDriverKind;
+        skill: ServerProviderSkill;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "pull-request";
+        pullRequest: PullRequestContextMetadata;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "thread";
+        thread: ScopedThreadRef;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "environment";
+        environmentId: EnvironmentId;
+        machine: EnvironmentMachineKind;
+        label: string;
+        description: string;
+      }
+    | {
+        id: string;
+        type: "model";
+        instanceId: ProviderInstanceId;
+        model: string;
+        driverKind: ProviderDriverKind;
+        providerDisplayName: string;
+        acpRegistryAgentId: string | undefined;
+        acpRegistryIconUrl: string | undefined;
+        label: string;
+        description: string;
+      }
+  );
 
 export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   listId: string;
@@ -136,6 +155,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   isLoading: boolean;
   triggerKind: ComposerTriggerKind | null;
   emptyStateText?: string;
+  /** Shown beside the list for the highlighted item; only the `:` skill menu has one. */
+  preview?: ReactNode;
   translate?: Translate;
   activeItemId: string | null;
   onHighlightedItemChange: (itemId: string | null) => void;
@@ -154,6 +175,7 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
   }, [props.activeItemId]);
 
   const sections = props.triggerKind === "slash-command" ? slashCommandSections(props.items) : null;
+  const withPreview = props.triggerKind === "skill-expand" && props.preview !== undefined;
   const renderItem = (item: ComposerCommandItem) => (
     <ComposerCommandMenuItem
       key={item.id}
@@ -167,6 +189,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     />
   );
 
+  const groups = sections ? null : groupAdjacentItems(props.items);
+
   return (
     <Command
       autoHighlight={false}
@@ -179,57 +203,91 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
     >
       <div
         ref={listRef}
-        className={cn(
-          overlayMotionFromEdge,
-          "flex min-h-0 w-full flex-col overflow-hidden rounded-lg border border-(--border) bg-(--raised) p-0.5 text-headline shadow-(--shadow-1)",
-        )}
+        className={cn(overlayMotionFromEdge, COMPOSER_MENU_CLS)}
         data-composer-command-drawer="true"
       >
         {props.items.length > 0 ? (
-          <>
+          <div
+            className={cn(
+              "grid min-h-0 grid-cols-1",
+              withPreview && "sm:grid-cols-[minmax(11rem,2fr)_3fr]",
+            )}
+          >
             <CommandList
+              variant="menu"
               id={props.listId}
               aria-label={
                 props.triggerKind ? t(LISTBOX_LABEL_BY_TRIGGER[props.triggerKind]) : undefined
               }
-              className="max-h-72 min-h-0 scroll-pb-6"
+              className={
+                withPreview
+                  ? "min-h-0 scroll-pb-1.5 max-h-36 sm:max-h-90"
+                  : "min-h-0 scroll-pb-1.5 max-h-90"
+              }
             >
-              {sections ? (
-                sections.map((section) => (
-                  <CommandGroup key={section.id}>
-                    <CommandGroupLabel>{t(section.title)}</CommandGroupLabel>
-                    {section.items.map(renderItem)}
-                  </CommandGroup>
-                ))
-              ) : (
-                <CommandGroup>{props.items.map(renderItem)}</CommandGroup>
-              )}
+              {(sections ?? groups ?? []).map((section) => (
+                <CommandGroup key={section.id} className="flex flex-col not-first:mt-1.5">
+                  {section.title ? (
+                    <CommandGroupLabel variant="menu">{t(section.title)}</CommandGroupLabel>
+                  ) : null}
+                  {section.items.map(renderItem)}
+                </CommandGroup>
+              ))}
             </CommandList>
-            {sections ? <ComposerCommandMenuHints /> : null}
-          </>
-        ) : (
-          <div className="px-3 py-2.5">
-            <p className="text-(--houston) text-xs">
-              {props.isLoading
-                ? props.triggerKind === "skill" || props.triggerKind === "slash-command"
-                  ? t("Searching workspace skills...")
-                  : props.triggerKind === "pull-request"
-                    ? t("Finding pull request...")
-                    : t("Searching workspace files...")
-                : props.emptyStateText !== undefined
-                  ? t(props.emptyStateText)
-                  : props.triggerKind === "skill"
-                    ? t("No skills found. Try / to browse provider commands.")
-                    : props.triggerKind === "path"
-                      ? t("No matching files or folders.")
-                      : t("No matching command.")}
-            </p>
+            {withPreview ? (
+              <div data-composer-skill-preview="true" className={SKILL_PREVIEW_PANE_CLS}>
+                {props.preview}
+              </div>
+            ) : null}
           </div>
+        ) : (
+          <p className={COMPOSER_MENU_STATUS_CLS} data-composer-menu-status="true">
+            {props.isLoading
+              ? props.triggerKind === "skill" ||
+                props.triggerKind === "skill-expand" ||
+                props.triggerKind === "slash-command"
+                ? t("Searching workspace skills...")
+                : props.triggerKind === "pull-request"
+                  ? t("Finding pull request...")
+                  : t("Searching workspace files...")
+              : props.emptyStateText !== undefined
+                ? t(props.emptyStateText)
+                : props.triggerKind === "skill"
+                  ? t("No skills found. Try / to browse provider commands.")
+                  : props.triggerKind === "path"
+                    ? t("No matching files or folders.")
+                    : t("No matching command.")}
+          </p>
         )}
       </div>
     </Command>
   );
 });
+
+function groupAdjacentItems(items: ReadonlyArray<ComposerCommandItem>) {
+  const groups: Array<{ id: string; title: string | null; items: ComposerCommandItem[] }> = [];
+  for (const item of items) {
+    const title = item.group ?? null;
+    const last = groups.at(-1);
+    if (last && last.title === title) last.items.push(item);
+    else groups.push({ id: title ?? "ungrouped", title, items: [item] });
+  }
+  return groups;
+}
+
+/** The label with the typed text in bold, at its first occurrence. */
+function MatchedName(props: { label: string; match: string | undefined }) {
+  const at = props.match ? props.label.toLowerCase().indexOf(props.match.toLowerCase()) : -1;
+  if (at < 0) return <span className="text-foreground">{props.label}</span>;
+  const end = at + props.match!.length;
+  return (
+    <span className="text-secondary-foreground">
+      {props.label.slice(0, at)}
+      <b className="font-semibold text-foreground">{props.label.slice(at, end)}</b>
+      {props.label.slice(end)}
+    </span>
+  );
+}
 
 const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   optionId: string;
@@ -240,13 +298,10 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   onHighlight: (itemId: string | null) => void;
   onSelect: (item: ComposerCommandItem) => void;
 }) {
-  const skillSourceKind =
-    props.item.type === "skill" ? resolveProviderSkillSourceKind(props.item.skill) : null;
   const isSlashSkill =
     props.triggerKind === "slash-command" && props.item.type === "skill" ? props.item.skill : null;
   const pullRequestPresentation =
     props.item.type === "pull-request" ? resolvePullRequestState(props.item.pullRequest) : null;
-  const isPath = props.item.type === "path";
 
   return (
     <CommandItem
@@ -264,60 +319,55 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       onClick={() => {
         props.onSelect(props.item);
       }}
-      className="grid min-h-7 cursor-pointer grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-0.5 rounded-(--r-ctl) px-2 py-1 text-headline leading-4 outline-none sm:text-headline hover:bg-(--hover)! data-[active=true]:bg-(--sel)! data-[active=true]:text-(--t1)!"
+      className={COMPOSER_MENU_ROW_CLS}
     >
-      {props.item.type === "path" ? (
-        <PierreEntryIcon
-          pathValue={props.item.path}
-          kind={props.item.pathKind}
-          theme={props.resolvedTheme}
-          className="col-start-1 row-start-1 size-4 text-(--houston)"
-        />
-      ) : pullRequestPresentation ? (
-        <pullRequestPresentation.Icon
-          role="img"
-          aria-label={pullRequestPresentation.label}
-          className={cn(
-            "col-start-1 row-start-1 size-4 text-(--houston)",
-            pullRequestPresentation.toneClassName,
-          )}
-        />
-      ) : props.item.type === "environment" ? (
-        <EnvironmentMachineIcon
-          kind={props.item.machine}
-          aria-hidden="true"
-          className="col-start-1 row-start-1 size-4 text-(--houston)"
-        />
-      ) : props.item.type === "model" ? (
-        <ProviderInstanceIcon
-          driverKind={props.item.driverKind}
-          displayName={props.item.providerDisplayName}
-          acpRegistryAgentId={props.item.acpRegistryAgentId}
-          acpRegistryIconUrl={props.item.acpRegistryIconUrl}
-          className="col-start-1 row-start-1 size-4 shrink-0"
-          iconClassName="size-4"
-        />
-      ) : (
-        <ComposerCommandItemGlyph item={props.item} />
-      )}
-      <span className="col-start-2 row-start-1 min-w-0 truncate text-(--t1) text-headline">
-        {isSlashSkill ? (
-          <>
-            <span className="text-(--houston)">/skill:</span>
-            {formatProviderSkillDisplayName(isSlashSkill)}
-          </>
+      <span className={COMPOSER_MENU_ICON_SLOT_CLS}>
+        {props.item.type === "path" ? (
+          <PierreEntryIcon
+            pathValue={props.item.path}
+            kind={props.item.pathKind}
+            theme={props.resolvedTheme}
+          />
+        ) : pullRequestPresentation ? (
+          <pullRequestPresentation.Icon
+            role="img"
+            aria-label={pullRequestPresentation.label}
+            className={pullRequestPresentation.toneClassName}
+          />
+        ) : props.item.type === "environment" ? (
+          <EnvironmentMachineIcon kind={props.item.machine} aria-hidden="true" />
+        ) : props.item.type === "model" ? (
+          <ProviderInstanceIcon
+            driverKind={props.item.driverKind}
+            displayName={props.item.providerDisplayName}
+            acpRegistryAgentId={props.item.acpRegistryAgentId}
+            acpRegistryIconUrl={props.item.acpRegistryIconUrl}
+            iconClassName="size-3.5"
+          />
         ) : (
-          props.item.label
+          <ComposerCommandItemGlyph item={props.item} />
         )}
       </span>
-      <ComposerCommandItemDescription
-        text={props.item.description}
-        className={cn(
-          "col-start-2 row-start-2 min-w-0 truncate text-(--houston) text-xs leading-4",
-          isPath && "font-mono text-2xs",
+      <span className={COMPOSER_MENU_NAME_CLS}>
+        {isSlashSkill ? (
+          <>
+            <span className="text-muted-foreground">/skill:</span>
+            <MatchedName
+              label={formatProviderSkillDisplayName(isSlashSkill)}
+              match={props.item.match?.replace(SKILL_PREFIX_PATTERN, "")}
+            />
+          </>
+        ) : (
+          <MatchedName label={props.item.label} match={props.item.match} />
         )}
-      />
-      {skillSourceKind ? <SkillSourceBadge kind={skillSourceKind} /> : null}
+      </span>
+      {props.item.description ? (
+        <ComposerCommandItemDescription
+          text={props.item.description}
+          className={COMPOSER_MENU_NOTE_CLS}
+        />
+      ) : null}
+      {props.item.end ? <span className={COMPOSER_MENU_END_CLS}>{props.item.end}</span> : null}
     </CommandItem>
   );
 });
@@ -358,73 +408,45 @@ const ComposerCommandItemDescription = memo(function ComposerCommandItemDescript
   );
 });
 
-function ComposerCommandMenuHints() {
-  return (
-    <CommandFooter>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-        <KbdGroup>
-          <Kbd>
-            <ArrowUpIcon />
-          </Kbd>
-          <Kbd>
-            <ArrowDownIcon />
-          </Kbd>
-          <span>Navigate</span>
-        </KbdGroup>
-        <KbdGroup>
-          <Kbd>
-            <CornerDownLeftIcon />
-          </Kbd>
-          <span>Run</span>
-        </KbdGroup>
-        <KbdGroup>
-          <Kbd>Esc</Kbd>
-          <span>Close</span>
-        </KbdGroup>
-      </div>
-    </CommandFooter>
-  );
-}
-
-const MENU_ICON_CLASS = "col-start-1 row-start-1 size-4 text-(--houston)";
-
 function ComposerCommandItemGlyph({ item }: { item: ComposerCommandItem }) {
   switch (item.type) {
     case "thread":
-      return <MessagesSquareIcon aria-hidden="true" className={MENU_ICON_CLASS} />;
-    case "slash-command":
-      return item.command === "model" ? (
-        <SparklesIcon aria-hidden="true" className={MENU_ICON_CLASS} />
-      ) : item.command === "chrome" ? (
-        <ChromeIcon aria-hidden="true" className={MENU_ICON_CLASS} />
-      ) : item.command === "plan" ? (
-        <PenLineIcon aria-hidden="true" className={MENU_ICON_CLASS} />
-      ) : (
-        <BotIcon aria-hidden="true" className={MENU_ICON_CLASS} />
-      );
+      return <MessageSquareIcon aria-hidden="true" />;
+    case "slash-command": {
+      return SLASH_COMMAND_ICONS[item.command] ?? <BotIcon aria-hidden="true" />;
+    }
     case "terminal-command":
-      return <TerminalIcon aria-hidden="true" className={MENU_ICON_CLASS} />;
-    case "provider-slash-command":
-      return providerSlashCommandGlyph(item.command.name);
+      return <TerminalIcon aria-hidden="true" />;
+    case "provider-slash-command": {
+      return providerSlashCommandIcon(item.command.name.toLowerCase());
+    }
     case "skill":
-      return <ZapIcon aria-hidden="true" className={MENU_ICON_CLASS} />;
+    case "skill-expand":
+      return <SparklesIcon aria-hidden="true" />;
     default:
       return null;
   }
 }
 
-function providerSlashCommandGlyph(name: string) {
-  const normalized = name.toLowerCase();
-  if (normalized.includes("compact")) {
-    return <Maximize2Icon aria-hidden="true" className={MENU_ICON_CLASS} />;
-  }
-  if (normalized.includes("usage")) {
-    return <ChartNoAxesColumnIcon aria-hidden="true" className={MENU_ICON_CLASS} />;
-  }
-  if (normalized === "review") {
-    return <CodeIcon aria-hidden="true" className={MENU_ICON_CLASS} />;
-  }
-  return <TerminalIcon aria-hidden="true" className={MENU_ICON_CLASS} />;
+const SKILL_PREFIX_PATTERN = /^\/(skill:)?/u;
+
+const SLASH_COMMAND_ICONS: Partial<Record<ComposerSlashCommand, ReactNode>> = {
+  model: <CpuIcon aria-hidden="true" />,
+  plan: <ListTodoIcon aria-hidden="true" />,
+  default: <PenLineIcon aria-hidden="true" />,
+  side: <MessageCircleIcon aria-hidden="true" />,
+  btw: <MessageCircleIcon aria-hidden="true" />,
+  resume: <HistoryIcon aria-hidden="true" />,
+  chrome: <ChromeIcon aria-hidden="true" />,
+  clear: <EraserIcon aria-hidden="true" />,
+};
+
+function providerSlashCommandIcon(name: string) {
+  if (name.includes("compact")) return <Minimize2Icon aria-hidden="true" />;
+  if (name.includes("usage")) return <ChartNoAxesColumnIcon aria-hidden="true" />;
+  if (name === "review") return <EyeIcon aria-hidden="true" />;
+  if (name === "init") return <FilePlus2Icon aria-hidden="true" />;
+  return <TerminalIcon aria-hidden="true" />;
 }
 
 export function composerSuggestionOptionId(listId: string, itemId: string): string {
@@ -437,22 +459,5 @@ const LISTBOX_LABEL_BY_TRIGGER: Record<ComposerTriggerKind, string> = {
   "pull-request": "Pull requests",
   "slash-command": "Commands",
   skill: "Skills",
+  "skill-expand": "Skills",
 };
-
-const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string> = {
-  app: "App",
-  repo: "Repo",
-  project: "Project",
-  personal: "Personal",
-  system: "System",
-  other: "Provider",
-};
-
-function SkillSourceBadge(props: { kind: ProviderSkillSourceKind }) {
-  const t = (source: string) => source;
-  return (
-    <span className="col-start-3 row-span-2 row-start-1 self-center rounded-(--r-badge) border border-(--line-strong) px-1 font-semibold text-(--houston) text-3xs leading-4">
-      {t(SKILL_SOURCE_LABEL_BY_KIND[props.kind])}
-    </span>
-  );
-}

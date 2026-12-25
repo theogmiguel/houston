@@ -13,7 +13,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 
 import { FxSettings } from "../settings.ts";
-import { checkFxProviderStatus } from "./status.ts";
+import { buildInitialFxProviderSnapshot, checkFxProviderStatus } from "./status.ts";
 
 const encoder = new TextEncoder();
 const settings = Schema.decodeSync(FxSettings)({ enabled: true });
@@ -154,6 +154,20 @@ describe("checkFxProviderStatus", () => {
       const unknown = yield* check("not json");
       assert.equal(unknown.draft.status, "warning");
       assert.equal(unknown.draft.auth.status, "unknown");
+    }),
+  );
+});
+
+describe("fx snapshot auto-update refusal", () => {
+  const REFUSAL =
+    "auto-update unsupported: fx (fx updates with `fx upgrade`, which Houston does not run)";
+
+  it.effect("carries the fx-specific refusal on the initial and probed snapshots", () =>
+    Effect.gen(function* () {
+      const initial = yield* buildInitialFxProviderSnapshot(settings);
+      assert.equal(initial.versionAdvisory?.autoUpdateRefusal, REFUSAL);
+      const probed = yield* check("not json");
+      assert.equal(probed.draft.versionAdvisory?.autoUpdateRefusal, REFUSAL);
     }),
   );
 });

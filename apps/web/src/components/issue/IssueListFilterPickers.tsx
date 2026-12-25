@@ -54,7 +54,7 @@ export function IssueFiltersMenu(props: {
   const scopes = open ? props.scopes : [];
   return (
     <Menu onOpenChange={setOpen}>
-      <MenuTrigger render={<Button variant="outline" />}>
+      <MenuTrigger render={<Button variant="ghost" size="sm" className="max-phone:h-11" />}>
         <ListFilterIcon className="size-4" />
         <span>Filters</span>
         {count > 0 ? (

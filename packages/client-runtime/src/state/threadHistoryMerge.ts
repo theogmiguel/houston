@@ -1,4 +1,5 @@
 import type {
+  OrchestrationV2Checkpoint,
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadProjection,
 } from "@houston-app/contracts";
@@ -49,13 +50,37 @@ function renumberVisible(
   return rows.map((row, position) => (row.position === position ? row : { ...row, position }));
 }
 
+function mergeOlderCheckpoints(
+  current: ReadonlyArray<OrchestrationV2Checkpoint>,
+  older: ReadonlyArray<OrchestrationV2Checkpoint>,
+): ReadonlyArray<OrchestrationV2Checkpoint> {
+  if (older.length === 0) return current;
+  const known = new Set(current.map((checkpoint) => String(checkpoint.id)));
+  const added: OrchestrationV2Checkpoint[] = [];
+  for (const checkpoint of older) {
+    const id = String(checkpoint.id);
+    if (known.has(id)) continue;
+    known.add(id);
+    added.push(checkpoint);
+  }
+  if (added.length === 0) return current;
+  return [...added, ...current];
+}
+
 export function mergeOlderHistoryIntoProjection(
   projection: OrchestrationV2ThreadProjection,
   olderItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   work?: { readonly anchorId: string; readonly nextCursor: string | null },
+  olderCheckpoints: ReadonlyArray<OrchestrationV2Checkpoint> = [],
 ): OrchestrationV2ThreadProjection {
+  const checkpoints = mergeOlderCheckpoints(projection.checkpoints, olderCheckpoints);
+  const checkpointsChanged = checkpoints !== projection.checkpoints;
+  const withCheckpoints = (
+    next: OrchestrationV2ThreadProjection,
+  ): OrchestrationV2ThreadProjection =>
+    checkpointsChanged && next.checkpoints !== checkpoints ? { ...next, checkpoints } : next;
   if (olderItems.length === 0 && work === undefined) {
-    return projection;
+    return withCheckpoints(projection);
   }
 
   const start =
@@ -64,7 +89,7 @@ export function mergeOlderHistoryIntoProjection(
       : projection.visibleTurnItems.findIndex((row) => row.sourceItemId === work.anchorId);
   const anchor = projection.visibleTurnItems[start];
   const deferred = anchor?.item.deferredWork;
-  if (work !== undefined && deferred === undefined) return projection;
+  if (work !== undefined && deferred === undefined) return withCheckpoints(projection);
   const currentByKey = new Map(
     projection.visibleTurnItems.map((row) => [projectedItemKey(row), row]),
   );
@@ -115,7 +140,7 @@ export function mergeOlderHistoryIntoProjection(
     )
       turnItemById.set(String(row.sourceItemId), row.item);
   }
-  if (page.length === 0 && work === undefined) return projection;
+  if (page.length === 0 && work === undefined) return withCheckpoints(projection);
   let visible = [
     ...page,
     ...projection.visibleTurnItems.filter((row) => !pageKeys.has(projectedItemKey(row))),
@@ -156,9 +181,10 @@ export function mergeOlderHistoryIntoProjection(
     visible.length === projection.visibleTurnItems.length &&
     visible.every((row, index) => row === projection.visibleTurnItems[index])
   )
-    return projection;
+    return withCheckpoints(projection);
   return {
     ...projection,
+    checkpoints,
     turnItems: [...turnItemById.values()],
     visibleTurnItems: renumberVisible(visible),
   };

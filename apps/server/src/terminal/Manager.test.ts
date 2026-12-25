@@ -1128,6 +1128,85 @@ it.layer(
     }),
   );
 
+  // Records history writes in memory, so counts do not depend on disk speed.
+  const recordWrites = <A, E, R>(effect: Effect.Effect<A, E, R>, writes: string[]) =>
+    Effect.flatMap(Effect.service(FileSystem.FileSystem), (fs) =>
+      Effect.provideService(effect, FileSystem.FileSystem, {
+        ...fs,
+        writeFileString: (_path, data) => Effect.sync(() => void writes.push(data)),
+      }),
+    );
+
+  it.effect("spaces history writes out while output keeps arriving", () =>
+    Effect.gen(function* () {
+      const writes: string[] = [];
+      const { manager, ptyAdapter } = yield* recordWrites(createManager(1_000), writes);
+      yield* manager.open(openInput());
+      const process = ptyAdapter.processes[0]!;
+      // Shutdown waits out its kill grace on the test clock unless the shell exits.
+      process.onKill = () => process.emitExit({ exitCode: 0, signal: null });
+
+      let output = "";
+      for (let index = 0; index < 100; index++) {
+        const line = `line ${index}\n`;
+        output += line;
+        process.emitData(line);
+        yield* TestClock.adjust("100 millis");
+      }
+      expect(writes).toHaveLength(2);
+
+      yield* TestClock.adjust("5 seconds");
+      expect(writes).toHaveLength(3);
+      expect(writes.at(-1)).toBe(output);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("saves the last output when the shell exits", () =>
+    Effect.gen(function* () {
+      const writes: string[] = [];
+      const { manager, ptyAdapter } = yield* recordWrites(createManager(), writes);
+      yield* manager.open(openInput());
+      const process = ptyAdapter.processes[0]!;
+      const exited = yield* Deferred.make<void>();
+      const unsubscribe = yield* manager.subscribe((event) =>
+        event.type === "exited"
+          ? Deferred.succeed(exited, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+      process.emitData("first\n");
+      yield* TestClock.adjust("250 millis");
+
+      process.emitData("last\n");
+      process.emitExit({ exitCode: 0, signal: null });
+      yield* Deferred.await(exited);
+
+      expect(writes.at(-1)).toBe("first\nlast\n");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("saves output still waiting for its write on shutdown", () =>
+    Effect.gen(function* () {
+      const writes: string[] = [];
+      const scope = yield* Scope.make();
+      const { manager, ptyAdapter } = yield* recordWrites(createManager(), writes).pipe(
+        Scope.provide(scope),
+      );
+      yield* manager.open(openInput());
+      const process = ptyAdapter.processes[0]!;
+      process.emitData("first\n");
+      yield* TestClock.adjust("250 millis");
+      process.emitData("last\n");
+      yield* TestClock.adjust("100 millis");
+      expect(writes.at(-1)).toBe("first\n");
+
+      process.onKill = () => process.emitExit({ exitCode: 0, signal: null });
+      yield* Scope.close(scope, Exit.void);
+
+      expect(writes.at(-1)).toBe("first\nlast\n");
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("releases delivered output while the process queue stays busy", () =>
     Effect.gen(function* () {
       // Observe retained payloads, since delivery and bounded history alone cannot detect a leak.

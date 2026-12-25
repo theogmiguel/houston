@@ -58,6 +58,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@houston-app/client-runtime/state/runtime";
+import { unwrapSkillBlocks } from "@houston-app/shared/composerSkillBlock";
 import { videoMimeType } from "@houston-app/shared/video";
 import {
   appendCodexArtifactTemplateUsePrompt,
@@ -1439,14 +1440,16 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     reviewComments: [...contents.reviewComments],
     threadContexts: [...contents.threadContexts],
     environmentContexts: [...contents.environmentContexts],
-    messageText: contents.terminalContexts
-      .filter((context) => !terminalContexts.includes(context))
-      .reduce(
-        (text, context) =>
-          removeInlineContextReference(text, terminalContextReference(context).contextId).prompt,
-        contents.prompt,
-      )
-      .trim(),
+    // An expanded skill goes out as its text, not as the fenced block that kept it editable.
+    messageText: unwrapSkillBlocks(
+      contents.terminalContexts
+        .filter((context) => !terminalContexts.includes(context))
+        .reduce(
+          (text, context) =>
+            removeInlineContextReference(text, terminalContextReference(context).contextId).prompt,
+          contents.prompt,
+        ),
+    ).trim(),
   };
 }
 

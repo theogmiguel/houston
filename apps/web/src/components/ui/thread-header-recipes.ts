@@ -41,14 +41,3 @@ export const PHONE_TABS_CHEVRON_CLS = "size-3.5 shrink-0 text-icon-muted";
 export const PHONE_TAB_SHEET_ROW_CLS = "flex items-center";
 export const PHONE_TAB_SHEET_PICK_CLS = "min-w-0 flex-1";
 export const PHONE_TAB_SHEET_TITLE_CLS = "min-w-0 flex-1 truncate text-start";
-
-/** The new-thread summary tray: exactly the composer's width and radius, 8px above it. */
-export const DRAFT_PROJECT_CONTEXT_CLS =
-  "pointer-events-auto w-full rounded-xl border border-border/60 bg-card/40 px-3 py-2 text-callout text-muted-foreground";
-/** A count chip; the pressed chip counts the list below it down to that family. */
-export const DRAFT_PROJECT_CONTEXT_CHIP_CLS =
-  "inline-flex h-6 min-w-0 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border/60 px-2 text-callout text-secondary-label transition-colors duration-(--motion-feedback) ease-standard outline-none hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-pressed:border-transparent aria-pressed:bg-(--accent-muted) aria-pressed:text-foreground";
-export const DRAFT_PROJECT_CONTEXT_LIST_CLS = "mt-2 flex flex-col border-border/60 border-t pt-1.5";
-export const DRAFT_PROJECT_CONTEXT_ROW_CLS =
-  "flex h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-1 text-left outline-none hover:bg-hover focus-visible:bg-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
-export const DRAFT_PROJECT_CONTEXT_TITLE_CLS = "min-w-0 flex-1 truncate text-foreground/80";

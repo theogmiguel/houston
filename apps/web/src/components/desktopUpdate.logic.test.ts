@@ -44,6 +44,18 @@ describe("desktop update button state", () => {
     expect(getDesktopUpdateButtonTooltip(state)).toContain("Click to retry");
   });
 
+  it("keeps download action available if a check error arrives while an update is offered", () => {
+    const state: DesktopUpdateState = {
+      ...baseState,
+      status: "error",
+      availableVersion: "1.1.0",
+      message: "network timeout",
+      errorContext: "check",
+      canRetry: true,
+    };
+    expect(resolveDesktopUpdateButtonAction(state)).toBe("download");
+  });
+
   it("prefers a newly available release over a stale downloaded version", () => {
     const state: DesktopUpdateState = {
       ...baseState,

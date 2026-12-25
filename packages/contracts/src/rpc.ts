@@ -205,6 +205,11 @@ import { PeerLinkPairClientInput, PeerLinkPairClientResult } from "./houston/pee
 import { PeerLinkSearchEvent, PeerLinkSearchInput } from "./houston/peerLinkSearch.ts";
 import { TerminalShells } from "./houston/terminalShells.ts";
 import {
+  HoustonSkillBody,
+  HoustonSkillBodyError,
+  HoustonSkillBodyInput,
+} from "./houston/skillBody.ts";
+import {
   HoustonAgentToolsDiscoverNativeInput,
   HoustonAgentToolsDiscoverNativeResult,
   HoustonAgentToolsPluginsInput,
@@ -377,6 +382,14 @@ import {
   InferenceUsageInput,
   InferenceUsageSummary,
 } from "./houston/inference.ts";
+import {
+  HoustonAttentionActResult,
+  HoustonAttentionDismissInput,
+  HoustonAttentionError,
+  HoustonAttentionSnapshot,
+  HoustonAttentionSnoozeInput,
+  HoustonAttentionSubscribeInput,
+} from "./houston/attention.ts";
 import {
   HoustonLayoutFocusInput,
   HoustonLayoutThreadAssignInput,
@@ -787,6 +800,7 @@ export const WS_METHODS = {
   houstonWorkflowSetEnabled: "houston.workflow.setEnabled",
   houstonWorkflowApprovalsSubscribe: "houston.workflow.approvalsSubscribe",
   houstonTerminalShells: "houston.terminal.shells",
+  houstonSkillBody: "houston.skills.body",
   houstonAgentToolsDiscoverNative: "houston.agentTools.discoverNative",
   houstonAgentToolsRules: "houston.agentTools.rules",
   houstonAgentToolsPlugins: "houston.agentTools.plugins",
@@ -813,6 +827,9 @@ export const WS_METHODS = {
   houstonTasksIssueLink: "houston.tasks.issue.link",
   houstonTasksIssueUnlink: "houston.tasks.issue.unlink",
   houstonTasksIssueTask: "houston.tasks.issue.task",
+  houstonAttentionSubscribe: "houston.attention.subscribe",
+  houstonAttentionSnooze: "houston.attention.snooze",
+  houstonAttentionDismiss: "houston.attention.dismiss",
   houstonLayoutWorkspacesList: "houston.layoutWorkspaces.list",
   houstonLayoutWorkspacesPut: "houston.layoutWorkspaces.put",
   houstonLayoutWorkspacesReorder: "houston.layoutWorkspaces.reorder",
@@ -1339,6 +1356,13 @@ const WsHoustonTerminalShellsRpc = Rpc.make(WS_METHODS.houstonTerminalShells, {
   payload: Schema.Struct({}),
   success: TerminalShells,
   error: EnvironmentAuthorizationError,
+});
+
+/** The text of a skill the provider lists, read on the machine the thread runs on. */
+const WsHoustonSkillBodyRpc = Rpc.make(WS_METHODS.houstonSkillBody, {
+  payload: HoustonSkillBodyInput,
+  success: HoustonSkillBody,
+  error: Schema.Union([HoustonSkillBodyError, EnvironmentAuthorizationError]),
 });
 
 const WsHoustonAgentToolsDiscoverNativeRpc = Rpc.make(WS_METHODS.houstonAgentToolsDiscoverNative, {
@@ -2619,6 +2643,30 @@ const WsHoustonTasksIssueTaskRpc = Rpc.make(WS_METHODS.houstonTasksIssueTask, {
   error: HoustonTaskRpcError,
 });
 
+const HoustonAttentionRpcError = Schema.Union([
+  HoustonAttentionError,
+  EnvironmentAuthorizationError,
+]);
+
+const WsHoustonAttentionSubscribeRpc = Rpc.make(WS_METHODS.houstonAttentionSubscribe, {
+  payload: HoustonAttentionSubscribeInput,
+  success: HoustonAttentionSnapshot,
+  error: HoustonAttentionRpcError,
+  stream: true,
+});
+
+const WsHoustonAttentionSnoozeRpc = Rpc.make(WS_METHODS.houstonAttentionSnooze, {
+  payload: HoustonAttentionSnoozeInput,
+  success: HoustonAttentionActResult,
+  error: HoustonAttentionRpcError,
+});
+
+const WsHoustonAttentionDismissRpc = Rpc.make(WS_METHODS.houstonAttentionDismiss, {
+  payload: HoustonAttentionDismissInput,
+  success: HoustonAttentionActResult,
+  error: HoustonAttentionRpcError,
+});
+
 const HoustonLayoutWorkspacesRpcError = Schema.Union([
   HoustonLayoutWorkspaceError,
   EnvironmentAuthorizationError,
@@ -3608,6 +3656,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonWorkflowSetEnabledRpc,
   WsHoustonWorkflowApprovalsSubscribeRpc,
   WsHoustonTerminalShellsRpc,
+  WsHoustonSkillBodyRpc,
   WsHoustonAgentToolsDiscoverNativeRpc,
   WsHoustonAgentToolsRulesRpc,
   WsHoustonAgentToolsPluginsRpc,
@@ -3642,6 +3691,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsHoustonLayoutWorkspacesReorderThreadsRpc,
   WsHoustonLayoutWorkspacesDeleteRpc,
   WsHoustonLayoutWorkspacesSubscribeRpc,
+  WsHoustonAttentionSubscribeRpc,
+  WsHoustonAttentionSnoozeRpc,
+  WsHoustonAttentionDismissRpc,
   WsHoustonLayoutWorkspacesAssignThreadRpc,
   WsHoustonLayoutWorkspacesMoveThreadRpc,
   WsHoustonLayoutWorkspacesSetFocusRpc,

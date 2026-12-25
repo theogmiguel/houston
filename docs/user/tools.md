@@ -1,6 +1,10 @@
 # Tools
 
-**Settings ▸ Agents ▸ Tools** is where Houston keeps the MCP servers, skills, rules and
+**Settings ▸ Connections** lists each machine's MCP servers and their sign-in state. **Copy here**
+copies a server's configuration to another machine. Environment variable and header values are never copied, and arguments or URL parts that could hold a credential read REMOVED: the
+add form opens filled in so you can read the command or URL and type them again.
+
+**Settings ▸ Connections ▸ MCP servers, skills, rules and plugins** is where Houston keeps the MCP servers, skills, rules and
 plugins agents get. Houston adds a server to each session itself; it never edits a provider's
 own configuration.
 
@@ -37,6 +41,11 @@ Read-only threads, such as a task planner or reviewer, and side threads get no u
 servers, because they must not reach the network or change anything. Say so instead of
 assuming a server is available there.
 
+In a read-only Codex thread, Codex's plugins and apps are off as well. Such a thread does not
+start when Houston cannot list Codex's servers: check that your Codex configuration is valid. A
+planner, a reviewer or a read-only workflow step also does not start when that configuration has
+its own server called `houston`: rename or remove that server.
+
 ### Sign-in
 
 A URL server that answers with a sign-in challenge shows **Needs sign-in**. **Sign in** opens
@@ -46,6 +55,12 @@ in its secret store and agents reach the server through Houston's local proxy, s
 token nor the server's address is given to an agent. A signed-in row says so, and **Edit ▸ Sign
 out** revokes and deletes the tokens. A thread that needs the sign-in offers the same **Sign
 in** in its timeline.
+
+While Houston runs, it renews each signed-in server's token a few minutes before it expires, even
+when no agent is using the server, so a sign-in does not lapse while a scheduled task or an idle
+thread waits. If the server refuses the renewal, the row shows **Needs sign-in** as it does for a
+refused request; if the server cannot be reached, Houston keeps the sign-in and tries again,
+waiting longer after each failure, up to every half hour. A server that is off is not renewed.
 
 ## In agents' own config
 
@@ -84,3 +99,11 @@ get MCP servers. The add dialog names the agents for the transport you choose.
 this page. A change or a sign-in applies to the next turn: an idle session restarts and resumes
 the same conversation to pick it up. A session still running background work, or serving several
 threads, keeps the tools it started with until it next starts.
+
+## Asking an agent how Houston works
+
+An agent in a thread can look up this documentation with the read-only `houston_help_search`
+tool, so "how do I move a workspace?" or "where do I turn on notifications?" gets the real menu
+or **Settings ▸** path. The pages ship with the app and are read from disk: the search sends
+nothing off the machine, and it needs no setting. It is in both the Lean and Full Houston tool
+profiles.

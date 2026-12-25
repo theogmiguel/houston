@@ -17,6 +17,7 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
+import { DETACHED_DRAFT_KEY_PREFIX } from "../lib/detachedDraft";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { openAsNewThreadTab } from "../threads/openDraftInLayout";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
@@ -95,6 +96,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       navigate?: boolean;
       /** Composer text for the draft, set before it shows. A draft with user text keeps it. */
       prompt?: string;
+      /** Create or retarget this draft alone, apart from the project's shared one; no navigation. */
+      detachedDraftId?: DraftId;
     },
   ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
     const projects = readProjects();
@@ -222,6 +225,40 @@ export function createNewThreadHandler(router: AnyRouter) {
     const logicalProjectKey = project
       ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings)
       : scopedProjectKey(projectRef);
+    const detachedDraftId = options?.detachedDraftId;
+    if (detachedDraftId !== undefined) {
+      return (async () => {
+        const envMode = await resolveDefaultEnvMode();
+        if (project !== undefined && readProject(projectRef) === null) return null;
+        const threadId = getDraftSession(detachedDraftId)?.threadId ?? newThreadId();
+        // Branch and worktree belong to the project the draft leaves behind.
+        setLogicalProjectDraftThreadId(
+          `${DETACHED_DRAFT_KEY_PREFIX}${detachedDraftId}`,
+          projectRef,
+          detachedDraftId,
+          {
+            threadId,
+            branch: null,
+            worktreePath: null,
+            envMode,
+            startFromOrigin: resolveNewDraftStartFromOrigin({
+              envMode,
+              newWorktreesStartFromOrigin: projectSettings.settings.newWorktreesStartFromOrigin,
+            }),
+            runtimeMode: defaultRuntimeMode,
+            ...(carryInteractionMode ? { interactionMode: carryInteractionMode } : {}),
+          },
+        );
+        if (!hasExplicitComposerModelSelection(getComposerDraft(detachedDraftId))) {
+          applyStickyState(detachedDraftId);
+          const override = resolveModelSelectionOverride(detachedDraftId);
+          if (override) {
+            setModelSelection(detachedDraftId, override, { replaceOptions: true });
+          }
+        }
+        return { draftId: detachedDraftId, threadId };
+      })();
+    }
     const hasBranchOption = options?.branch !== undefined;
     const hasWorktreePathOption = options?.worktreePath !== undefined;
     const hasEnvModeOption = options?.envMode !== undefined;
@@ -462,39 +499,17 @@ export function resolveDefaultProjectRef(
   return defaultProject ? scopeProjectRef(defaultProject.environmentId, defaultProject.id) : null;
 }
 
-/** Where a workspace's New thread starts: a real project, or the project picker when none exists. */
-type WorkspaceNewThreadTarget =
-  | { readonly kind: "project"; readonly projectRef: ScopedProjectRef }
-  | { readonly kind: "picker" };
-
-function isRealProject(project: EnvironmentProject): boolean {
-  return project.archivedAt == null && project.isScratch !== true;
-}
-
-/**
- * The project a workspace's New thread starts in: the project of the focused thread or draft when
- * it is real, else the most recently active real project, the same one `chat.new` uses for a fresh
- * start. With no real project the picker opens, which also offers "No project" and "Add project…".
- */
-export function resolveWorkspaceNewThreadTarget(input: {
-  readonly projects: ReadonlyArray<EnvironmentProject>;
-  readonly projectOrder: readonly string[];
-  readonly focusedProjectRef?: ScopedProjectRef | null;
-}): WorkspaceNewThreadTarget {
-  const focused = input.focusedProjectRef
-    ? input.projects.find(
-        (project) =>
-          project.id === input.focusedProjectRef?.projectId &&
-          project.environmentId === input.focusedProjectRef.environmentId &&
-          isRealProject(project),
-      )
-    : undefined;
-  if (focused !== undefined) {
-    return { kind: "project", projectRef: scopeProjectRef(focused.environmentId, focused.id) };
-  }
-  const projectRef = resolveDefaultProjectRef(input.projects, input.projectOrder);
-  if (projectRef !== null) return { kind: "project", projectRef };
-  return { kind: "picker" };
+/** The project a workspace's New thread starts in without asking: the only real one, else null. */
+export function resolveOnlyProjectRef(
+  projects: ReadonlyArray<EnvironmentProject>,
+): ScopedProjectRef | null {
+  const real = projects.filter(
+    (project) => project.archivedAt == null && project.isScratch !== true,
+  );
+  const [only] = real;
+  return only !== undefined && real.length === 1
+    ? scopeProjectRef(only.environmentId, only.id)
+    : null;
 }
 
 export function useHandleNewThread() {

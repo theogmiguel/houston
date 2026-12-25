@@ -249,7 +249,12 @@ export function ConnectionsSettings({ view }: { readonly view: "environments" | 
   >(null);
   const [isRevokingOtherDesktopClients, setIsRevokingOtherDesktopClients] = useState(false);
   const [decidingPendingDeviceId, setDecidingPendingDeviceId] = useState<string | null>(null);
-  const [addBackendDialogOpen, setAddBackendDialogOpen] = useState(false);
+  // "Add connection" arrives here asking for the dialog.
+  const [addBackendDialogOpen, setAddBackendDialogOpen] = useState(
+    () =>
+      view === "environments" &&
+      (window.history.state as { addEnvironment?: boolean } | null)?.addEnvironment === true,
+  );
   const [routeTarget, setRouteTarget] = useState<EnvironmentPresentation | null>(null);
   // An address the map already knows for the machine being added.
   const [addBackendHost, setAddBackendHost] = useState("");
@@ -1516,12 +1521,7 @@ export function ConnectionsSettings({ view }: { readonly view: "environments" | 
   );
 
   if (showsAccess) {
-    return (
-      <SettingsPageContainer>
-        {primarySettings}
-        <PortForwardingSetting />
-      </SettingsPageContainer>
-    );
+    return <SettingsPageContainer>{primarySettings}</SettingsPageContainer>;
   }
 
   return (

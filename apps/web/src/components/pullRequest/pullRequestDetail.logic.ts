@@ -248,7 +248,7 @@ export function pullRequestHandoffLabels(inThisThread: boolean) {
         fixFindings: "Fix findings in this thread",
       }
     : {
-        fixFinding: "Fix in a thread",
+        fixFinding: "Fix in thread",
         fixCheck: "Fix",
         fixFindings: "Fix findings in a thread",
       };
@@ -370,13 +370,6 @@ export function resolveThreadPanelPullRequestAction(
     : null;
 }
 
-export function orderPullRequestComments<T extends { readonly createdAt: string }>(
-  comments: ReadonlyArray<T>,
-  order: "newest" | "oldest",
-): ReadonlyArray<T> {
-  return order === "newest" ? comments.toReversed() : comments;
-}
-
 export type PullRequestReviewOutcome = "approved" | "changes-requested" | "dismissed";
 
 /** Normalize host verdict formats; ignore non-verdict review states. */
@@ -495,33 +488,6 @@ export interface PullRequestTimelineThread
     Pick<PullRequestReviewThread, "path" | "line" | "isResolved" | "isOutdated">,
     PullRequestReplyAvailability {
   readonly replies: ReadonlyArray<PullRequestTimelineEvent>;
-}
-
-export type PullRequestTimelineRow =
-  | { readonly kind: "event"; readonly event: PullRequestTimelineEvent }
-  | { readonly kind: "comments"; readonly events: ReadonlyArray<PullRequestTimelineEvent> };
-
-export function groupPullRequestTimelineConversations(
-  events: ReadonlyArray<PullRequestTimelineEvent>,
-): ReadonlyArray<PullRequestTimelineRow> {
-  const rows: PullRequestTimelineRow[] = [];
-  for (const event of events) {
-    if (
-      (event.kind === "comment" || event.kind === "review") &&
-      event.thread === undefined &&
-      pullRequestReviewOutcome(event.reviewState) === null
-    ) {
-      const last = rows.at(-1);
-      if (last?.kind === "comments") {
-        rows[rows.length - 1] = { kind: "comments", events: [...last.events, event] };
-      } else {
-        rows.push({ kind: "comments", events: [event] });
-      }
-    } else {
-      rows.push({ kind: "event", event });
-    }
-  }
-  return rows;
 }
 
 const HTML_COMMENT = /<!--[\s\S]*?-->/gu;
@@ -658,14 +624,6 @@ export function filterPullRequestConversationItems(
           !isPullRequestCommentFinished(comment, item.kind === "thread" ? item.thread : undefined)),
     ),
   );
-}
-
-export function pagePullRequestConversationItems(
-  items: ReadonlyArray<PullRequestConversationItem>,
-  count: number,
-): { readonly shown: ReadonlyArray<PullRequestConversationItem>; readonly hidden: number } {
-  const shown = items.slice(Math.max(0, items.length - count));
-  return { shown, hidden: items.length - shown.length };
 }
 
 const BODY_PATTERN = /\r\n?/gu;

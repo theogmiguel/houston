@@ -8,7 +8,10 @@ import type {
   KeybindingShortcut,
   ResolvedKeybindingsConfig,
 } from "@houston-app/contracts";
-import { resolveEventKeys } from "@houston-app/shared/keybindingMatching";
+import {
+  matchesKeybindingShortcut,
+  resolveEventKeys,
+} from "@houston-app/shared/keybindingMatching";
 import { useAtomValue } from "@effect/atom-react";
 import {
   Columns2Icon,
@@ -20,7 +23,7 @@ import {
   TerminalSquareIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -28,20 +31,27 @@ import { commandLabel } from "../components/settings/KeybindingsSettings.logic";
 import { Dialog, DialogPopup } from "../components/ui/dialog";
 import { Kbd } from "../components/ui/kbd";
 import {
-  LayoutHairline,
   LayoutHeadline,
   LayoutHoldBackdrop,
   LayoutHoldPanel,
 } from "../components/ui/layout-overlay";
 import { ScrollArea } from "../components/ui/scroll-area";
+import {
+  ShortcutSheetEmpty,
+  ShortcutSheetFrame,
+  ShortcutSheetGroup,
+  ShortcutSheetRow,
+  ShortcutSheetSearch,
+} from "../components/ui/shortcut-sheet";
 import { Text } from "../components/ui/text";
+import { useT } from "../i18n/useT";
 import {
   effectiveShortcutsForCommand,
   formatShortcutKeyLabel,
   formatShortcutLabel,
   resolveShortcutCommand,
 } from "../keybindings";
-import { cn, isMacPlatform } from "../lib/utils";
+import { isMacPlatform } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands } from "../shortcuts/dispatcher";
 import { primaryServerKeybindingsAtom } from "../state/server";
@@ -209,7 +219,7 @@ function runHeldCommand(keybindings: ResolvedKeybindingsConfig, command: Keybind
 /**
  * Hold alt+cmd (ctrl+alt off macOS) for half a second: the layout menu shows
  * over the focused pane; keep holding and press a letter or arrow, let go and
- * it is gone. Holding cmd alone shows nothing. cmd+/ pins every shortcut.
+ * it is gone. Holding cmd alone shows nothing. cmd+/ pins every shortcut in a searchable sheet.
  * Mounted with the layout host, which also gets the layout keyboard map.
  */
 export function LayoutShortcutsOverlay() {
@@ -331,23 +341,8 @@ export function LayoutShortcutsOverlay() {
           if (!open) setMode(null);
         }}
       >
-        <DialogPopup
-          aria-label="Keyboard shortcuts"
-          showCloseButton={false}
-          className="max-w-190"
-          // The scroller is the sheet's one tab stop. Tab lands there and stays,
-          // rather than wrapping through the focus guards, which a fast Tab slips past.
-          onKeyDown={(event) => {
-            if (event.key !== "Tab") return;
-            event.preventDefault();
-            event.currentTarget
-              .querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')
-              ?.focus();
-          }}
-        >
-          <ScrollArea scrollFade>
-            <LayoutShortcutSheet />
-          </ScrollArea>
+        <DialogPopup aria-label="Keyboard shortcuts" showCloseButton={false} className="max-w-240">
+          <LayoutShortcutSheet />
         </DialogPopup>
       </Dialog>
     </>
@@ -359,17 +354,15 @@ function LayoutHoldMenu() {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const mac = isMacPlatform(navigator.platform);
   const holdLabel = mac ? "⌥⌘" : "Ctrl+Alt";
-  const groups = SHEET_LAYOUT_GROUPS.slice(0, 3)
-    .map((group) => ({
-      label: group.label,
-      rows: [...group.rows].flatMap((row) => {
-        const shortcuts = row.commands.flatMap((command) =>
-          shortcutsFor(keybindings, command).slice(0, 1),
-        );
-        return shortcuts.length > 0 ? [{ label: row.label, chords: chordsFor(shortcuts) }] : [];
-      }),
-    }))
-    .filter((group) => group.rows.length > 0);
+  const groups = HOLD_GROUPS.map((group) => ({
+    label: group.label,
+    rows: [...group.rows].flatMap((row) => {
+      const shortcuts = row.commands.flatMap((command) =>
+        shortcutsFor(keybindings, command).slice(0, 1),
+      );
+      return shortcuts.length > 0 ? [{ label: row.label, chords: chordsFor(shortcuts) }] : [];
+    }),
+  })).filter((group) => group.rows.length > 0);
 
   return createPortal(
     <LayoutHoldBackdrop>
@@ -392,15 +385,15 @@ function LayoutHoldMenu() {
             </Text>
           </span>
         </div>
-        <ShortcutGrid groups={groups} compact />
+        <ShortcutGrid groups={groups} />
       </LayoutHoldPanel>
     </LayoutHoldBackdrop>,
     document.body,
   );
 }
 
-/** The layout grid of the full sheet (pen F1nBI, UQkq1). */
-const SHEET_LAYOUT_GROUPS: ReadonlyArray<{
+/** The groups of the held menu's grid. */
+const HOLD_GROUPS: ReadonlyArray<{
   label: string;
   rows: ReadonlyArray<{ label: string; commands: ReadonlyArray<KeybindingCommand> }>;
 }> = [
@@ -445,16 +438,89 @@ const SHEET_LAYOUT_GROUPS: ReadonlyArray<{
       { label: "Overview", commands: ["layout.overview"] },
     ],
   },
-  {
-    label: "Tabs and panes",
-    rows: [
-      { label: "New pane right / below", commands: ["layout.splitRight", "layout.splitDown"] },
-    ],
-  },
 ];
 
-/** Areas for every other shortcut, by command prefix. */
+type SheetRow = readonly [label: string, commands: ReadonlyArray<KeybindingCommand>];
+
+/** The sheet's three columns: what people reach for, under the names they would use. */
+const SHEET_COLUMNS: ReadonlyArray<
+  ReadonlyArray<{ label: string; rows: ReadonlyArray<SheetRow> }>
+> = [
+  [
+    {
+      label: "Threads",
+      rows: [
+        ["New thread", ["chat.new"]],
+        ["Next that needs you", ["thread.attentionNext"]],
+        ["Previous, next", ["thread.previous", "thread.next"]],
+        ["Stop the agent", ["thread.stop"]],
+        ["Settle", ["thread.settle"]],
+        ["Pin", ["thread.pin"]],
+        ["Find in thread", ["chat.find"]],
+      ],
+    },
+    {
+      label: "Message",
+      rows: [
+        ["Model", ["modelPicker.toggle"]],
+        ["Effort", ["composer.effort"]],
+        ["Access", ["composer.mode"]],
+        ["Branch", ["composer.branch"]],
+        ["Dictate", ["composer.dictation"]],
+        ["Put the draft aside", ["composer.stash"]],
+      ],
+    },
+  ],
+  [
+    {
+      label: "Open",
+      rows: [
+        ["Search everything", ["commandPalette.toggle"]],
+        ["Search in files", ["projectSearch.toggle"]],
+        ["File", ["filePicker.toggle"]],
+        ["Changes", ["diff.toggle"]],
+        ["Terminal", ["terminal.toggle"]],
+        ["Browser", ["preview.toggle"]],
+        ["Thread details", ["threadPanel.toggle"]],
+        ["Usage", ["usage.open"]],
+      ],
+    },
+    {
+      label: "Window",
+      rows: [
+        ["Sidebar", ["sidebar.toggle"]],
+        ["Reopen closed tab", ["view.reopenClosed"]],
+        ["Change theme", ["theme.select"]],
+        ["Hide private text", ["privacy.toggle"]],
+      ],
+    },
+  ],
+  [
+    {
+      label: "Panes",
+      rows: [
+        ["Split right", ["layout.splitRight"]],
+        ["Split below", ["layout.splitDown"]],
+        ["Fill the window", ["layout.fill"]],
+        ["Width ⅓ ½ ⅔", ["layout.cycleColumnWidth"]],
+        ["Center", ["layout.centerColumn"]],
+        ["First, last column", ["layout.focusFirstColumn", "layout.focusLastColumn"]],
+      ],
+    },
+    {
+      label: "Workspaces",
+      rows: [
+        ["Overview", ["layout.overview"]],
+        ["Previous, next", ["layout.focusWorkspaceUp", "layout.focusWorkspaceDown"]],
+        ["Send the pane there", ["layout.moveToWorkspaceUp", "layout.moveToWorkspaceDown"]],
+      ],
+    },
+  ],
+];
+
+/** Areas for every other bound shortcut, by command prefix; they follow the three columns. */
 const SHEET_AREAS: ReadonlyArray<{ label: string; prefixes: ReadonlyArray<string> }> = [
+  { label: "Layout", prefixes: ["layout."] },
   { label: "Chat and threads", prefixes: ["chat.", "thread.", "navigation.", "sidebar."] },
   { label: "Composer", prefixes: ["composer.", "modelPicker."] },
   { label: "Panels", prefixes: ["terminal.", "rightPanel.", "threadPanel.", "diff.", "preview."] },
@@ -475,94 +541,170 @@ function chordsFor(shortcuts: ReadonlyArray<KeybindingShortcut>) {
   return chords;
 }
 
+/** The keys of a row; a pair sharing its modifiers names them once. */
+function rowKeys(shortcuts: ReadonlyArray<KeybindingShortcut>): string[] {
+  return shortcuts.map((shortcut, index) => {
+    const first = shortcuts[0]!;
+    const shares = index > 0 && modifierLabel(shortcut) === modifierLabel(first);
+    return formatShortcutLabel(
+      shares
+        ? {
+            ...shortcut,
+            modKey: false,
+            metaKey: false,
+            ctrlKey: false,
+            altKey: false,
+            shiftKey: false,
+          }
+        : shortcut,
+      navigator.platform,
+    );
+  });
+}
+
+interface PressedChord {
+  readonly label: string;
+  readonly commands: ReadonlySet<KeybindingCommand>;
+}
+
+const MODIFIER_KEYS = new Set(["Meta", "Control", "Alt", "Shift", "AltGraph"]);
+
 function LayoutShortcutSheet() {
+  const t = useT();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const mac = isMacPlatform(navigator.platform);
-  const firstOf = (command: KeybindingCommand) => shortcutsFor(keybindings, command).slice(0, 1);
-  const layoutGroups = SHEET_LAYOUT_GROUPS.map((group) => ({
-    label: group.label,
-    rows: group.rows.flatMap((row) => {
-      const shortcuts = row.commands.flatMap(firstOf);
-      return shortcuts.length > 0 ? [{ label: row.label, chords: chordsFor(shortcuts) }] : [];
-    }),
-  })).filter((group) => group.rows.length > 0);
-  const shown = new Set(
-    SHEET_LAYOUT_GROUPS.flatMap((group) => group.rows.flatMap((row) => row.commands)),
+  const [text, setText] = useState("");
+  const [chord, setChord] = useState<PressedChord | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  // A bound chord pressed in the field names itself there instead of running.
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- Own the capture-phase key scope while the sheet is mounted.
+  useEffect(
+    () =>
+      registerCommands(
+        {},
+        {
+          capture: true,
+          onKeyDown: (event) => {
+            if (event.target !== searchRef.current || MODIFIER_KEYS.has(event.key)) return false;
+            if (!(event.ctrlKey || event.metaKey || event.altKey)) return false;
+            const config = appAtomRegistry.get(primaryServerKeybindingsAtom);
+            // Its own chord still closes the sheet.
+            if (resolveShortcutCommand(event, config) === "layout.shortcutSheet") return false;
+            const matches = config.filter((binding) =>
+              matchesKeybindingShortcut(event, binding.shortcut, navigator.platform),
+            );
+            const first = matches[0];
+            if (!first) return false;
+            event.preventDefault();
+            event.stopPropagation();
+            setText("");
+            setChord({
+              label: formatShortcutLabel(first.shortcut, navigator.platform),
+              commands: new Set(matches.map((binding) => binding.command)),
+            });
+            return true;
+          },
+        },
+      ),
+    [],
+  );
+
+  const needle = text.trim().toLowerCase();
+  const rowsOf = (rows: ReadonlyArray<SheetRow>) =>
+    rows.flatMap(([label, commands]) => {
+      const keys = rowKeys(
+        commands.flatMap((command) => shortcutsFor(keybindings, command).slice(0, 1)),
+      );
+      const shown = chord
+        ? commands.some((command) => chord.commands.has(command))
+        : [t(label), ...keys].some((part) => part.toLowerCase().includes(needle));
+      return keys.length > 0 && shown ? [{ label: t(label), keys }] : [];
+    });
+  const listed = new Set(
+    SHEET_COLUMNS.flat().flatMap((group) => group.rows.flatMap(([, commands]) => commands)),
   );
   const others = [...new Set(keybindings.map((binding) => binding.command))].filter(
-    (command) =>
-      !shown.has(command) &&
-      !command.startsWith("layout.") &&
-      !JUMP_COMMAND.test(command) &&
-      shortcutsFor(keybindings, command).length > 0,
+    (command) => !listed.has(command) && !JUMP_COMMAND.test(command),
   );
-  const areas = SHEET_AREAS.map((area, index) => ({
+  const areaOf = (command: KeybindingCommand) =>
+    SHEET_AREAS.findIndex((area) => area.prefixes.some((prefix) => command.startsWith(prefix)));
+  const columns = SHEET_COLUMNS.map((groups) =>
+    groups.map((group) => ({ label: group.label, rows: rowsOf(group.rows) })),
+  );
+  const rest = SHEET_AREAS.map((area, index) => ({
     label: area.label,
-    rows: others
-      .filter((command) => {
-        const match = SHEET_AREAS.findIndex((candidate) =>
-          candidate.prefixes.some((prefix) => command.startsWith(prefix)),
-        );
-        return match === index;
-      })
-      .map((command) => ({ label: commandLabel(command), chords: chordsFor(firstOf(command)) })),
+    rows: rowsOf(
+      others
+        .filter((command) => areaOf(command) === index)
+        .map((command): SheetRow => [commandLabel(command), [command]]),
+    ),
   })).filter((area) => area.rows.length > 0);
-  const cycle = firstOf("layout.cycleColumnWidth")[0];
+  const found = [...columns.flat(), ...rest].filter((entry) => entry.rows.length > 0);
+  const filtering = needle !== "" || chord !== null;
+  const group = (entry: { label: string; rows: ReturnType<typeof rowsOf> }) =>
+    entry.rows.length === 0 ? null : (
+      <ShortcutSheetGroup key={entry.label} label={t(entry.label)}>
+        {entry.rows.map((row) => (
+          <ShortcutSheetRow key={row.label} label={row.label} keys={row.keys} />
+        ))}
+      </ShortcutSheetGroup>
+    );
 
   return (
-    <div className="flex flex-col gap-5 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <LayoutHeadline>Keyboard shortcuts</LayoutHeadline>
-          {cycle ? (
-            <span className="flex items-center gap-1.5">
-              <Text variant="caption">Layout Mod is</Text>
-              <Kbd>{modifierLabel(cycle)}</Kbd>
-            </span>
-          ) : null}
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Text variant="callout" tone="muted">
-            Press
-          </Text>
-          <Kbd>Esc</Kbd>
-          <Text variant="callout" tone="muted">
-            to close
-          </Text>
-        </div>
-      </div>
-      <ShortcutGrid groups={layoutGroups} />
-      <LayoutHairline />
-      <ShortcutGrid groups={areas} />
-      {mac ? null : (
-        <Text as="p" variant="callout" tone="muted">
-          Off macOS, Ctrl takes the place of ⌘ and Alt+Shift moves focus.
-        </Text>
-      )}
-    </div>
+    <ShortcutSheetFrame>
+      <ShortcutSheetSearch
+        ref={searchRef}
+        aria-label={t("Search shortcuts")}
+        placeholder={t("Search a shortcut, or press its keys")}
+        value={chord?.label ?? text}
+        onChange={(event) => {
+          setText(event.currentTarget.value);
+          setChord(null);
+        }}
+      />
+      <ScrollArea scrollFade>
+        {found.length === 0 ? (
+          <ShortcutSheetEmpty>{t("No shortcuts match.")}</ShortcutSheetEmpty>
+        ) : filtering ? (
+          // What is left fills from the first column, not the columns it came from.
+          <div className="grid grid-cols-1 items-start gap-x-10 gap-y-5 md:grid-cols-3">
+            {found.map(group)}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-5">
+            <div className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-3">
+              {columns.map((groups, index) => (
+                // oxlint-disable-next-line react/no-array-index-key -- the columns are a fixed list
+                <div key={index} className="flex min-w-0 flex-col gap-5">
+                  {groups.map(group)}
+                </div>
+              ))}
+            </div>
+            {rest.length > 0 ? (
+              <div className="grid grid-cols-1 items-start gap-x-10 gap-y-5 md:grid-cols-3">
+                {rest.map(group)}
+              </div>
+            ) : null}
+          </div>
+        )}
+      </ScrollArea>
+    </ShortcutSheetFrame>
   );
 }
 
 function ShortcutGrid({
   groups,
-  compact = false,
 }: {
   groups: ReadonlyArray<{
     label: string;
     rows: ReadonlyArray<{ label: string; chords: ReturnType<typeof chordsFor> }>;
   }>;
-  compact?: boolean;
 }) {
   return (
-    <div
-      className={cn(
-        "grid grid-cols-1 gap-6 sm:grid-cols-2",
-        compact ? "sm:grid-cols-3" : groups.length > 3 ? "md:grid-cols-4" : "md:grid-cols-3",
-      )}
-    >
+    <div className="grid grid-cols-1 gap-6 sm:grid-cols-3">
       {groups.map((group) => (
         <div key={group.label} className="flex min-w-0 flex-col gap-2">
-          <Text as="div" variant={compact ? "caption" : "callout"} tone="muted">
+          <Text as="div" variant="caption" tone="muted">
             {group.label}
           </Text>
           {group.rows.map((row) => (

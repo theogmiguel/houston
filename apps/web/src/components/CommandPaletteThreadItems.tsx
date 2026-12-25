@@ -13,7 +13,6 @@ import {
   rankMessageMatches,
 } from "@houston-app/shared/paletteSearch";
 import type { EnvironmentId, ThreadId } from "@houston-app/contracts";
-import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import { MessageSquareIcon } from "lucide-react";
 import { squashAtomCommandFailure } from "@houston-app/client-runtime/state/runtime";
@@ -24,23 +23,15 @@ import { openThreadInLayout } from "../threads/openThreadInLayout";
 import { useState } from "react";
 import { CommandResultConnected, CommandResultConnecting } from "./ui/command-result-meta";
 
-import {
-  applyProviderInstanceSettings,
-  deriveProviderInstanceEntries,
-  type ProviderInstanceEntry,
-} from "../providerInstances";
 import { useVisibleThreadShells } from "../state/entities";
-import {
-  useEnvironmentProviders,
-  useEnvironments,
-  usePrimaryEnvironmentId,
-} from "../state/environments";
+import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useLinkedThreadSearch, useThreadSearch } from "../state/queries";
-import { primaryServerProvidersAtom } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { resolveThreadRowState } from "../threads/sidebarModel";
 import { ThreadStatusGlyph } from "./sidebar/threadStatusMark";
+import { overviewTone } from "../layout/overviewThreads";
+import { threadStatusKind, threadStatusWord, type ThreadStatusKind } from "../threads/statusWord";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import {
   buildLinkedMachineActionItems,
@@ -48,30 +39,10 @@ import {
   ITEM_ICON_CLASS,
 } from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
-import { ThreadCommandSubtitle } from "./ThreadCommandSubtitle";
 import { ThreadRowTrailingStatus, ThreadSearchPullRequestNumber } from "./ThreadStatusIndicators";
 
-function useProviderEntryByEnvironmentAndInstanceId() {
-  const { environments } = useEnvironments();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const providers = useAtomValue(primaryServerProvidersAtom);
-  const providersByEnvironment = useEnvironmentProviders();
-  return new Map<string, ProviderInstanceEntry>(
-    environments.flatMap((environment) => {
-      const serverConfig = environment.serverConfig;
-      const derived = deriveProviderInstanceEntries(
-        providersByEnvironment.get(environment.environmentId) ??
-          (environment.environmentId === primaryEnvironmentId ? providers : []),
-      );
-      const entries = serverConfig
-        ? applyProviderInstanceSettings(derived, serverConfig.settings, null)
-        : derived;
-      return entries.map(
-        (entry) => [`${environment.environmentId}:${entry.instanceId}`, entry] as const,
-      );
-    }),
-  );
-}
+/** Thread states a row says nothing about. */
+const QUIET_KINDS: ReadonlySet<ThreadStatusKind> = new Set(["idle", "ready", "back"]);
 
 function useConnectedThreadSearch(query: string) {
   const { environments } = useEnvironments();
@@ -111,7 +82,6 @@ export function useCommandPaletteThreadItems(input: {
   const router = useRouter();
   const threads = useVisibleThreadShells();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
-  const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();
   const messageSearch = useConnectedThreadSearch(threadSearchQuery);
   const linkedSearch = useLinkedThreadSearch(threadSearchQuery);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -141,47 +111,43 @@ export function useCommandPaletteThreadItems(input: {
     ...(activeThread ? { activeThread } : {}),
     projectByKey,
     icon: null,
-    renderIcon: (thread) => (
-      <ThreadStatusGlyph thread={thread} state={resolveThreadRowState(thread, nowIso)} />
-    ),
-    renderTrailingContent: (thread) => <ThreadRowTrailingStatus thread={thread} />,
-    renderDescription: (thread, { projectTitle }) => {
-      const modelInstanceId =
-        thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId;
-      const providerEntry =
-        providerEntryByEnvironmentAndInstanceId.get(`${thread.environmentId}:${modelInstanceId}`) ??
-        null;
-      return (
-        <ThreadCommandSubtitle
-          projectTitle={projectTitle ?? null}
-          environmentLabel={
-            projectEnvironmentLocationById.get(thread.environmentId)?.label ?? "Remote"
-          }
-          branch={thread.branch}
-          worktreePath={thread.worktreePath}
-          isCurrent={
-            thread.id === activeThread?.id && thread.environmentId === activeThread.environmentId
-          }
-          pullRequest={
-            thread.linkedPullRequest != null ||
-            thread.branchPullRequest != null ||
-            (thread.pullRequests?.length ?? 0) > 0 ? (
-              <ThreadSearchPullRequestNumber
-                thread={thread}
-                query={threadSearchQuery}
-                always
-                settled={thread.settledOverride === "settled"}
-              />
-            ) : null
-          }
-          driverKind={providerEntry?.driverKind ?? null}
-          providerDisplayName={
-            thread.runtime?.providerName ?? providerEntry?.displayName ?? modelInstanceId
-          }
-          acpRegistryAgentId={providerEntry?.acpRegistryAgentId}
-          acpRegistryIconUrl={providerEntry?.acpRegistryIconUrl}
-        />
+    renderIcon: (thread) => {
+      const state = resolveThreadRowState(thread, nowIso);
+      // A quiet thread keeps the glyph's room, so titles stay in one column.
+      return QUIET_KINDS.has(threadStatusKind(thread, state)) ? (
+        <span className="size-3.5" />
+      ) : (
+        <ThreadStatusGlyph thread={thread} state={state} />
       );
+    },
+    renderTrailingContent: (thread) => (
+      <>
+        <ThreadSearchPullRequestNumber
+          thread={thread}
+          query={threadSearchQuery}
+          settled={thread.settledOverride === "settled"}
+        />
+        <ThreadRowTrailingStatus thread={thread} />
+      </>
+    ),
+    renderRowMeta: (thread, { projectTitle, isCurrent }) => {
+      const state = resolveThreadRowState(thread, nowIso);
+      const kind = threadStatusKind(thread, state);
+      const needsYou = overviewTone(kind) !== null;
+      const word = needsYou ? threadStatusWord(thread, state) : null;
+      const environment =
+        environments.length > 1
+          ? projectEnvironmentLocationById.get(thread.environmentId)?.label
+          : null;
+      return {
+        context: [projectTitle, environment].filter(Boolean).join(" · "),
+        needsYou,
+        ...(word !== null
+          ? { word: { label: word, kind } }
+          : isCurrent
+            ? { word: { label: "Current thread" } }
+            : {}),
+      };
     },
     runThread: async (thread) => {
       // A pick sends its open with the query, always, so the server records
@@ -287,7 +253,7 @@ export function useCommandPaletteThreadItems(input: {
   };
   const openLinkedMachinesSettings = async () => {
     dispatchCommandPalette({ _tag: "SetOpen", open: false });
-    await navigate({ to: "/settings/connections", hash: "linked-environments" });
+    await navigate({ to: "/settings/machines", hash: "linked-environments" });
   };
   const failureMessage = (result: Parameters<typeof squashAtomCommandFailure>[0]) => {
     const error = squashAtomCommandFailure(result);

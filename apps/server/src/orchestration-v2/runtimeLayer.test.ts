@@ -3583,7 +3583,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const threadId = ThreadId.make(`runtime-pull-request-watch-credentials-${failure}`);
         const projectId = ProjectId.make(`pr-watch-credentials-project-${failure}`);
         const requirement =
-          "Bitbucket needs API credentials on the server. Add them in Settings → Source Control.";
+          "Bitbucket needs API credentials on the server. Add them in Settings → Connections → Source control and issue trackers.";
         yield* seedProject({
           projectId,
           title: "Watch without credentials",

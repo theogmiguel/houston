@@ -1,14 +1,27 @@
+// @effect-diagnostics nodeBuiltinImport:off - exercises the synchronous reader against real files.
 import { describe, expect, it } from "@effect/vitest";
+import { ThreadId } from "@houston-app/contracts";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as PlatformError from "effect/PlatformError";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
+import * as ServerConfig from "../../config.ts";
 import { ownedAgentSlice } from "../../process/agentScope.ts";
 import {
   machineReading,
+  make,
+  makeProcReader,
   parseMeminfo,
   parseThreadIdFromEnviron,
   parseVmRssBytes,
+  ProcReader,
   readLinuxMachine,
   readLinuxProcesses,
   sumThreadProcesses,
@@ -46,24 +59,18 @@ function status(rssKib: number): string {
   return `Name:\tagent\nVmRSS:\t  ${rssKib} kB\n`;
 }
 
-function fakeFs(
-  files: Readonly<Record<string, string>>,
-  directories?: Readonly<Record<string, ReadonlyArray<string>>>,
-) {
-  return FileSystem.makeNoop({
-    readDirectory: (path) => {
-      const entries = directories?.[path];
-      return entries === undefined
-        ? Effect.fail(
-            PlatformError.systemError({
-              _tag: "NotFound",
-              module: "FileSystem",
-              method: "readDirectory",
-              pathOrDescriptor: path,
-            }),
-          )
-        : Effect.succeed([...entries]);
+function fakeProc(files: Readonly<Record<string, string>>, entries: () => ReadonlyArray<string>) {
+  return {
+    list: entries,
+    read: (path: string) => {
+      const contents = files[path];
+      return contents === undefined ? null : Buffer.from(contents);
     },
+  };
+}
+
+function fakeFs(files: Readonly<Record<string, string>>) {
+  return FileSystem.makeNoop({
     readFileString: (path) => {
       const contents = files[path];
       return contents === undefined
@@ -93,10 +100,13 @@ describe("memory parsing", () => {
 
   it("reads VmRSS and the thread marker", () => {
     expect(parseVmRssBytes("Name:\tcodex\nVmRSS:\t  2048 kB\n")).toBe(2_048 * KIB);
-    expect(parseThreadIdFromEnviron("PATH=/usr/bin\0HOUSTON_THREAD_ID=thread:a\0")).toBe(
-      "thread:a",
-    );
-    expect(parseThreadIdFromEnviron("PATH=/usr/bin\0")).toBeNull();
+    expect(
+      parseThreadIdFromEnviron(Buffer.from("PATH=/usr/bin\0HOUSTON_THREAD_ID=thread:a\0")),
+    ).toBe("thread:a");
+    expect(
+      parseThreadIdFromEnviron(Buffer.from("X_HOUSTON_THREAD_ID=no\0HOUSTON_THREAD_ID=\0")),
+    ).toBeNull();
+    expect(parseThreadIdFromEnviron(Buffer.from("PATH=/usr/bin\0"))).toBeNull();
   });
 
   it("keeps available memory inside the total and rounds the percentage", () => {
@@ -144,7 +154,7 @@ describe("sumThreadProcesses", () => {
 describe("readLinuxProcesses", () => {
   it.effect("reads the server's descendants with their RSS and thread markers", () =>
     Effect.gen(function* () {
-      const fs = fakeFs(
+      const proc = fakeProc(
         {
           "/proc/1/stat": procStat(1, 0, 100),
           "/proc/10/stat": procStat(10, 1, 200),
@@ -160,16 +170,14 @@ describe("readLinuxProcesses", () => {
           "/proc/13/status": status(4_000),
           "/proc/13/environ": "HOUSTON_THREAD_ID=thread:other\0",
         },
-        { "/proc": ["self", "1", "10", "11", "12", "13"] },
+        () => ["self", "1", "10", "11", "12", "13"],
       );
-      const cache = new Map<string, string | null>();
 
-      const processes = yield* readLinuxProcesses(fs, 1, cache);
+      const processes = yield* readLinuxProcesses(proc, 1, new Map());
 
       expect(processes?.map((process) => process.pid).toSorted((a, b) => a - b)).toEqual([
         10, 11, 12, 13,
       ]);
-      expect(cache.size).toBe(4);
       expect(sumThreadProcesses(processes ?? [], ["thread:root", "thread:sub"])).toEqual({
         residentBytes: 3_500 * KIB,
         subagentCount: 1,
@@ -177,10 +185,92 @@ describe("readLinuxProcesses", () => {
     }),
   );
 
+  it.effect("forgets processes that are gone and rereads a reused PID", () =>
+    Effect.gen(function* () {
+      const files: Record<string, string> = {
+        "/proc/10/stat": procStat(10, 1, 200),
+        "/proc/10/status": status(1_000),
+        "/proc/10/environ": "HOUSTON_THREAD_ID=thread:a\0",
+        "/proc/11/stat": procStat(11, 1, 300),
+        "/proc/11/status": status(500),
+        "/proc/11/environ": "HOUSTON_THREAD_ID=thread:a\0",
+      };
+      let entries = ["10", "11"];
+      const proc = fakeProc(files, () => entries);
+      const cache = new Map();
+      yield* readLinuxProcesses(proc, 1, cache);
+
+      entries = ["10"];
+      files["/proc/10/stat"] = procStat(10, 1, 900);
+      files["/proc/10/environ"] = "HOUSTON_THREAD_ID=thread:b\0";
+      const processes = yield* readLinuxProcesses(proc, 1, cache);
+
+      expect(processes?.map((process) => process.threadId)).toEqual(["thread:b"]);
+      expect([...cache]).toEqual([[10, { startTime: 900, threadId: "thread:b" }]]);
+    }),
+  );
+
   it.effect("reports an unreadable process table instead of an empty thread", () =>
     Effect.gen(function* () {
-      const processes = yield* readLinuxProcesses(fakeFs({}), process.pid, new Map());
-      expect(processes).toBeNull();
+      const proc = { list: () => null, read: () => null };
+      expect(yield* readLinuxProcesses(proc, process.pid, new Map())).toBeNull();
+    }),
+  );
+});
+
+describe("makeProcReader", () => {
+  it("reads a file longer than its buffer whole", () => {
+    const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-proc-"));
+    try {
+      const file = NodePath.join(directory, "environ");
+      const contents = `A=${"a".repeat(20_000)}\0HOUSTON_THREAD_ID=thread:long\0`;
+      NodeFS.writeFileSync(file, contents);
+      const reader = makeProcReader();
+
+      expect(reader.read(file)?.toString("utf8")).toBe(contents);
+      expect(reader.read(NodePath.join(directory, "missing"))).toBeNull();
+    } finally {
+      NodeFS.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("watch", () => {
+  it.effect("reads the process table once per interval however many subscribers watch", () =>
+    Effect.gen(function* () {
+      let scans = 0;
+      const memory = yield* make().pipe(
+        Effect.provideService(FileSystem.FileSystem, fakeFs({})),
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(ServerConfig.ServerConfig, {
+          stateDir: "/tmp/houston-thread-memory-test",
+        } as ServerConfig.ServerConfig["Service"]),
+        Effect.provideService(ProcReader, {
+          list: () => {
+            scans++;
+            return [];
+          },
+          read: () => null,
+        }),
+      );
+      const subscribe = memory
+        .watch(Effect.succeed([ThreadId.make("thread:a")]))
+        .pipe(Stream.runDrain, Effect.forkChild);
+
+      const first = yield* subscribe;
+      const second = yield* subscribe;
+      yield* TestClock.adjust("10 seconds");
+      expect(scans).toBe(3);
+
+      yield* Fiber.interrupt(first);
+      yield* Fiber.interrupt(second);
+      yield* TestClock.adjust("30 seconds");
+      expect(scans).toBe(3);
+
+      const third = yield* subscribe;
+      yield* TestClock.adjust("1 second");
+      expect(scans).toBe(4);
+      yield* Fiber.interrupt(third);
     }),
   );
 });

@@ -1,7 +1,6 @@
 import { InfoIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ComposerBanner, type ComposerBannerVariant } from "./ComposerBanner";
@@ -25,45 +24,6 @@ export interface ComposerBannerStackItem {
   readonly actions?: ReactNode;
   readonly dismissLabel?: string;
   readonly onDismiss?: () => void;
-}
-
-const GROUPS = ["environment", "attention"] as const;
-
-const FADE_IN = "transition-opacity duration-(--motion-toast-in) ease-standard starting:opacity-0";
-
-/**
- * Notices about sending from this composer, each its own attached card. Consecutive cards join
- * edge to edge, and the last joins the composer or the drawer below it. Detached cards stand
- * apart instead, for layouts where the composer must not move when a notice appears.
- */
-export function ComposerBannerStack({
-  items,
-  detached = false,
-}: {
-  readonly items: ReadonlyArray<ComposerBannerStackItem>;
-  readonly detached?: boolean;
-}) {
-  const ordered = GROUPS.flatMap((group) =>
-    items.filter((item) => (item.group ?? "attention") === group),
-  );
-
-  if (detached) {
-    return ordered.map((item) => (
-      <div key={item.id} data-composer-banner-stack="true" className={FADE_IN}>
-        <NoticeCard item={item} detached />
-      </div>
-    ));
-  }
-  if (ordered.length === 0) return null;
-  return (
-    <div data-composer-banner-shelf="true" className="flex flex-col">
-      {ordered.map((item) => (
-        <div key={item.id} data-composer-banner-stack="true" className={FADE_IN}>
-          <NoticeCard item={item} inCard />
-        </div>
-      ))}
-    </div>
-  );
 }
 
 const SUBPIXEL_ROUNDING = 0.001;
@@ -167,70 +127,5 @@ export function NoticeText({
         </Popover>
       ) : null}
     </span>
-  );
-}
-
-function NoticeCard({
-  item,
-  detached = false,
-  inCard = false,
-}: {
-  readonly item: ComposerBannerStackItem;
-  readonly detached?: boolean;
-  readonly inCard?: boolean;
-}) {
-  return (
-    <ComposerBanner.Root
-      role={item.variant === "error" || item.variant === "warning" ? "alert" : undefined}
-      variant={item.variant}
-      detached={detached}
-      {...(inCard ? { inCard: "notice" as const } : {})}
-      density="comfortable"
-      data-chat-composer-collapsed-controls="true"
-    >
-      <ComposerBanner.Row layout="wrap-actions">
-        <ComposerBanner.Icon
-          className={cn("h-(--composer-banner-icon-column) self-start", item.iconClassName)}
-        >
-          {item.icon}
-        </ComposerBanner.Icon>
-        <ComposerBanner.Content className="whitespace-nowrap">
-          <NoticeText
-            detailsLabel={
-              typeof item.title === "string"
-                ? `Show full title: ${item.title}`
-                : "Show title details"
-            }
-            className="min-w-0 truncate font-medium leading-7 sm:leading-6"
-          >
-            {item.title}
-          </NoticeText>
-          {item.description ? (
-            <NoticeText
-              detailsLabel={
-                typeof item.title === "string"
-                  ? `Show details: ${item.title}`
-                  : "Show notice details"
-              }
-              className="w-0 min-w-0 grow truncate text-muted-foreground @max-[400px]:sr-only"
-            >
-              {item.description}
-            </NoticeText>
-          ) : null}
-        </ComposerBanner.Content>
-        {item.actions || item.onDismiss ? (
-          <ComposerBanner.Actions className="min-w-14 sm:min-w-12">
-            {item.actions}
-            {item.onDismiss ? (
-              <ComposerBanner.Dismiss
-                aria-label={item.dismissLabel ?? "Dismiss warning"}
-                onClick={item.onDismiss}
-              />
-            ) : null}
-          </ComposerBanner.Actions>
-        ) : null}
-      </ComposerBanner.Row>
-      {item.children ? <ComposerBanner.Children>{item.children}</ComposerBanner.Children> : null}
-    </ComposerBanner.Root>
   );
 }

@@ -112,6 +112,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.houstonWorkflowSetEnabled]: AuthTerminalOperateScope,
   [WS_METHODS.houstonWorkflowDeny]: AuthTerminalOperateScope,
   [WS_METHODS.houstonTerminalShells]: AuthOrchestrationReadScope,
+  // Reads only files the provider's own skill scan listed, never a path the client names.
+  [WS_METHODS.houstonSkillBody]: AuthOrchestrationReadScope,
   // Reads the user's own provider configs and plugin records; never writes them.
   [WS_METHODS.houstonAgentToolsDiscoverNative]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonAgentToolsRules]: AuthOrchestrationReadScope,
@@ -270,6 +272,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.issueTrackersProperties]: AuthOrchestrationReadScope,
   [WS_METHODS.issueTrackersImportV1Status]: AuthOrchestrationReadScope,
   [WS_METHODS.issueTrackersImportV1Run]: AuthSettingsWriteScope,
+  [WS_METHODS.houstonAttentionSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.houstonAttentionSnooze]: AuthOrchestrationOperateScope,
+  [WS_METHODS.houstonAttentionDismiss]: AuthOrchestrationOperateScope,
   [WS_METHODS.houstonLayoutWorkspacesList]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonLayoutWorkspacesSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonLayoutWorkspacesPut]: AuthOrchestrationOperateScope,

@@ -86,7 +86,8 @@ export function threadStatusKindTextClass(kind: ThreadStatusKind): string {
   return THREAD_STATUS_KIND_TEXT_CLASS[kind];
 }
 
-const CALM_KINDS: ReadonlySet<ThreadStatusKind> = new Set(["ready", "idle", "closed"]);
+// A plain run needs nothing from you, so its clock stays muted beside the coloured glyph.
+const CALM_KINDS: ReadonlySet<ThreadStatusKind> = new Set(["ready", "idle", "closed", "running"]);
 
 /** The status word's class: a calm kind names itself in the muted ink, every other in its hue. */
 export function threadStatusWordClass(kind: ThreadStatusKind): string {

@@ -755,13 +755,13 @@ describe("CursorAdapterV2", () => {
       };
       // Starts at run 5: a conversation from before device instructions existed, now resumed.
       let runOrdinal = 4;
-      const send = Effect.fnUntraced(function* (compact = false) {
+      const send = Effect.fnUntraced(function* (compact = false, turnPolicy = runtimePolicy) {
         runOrdinal += 1;
         const turnInput = {
           threadId,
           providerThread,
           modelSelection,
-          runtimePolicy,
+          runtimePolicy: turnPolicy,
           runId: RunId.make(`cursor-device-run-${runOrdinal}`),
           runOrdinal,
           providerTurnOrdinal: runOrdinal,
@@ -803,6 +803,11 @@ describe("CursorAdapterV2", () => {
       yield* setDeviceAccess(true);
       assert.deepEqual(yield* send(), told(false, true), "device access turned on later");
       assert.deepEqual(yield* send(), told(false, false));
+
+      assert.notInclude(sentMessages.at(-1)!, "<workspace_folders>");
+      const folders = [{ name: "api", path: "/work/dev/api", isGitRepository: true }];
+      yield* send(false, { ...runtimePolicy, workspace: { folders, extraRoots: [] } });
+      assert.include(sentMessages.at(-1)!, "- api (Git repository): /work/dev/api");
     }).pipe(
       Effect.scoped,
       Effect.provide(

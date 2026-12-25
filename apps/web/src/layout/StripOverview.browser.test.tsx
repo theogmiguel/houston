@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../test/render";
@@ -27,10 +27,10 @@ function openLayout(shape: string[][][][]): Disposable {
   return { [Symbol.dispose]: resetSession };
 }
 
-function Harness() {
+function Harness({ width = 1000, height = 600 }: { width?: number; height?: number }) {
   const layout = useLayoutStore((state) => state.layout);
   return (
-    <div style={{ width: 1000, height: 600, position: "relative" }}>
+    <div style={{ width, height, position: "relative" }}>
       <LayoutWorkspaceStrip
         layout={layout}
         narrow={false}
@@ -47,6 +47,8 @@ function Harness() {
 }
 
 const TWO_WORKSPACES = [[[["a"]], [["b"]]], [[["c"]]]];
+/** Four workspaces, which a 1280 by 720 window shows in two columns; "d" sits over "e". */
+const TWO_COLUMNS = [[[["a"]]], [[["b"]]], [[["c"]], [["d"], ["e"]]], [[["f"]]]];
 const focusedTabId = () => selectFocusedTab(useLayoutStore.getState().layout)?.id;
 const open = () => useLayoutStore.getState().setOverviewOpen(true);
 
@@ -149,5 +151,70 @@ describe("the overview on the strip", () => {
       .map(tabsOf);
     expect(workspaces[0]).toEqual(["b"]);
     expect(workspaces.flat().toSorted()).toEqual(["a", "b", "c"]);
+  });
+
+  it("opens in two columns, picks a pane in the second and lands on the strip exactly", async () => {
+    await page.viewport(1280, 720);
+    using _layout = openLayout(TWO_COLUMNS);
+    useLayoutStore.getState().focusWorkspace("w2");
+    await using screen = await render(<Harness width={1280} height={720} />, { router: false });
+    const find = <E extends HTMLElement>(selector: string) =>
+      screen.container.querySelector<E>(selector)!;
+    const frame = () => find("[data-layout-pane-id='w2c1p1']").getBoundingClientRect();
+    const onStrip = frame();
+    open();
+    await expect.poll(() => getOverviewPhase()).toBe("open");
+
+    const left = (id: string) =>
+      find(`[data-overview-workspace='${id}']`).getBoundingClientRect().left;
+    expect(left("w2")).toBeGreaterThan(left("w0"));
+    expect(left("w1")).toBeCloseTo(left("w0"), 0);
+    // Stacked panes part, so the upper one's label covers neither pane.
+    const upper = find("[data-layout-pane-id='w2c1p0']").getBoundingClientRect();
+    const labelFoot = find(
+      "[data-overview-pane='w2c1p0'] [data-overview-label]",
+    ).getBoundingClientRect().bottom;
+    await expect.poll(() => frame().top).toBeGreaterThan(upper.bottom + 40);
+    expect(labelFoot).toBeLessThanOrEqual(frame().top + 1);
+
+    const stage = find("[data-layout-stage]");
+    await userEvent.click(find("[data-overview-pane='w2c1p1']"));
+    expect(focusedTabId()).toBe("e");
+    // Where the closing zoom is headed: without its transitions the stage sits there at once.
+    await vi.waitFor(() => expect(stage.style.transform).toContain("scale(1)"));
+    stage.style.transition = "none";
+    find("[data-layout-pane-id='w2c1p1']").style.transition = "none";
+    const landed = frame();
+    await expect.poll(() => getOverviewPhase()).toBe("closed");
+    for (const rect of [landed, frame()]) {
+      expect(rect.left).toBeCloseTo(onStrip.left, 0);
+      expect(rect.top).toBeCloseTo(onStrip.top, 0);
+      expect(rect.width).toBeCloseTo(onStrip.width, 0);
+      expect(rect.height).toBeCloseTo(onStrip.height, 0);
+    }
+  });
+
+  it("drops a pane into a workspace of the second column", async () => {
+    await page.viewport(1280, 720);
+    using _layout = openLayout(TWO_COLUMNS);
+    await using screen = await render(<Harness width={1280} height={720} />, { router: false });
+    open();
+    await expect.poll(() => getOverviewPhase()).toBe("open");
+    const pane = screen.container.querySelector<HTMLElement>("[data-overview-pane='w0c0p0']")!;
+    const host = pane.closest<HTMLElement>("[data-layout-stage]")!.parentElement!;
+    const target = screen.container
+      .querySelector<HTMLElement>("[data-overview-workspace='w3']")!
+      .getBoundingClientRect();
+    const origin = host.getBoundingClientRect();
+    await userEvent.dragAndDrop(pane, host, {
+      targetPosition: {
+        x: target.right - origin.left - 2,
+        y: target.top + target.height / 2 - origin.top,
+      },
+    });
+    const landed = useLayoutStore
+      .getState()
+      .layout.workspaces.find((workspace) => workspace.id === "w3")!;
+    expect(landed.columns.map((column) => column.panes[0]!.activeTabId)).toEqual(["f", "a"]);
   });
 });

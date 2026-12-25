@@ -61,6 +61,27 @@ describe("derivePendingBackgroundWork", () => {
     expect(tasks).toEqual([{ taskId: "roster-item", kind: "subagent", providerInstanceId: owner }]);
   });
 
+  it("counts follow-ups queued to one linked-environment thread as one subagent", () => {
+    const remoteChild = { environmentId: "linked", threadId: "remote-thread" };
+    const followUp = (id: string, status: "running" | "pending", thread = remoteChild) => ({
+      id,
+      type: "subagent" as const,
+      status,
+      title: "Remote work",
+      remoteChild: thread,
+    });
+    const tasks = derivePendingBackgroundWork({
+      latestRun: { id: "run-1" as never, ordinal: 1, status: "completed" },
+      providerThreads: [],
+      turnItems: [
+        followUp("follow-up-1", "running"),
+        followUp("follow-up-2", "pending"),
+        followUp("other-thread", "running", { ...remoteChild, threadId: "other" }),
+      ],
+    });
+    expect(tasks.map((task) => task.taskId)).toEqual(["follow-up-1", "other-thread"]);
+  });
+
   it("returns empty while the latest run is not settled", () => {
     const tasks = derivePendingBackgroundWork({
       latestRun: { id: "run-1" as never, ordinal: 1, status: "running" },

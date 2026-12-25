@@ -1,7 +1,16 @@
 // Item reads filtered by status or type name their partial index. SQLite plans without statistics,
 // so it otherwise prefers the covering timeline index, which reads every item of the thread.
 import { assert, describe, it } from "@effect/vitest";
-import { EventId, type OrchestrationV2TurnItem } from "@houston-app/contracts";
+import {
+  EventId,
+  NodeId,
+  type OrchestrationV2TurnItem,
+  ProviderSessionId,
+  ProviderTurnId,
+  RuntimeRequestId,
+  TurnItemId,
+} from "@houston-app/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -98,6 +107,72 @@ describe("item reads filtered by status or type use their partial index", () => 
         / INDEX orchestration_v2_projection_turn_items_shell_pending_idx /,
         1,
       );
+    }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect("pending native user inputs read only the thread's conversation items", () =>
+    Effect.gen(function* () {
+      const threadId = yield* replayedThread;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const nodeId = NodeId.make("node:pending-input");
+      const providerTurnId = ProviderTurnId.make("provider-turn:pending-input");
+      const occurredAt = yield* DateTime.now;
+      // Without a pending request the read stops before it reaches the turn items.
+      yield* store.apply({
+        id: EventId.make("event:pending-input"),
+        type: "runtime-request.updated",
+        threadId,
+        nodeId,
+        occurredAt,
+        payload: {
+          id: RuntimeRequestId.make("request:pending-input"),
+          nodeId,
+          providerTurnId,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: {
+            type: "live",
+            providerSessionId: ProviderSessionId.make("session:pending-input"),
+          },
+          createdAt: occurredAt,
+          resolvedAt: null,
+        },
+      });
+      yield* store.apply({
+        id: EventId.make("event:pending-input:item"),
+        type: "turn-item.updated",
+        threadId,
+        nodeId,
+        occurredAt,
+        payload: {
+          id: TurnItemId.make("item:pending-input"),
+          threadId,
+          runId: null,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1_000_000,
+          status: "running",
+          title: null,
+          startedAt: occurredAt,
+          completedAt: null,
+          updatedAt: occurredAt,
+          type: "user_input_request",
+          requestId: RuntimeRequestId.make("request:pending-input"),
+          questions: [],
+        },
+      });
+      const read = store.getPendingNativeUserInputs(threadId, providerTurnId);
+      assert.lengthOf((yield* read).turnItems, 1);
+      const plans = yield* plansOf("type = 'user_input_request'", read);
+      assert.deepEqual(plans, [
+        [
+          `SEARCH orchestration_v2_projection_turn_items USING INDEX ${CONVERSATION_INDEX} (thread_id=?)`,
+        ],
+      ]);
     }).pipe(Effect.provide(layer)),
   );
 
@@ -313,28 +388,30 @@ describe("the thread window seeks its retained rows", () => {
     }).pipe(Effect.provide(layer)),
   );
 
-  it.effect("the live-node seed and the plans read keep their index", () =>
-    Effect.gen(function* () {
-      const threadId = yield* replayedThread;
-      const store = yield* ProjectionStore.ProjectionStoreV2;
-      const nodes = detailsOf(
-        yield* plansOf("WITH RECURSIVE retained", store.getThreadSnapshotWindow(threadId, OPEN)),
-      );
-      assert.include(
-        nodes,
-        "SEARCH live USING INDEX orchestration_v2_projection_nodes_live_idx (thread_id=?)",
-      );
-      const plans = detailsOf(
-        yield* plansOf(
-          "payload_json FROM orchestration_v2_projection_plans AS plan",
-          store.getThreadSnapshotWindow(threadId, OPEN),
-        ),
-      );
-      assert.include(
-        plans,
-        "SEARCH plan USING INDEX orchestration_v2_projection_plans_thread_idx (thread_id=?)",
-      );
-    }).pipe(Effect.provide(layer)),
+  it.effect(
+    "a stale todo list does not take the live-node seed or the plans read off their index",
+    () =>
+      Effect.gen(function* () {
+        const threadId = yield* replayedThread;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const nodes = detailsOf(
+          yield* plansOf("WITH RECURSIVE retained", store.getThreadSnapshotWindow(threadId, OPEN)),
+        );
+        assert.include(
+          nodes,
+          "SEARCH live USING INDEX orchestration_v2_projection_nodes_live_idx (thread_id=?)",
+        );
+        const plans = detailsOf(
+          yield* plansOf(
+            "payload_json FROM orchestration_v2_projection_plans AS plan",
+            store.getThreadSnapshotWindow(threadId, OPEN),
+          ),
+        );
+        assert.include(
+          plans,
+          "SEARCH plan USING INDEX orchestration_v2_projection_plans_thread_idx (thread_id=?)",
+        );
+      }).pipe(Effect.provide(layer)),
   );
 
   it.effect("messages are looked up by key and by run, never filtered thread-wide", () =>

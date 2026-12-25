@@ -14,18 +14,16 @@ import {
   type ScopedThreadRef,
 } from "@houston-app/contracts";
 import {
-  buildCollapsedProposedPlanPreviewMarkdown,
   buildProposedPlanMarkdownFilename,
   downloadPlanAsTextFile,
   normalizePlanMarkdownForExport,
 } from "../../proposedPlan";
 import ChatMarkdown from "../ChatMarkdown";
-import { EllipsisIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronUpIcon, CopyIcon, EllipsisIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "~/lib/utils";
-import { Badge } from "../ui/badge";
 import {
   Dialog,
   DialogDescription,
@@ -80,12 +78,7 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   const lineCount = planMarkdown.split("\n").length;
   const canCollapse = planMarkdown.length > 900 || lineCount > 20;
   const displayedPlanMarkdown = stripDisplayedPlanMarkdown(planMarkdown);
-  const collapsedPreview = canCollapse
-    ? buildCollapsedProposedPlanPreviewMarkdown(planMarkdown, { maxLines: 10 })
-    : null;
   const isCollapsed = canCollapse && !expanded;
-  // Mount clipped plans during find to count hidden matches without revealing them.
-  const showPreview = isCollapsed && !findActive;
   const revealRef = findRevealRef(() => setExpanded(true));
   const downloadFilename = buildProposedPlanMarkdownFilename(planMarkdown);
   const saveContents = normalizePlanMarkdownForExport(planMarkdown);
@@ -161,25 +154,32 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
   };
 
   return (
-    <div className="rounded-lg border border-(--contrast-card-border) bg-card p-3">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <Badge variant="secondary">Plan</Badge>
-          {}
-          <h3 data-thread-find-text="true" className="truncate text-sm font-medium text-foreground">
-            {title}
-          </h3>
-        </div>
+    <div
+      data-proposed-plan=""
+      className="rounded-2xl border border-(--card-edge) bg-(--raised) px-4 pt-3 pb-2"
+    >
+      <div className="flex items-start gap-2">
+        <h3
+          data-thread-find-text="true"
+          className="min-w-0 flex-1 py-1 text-base font-semibold text-foreground"
+        >
+          {title}
+        </h3>
+        <Button
+          aria-label={isCopied ? "Plan copied" : "Copy plan"}
+          size="icon-xs"
+          variant="ghost-muted"
+          onClick={handleCopyPlan}
+        >
+          {isCopied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
+        </Button>
         <Menu>
           <MenuTrigger
-            render={<Button aria-label="Plan actions" size="icon-xs" variant="outline" />}
+            render={<Button aria-label="Plan actions" size="icon-xs" variant="ghost-muted" />}
           >
-            <EllipsisIcon aria-hidden="true" className="size-4" />
+            <EllipsisIcon aria-hidden="true" />
           </MenuTrigger>
           <MenuPopup align="end">
-            <MenuItem onClick={handleCopyPlan}>
-              {isCopied ? "Copied!" : "Copy to clipboard"}
-            </MenuItem>
             <MenuItem onClick={handleDownload}>Download as markdown</MenuItem>
             <MenuItem
               onClick={openSaveDialog}
@@ -190,49 +190,42 @@ export const ProposedPlanCard = memo(function ProposedPlanCard({
           </MenuPopup>
         </Menu>
       </div>
-      <div className="mt-4">
-        <div
-          ref={revealRef}
-          className={cn("relative", isCollapsed && "max-h-104 overflow-hidden")}
-          data-thread-find-text="true"
-          data-thread-find-fold={isCollapsed ? "" : undefined}
-        >
-          {showPreview ? (
-            <ChatMarkdown
-              text={collapsedPreview ?? ""}
-              cwd={cwd}
-              environmentId={environmentId}
-              threadRef={threadRef}
-              isStreaming={false}
-              headingLevelOffset={3}
-            />
-          ) : (
-            <ChatMarkdown
-              text={displayedPlanMarkdown}
-              cwd={cwd}
-              environmentId={environmentId}
-              threadRef={threadRef}
-              isStreaming={false}
-              headingLevelOffset={3}
-            />
-          )}
-          {isCollapsed ? (
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-linear-to-t from-card/95 via-card/80 to-transparent" />
-          ) : null}
-        </div>
-        {canCollapse ? (
-          <div className="mt-4 flex justify-center">
-            <Button
-              size="sm"
-              variant="outline"
-              data-scroll-anchor-ignore
-              onClick={() => setExpanded((value) => !value)}
-            >
-              {expanded ? "Collapse plan" : "Expand plan"}
-            </Button>
-          </div>
+      <div
+        ref={revealRef}
+        className={cn("relative", isCollapsed && !findActive && "max-h-96 overflow-hidden")}
+        data-thread-find-text="true"
+        data-thread-find-fold={isCollapsed ? "" : undefined}
+      >
+        <ChatMarkdown
+          text={displayedPlanMarkdown}
+          cwd={cwd}
+          environmentId={environmentId}
+          threadRef={threadRef}
+          isStreaming={false}
+          headingLevelOffset={3}
+        />
+        {isCollapsed && !findActive ? (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-linear-to-t from-(--raised) to-transparent" />
         ) : null}
       </div>
+      {canCollapse ? (
+        <div className="mt-1 flex justify-center">
+          <Button
+            size="xs"
+            variant="ghost-muted"
+            aria-expanded={expanded}
+            data-scroll-anchor-ignore
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {expanded ? "Collapse plan" : "Show the whole plan"}
+            {expanded ? (
+              <ChevronUpIcon aria-hidden="true" />
+            ) : (
+              <ChevronDownIcon aria-hidden="true" />
+            )}
+          </Button>
+        </div>
+      ) : null}
 
       <Dialog
         open={isSaveDialogOpen}

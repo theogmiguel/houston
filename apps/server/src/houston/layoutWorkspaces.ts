@@ -103,6 +103,11 @@ export class HoustonLayoutWorkspaceService extends Context.Service<
       readonly environmentId: string;
       readonly threadId: string;
     }) => Effect.Effect<void>;
+    /** Restores a soft-deleted workspace when one of its closed or archived threads reopens. */
+    readonly restoreForThread: (input: {
+      readonly environmentId: string;
+      readonly threadId: string;
+    }) => Effect.Effect<HoustonLayoutWorkspaceRecord | null>;
     /** Stores the workspace a client last had focused; refused when it does not exist. */
     readonly setFocus: (workspaceId: string) => Effect.Effect<void, HoustonLayoutWorkspaceError>;
     /**
@@ -263,28 +268,69 @@ const make = Effect.gen(function* () {
 
   const readAll = run(
     sql<WorkspaceRow>`
-      SELECT record_json FROM houston_layout_workspaces ORDER BY position, created_at, id
+      SELECT record_json FROM houston_layout_workspaces
+      WHERE deleted_at IS NULL
+      ORDER BY position, created_at, id
     `,
   ).pipe(Effect.flatMap(parseRows));
 
   const readOne = (workspaceId: string) =>
     run(
-      sql<WorkspaceRow>`SELECT record_json FROM houston_layout_workspaces WHERE id = ${workspaceId}`,
+      sql<WorkspaceRow>`
+        SELECT record_json FROM houston_layout_workspaces
+        WHERE id = ${workspaceId} AND deleted_at IS NULL
+      `,
     ).pipe(
       Effect.flatMap(parseRows),
       Effect.map((records) => Option.fromNullishOr(records[0])),
     );
 
+  const readDeletedOne = (workspaceId: string) =>
+    run(
+      sql<WorkspaceRow>`
+        SELECT record_json FROM houston_layout_workspaces
+        WHERE id = ${workspaceId} AND deleted_at IS NOT NULL
+      `,
+    ).pipe(
+      Effect.flatMap(parseRows),
+      Effect.map((records) => Option.fromNullishOr(records[0])),
+    );
+
+  const readAllWorkspaceIds = run(
+    sql<{ readonly id: string }>`SELECT id FROM houston_layout_workspaces`,
+  ).pipe(Effect.map((rows) => new Set(rows.map((row) => row.id))));
+
   const writeRecord = (record: HoustonLayoutWorkspaceRecord) =>
     run(sql`
-      INSERT INTO houston_layout_workspaces (id, position, record_json, revision, created_at, updated_at)
+      INSERT INTO houston_layout_workspaces (id, position, record_json, revision, created_at, updated_at, deleted_at)
       VALUES (${record.id}, ${record.position}, ${encodeRecord(record)}, ${record.revision},
-              ${record.createdAt}, ${record.updatedAt})
+              ${record.createdAt}, ${record.updatedAt}, NULL)
       ON CONFLICT (id) DO UPDATE SET
         position = excluded.position,
         record_json = excluded.record_json,
         revision = excluded.revision,
-        updated_at = excluded.updated_at
+        updated_at = excluded.updated_at,
+        deleted_at = NULL
+    `);
+
+  const softDeleteRecord = (record: HoustonLayoutWorkspaceRecord, deletedAt: string) =>
+    run(sql`
+      UPDATE houston_layout_workspaces
+      SET record_json = ${encodeRecord(record)},
+          revision = ${record.revision},
+          updated_at = ${deletedAt},
+          deleted_at = ${deletedAt}
+      WHERE id = ${record.id}
+    `);
+
+  const pruneDeletedWorkspaceIfEmpty = (workspaceId: string) =>
+    run(sql`
+      DELETE FROM houston_layout_workspaces
+      WHERE id = ${workspaceId}
+        AND deleted_at IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM houston_layout_thread_membership WHERE workspace_id = ${workspaceId}
+        )
     `);
 
   const readMemberships = run(
@@ -374,12 +420,12 @@ const make = Effect.gen(function* () {
     return all[0]?.id;
   });
 
-  /** Moves entries that name a missing workspace to the first one. */
+  /** Moves entries that name a missing workspace to the first one; keeps soft-deleted workspaces. */
   const repairMemberships = Effect.gen(function* () {
     const all = yield* readAll;
     const first = all[0];
     if (first === undefined) return [] as HoustonLayoutWorkspaceStreamEvent[];
-    const known = new Set(all.map((workspace) => workspace.id));
+    const known = yield* readAllWorkspaceIds;
     const changes: HoustonLayoutWorkspaceStreamEvent[] = [];
     for (const row of yield* readMemberships) {
       if (known.has(row.workspaceId)) continue;
@@ -687,26 +733,82 @@ const make = Effect.gen(function* () {
         const target = all.find((workspace) => workspace.id !== doomed.id)!;
         const changes: HoustonLayoutWorkspaceStreamEvent[] = [];
         const members = (yield* readMemberships).filter((row) => row.workspaceId === doomed.id);
-        const live: string[] = [];
-        const forgotten = new Set<string>();
-        const orphaned: HoustonLayoutThreadMembership[] = [];
-        for (const member of members) {
+        type MemberState = {
+          readonly exists: boolean;
+          readonly deleted: boolean;
+          readonly preserved: boolean;
+        };
+        const threadStateById = new Map<string, MemberState>();
+        const readThreadState = Effect.fn("readThreadState")(function* (threadId: string) {
+          const cached = threadStateById.get(threadId);
+          if (cached !== undefined) return cached;
           const rows = yield* run(
-            sql<{ readonly deleted_at: string | null }>`
-              SELECT deleted_at FROM orchestration_v2_projection_threads
-              WHERE thread_id = ${member.threadId}
+            sql<{
+              readonly deleted_at: string | null;
+              readonly archived_at: string | null;
+              readonly settled_override: string | null;
+            }>`
+              SELECT
+                deleted_at,
+                archived_at,
+                json_extract(payload_json, '$.settledOverride') AS settled_override
+              FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${threadId}
             `,
           );
-          if (rows[0] === undefined) {
+          const row = rows[0];
+          const state: MemberState =
+            row === undefined
+              ? { exists: false, deleted: false, preserved: false }
+              : {
+                  exists: true,
+                  deleted: row.deleted_at !== null,
+                  preserved: row.archived_at !== null || row.settled_override === "settled",
+                };
+          threadStateById.set(threadId, state);
+          return state;
+        });
+        const memberByThread = new Map(members.map((row) => [row.threadId, row] as const));
+        const live: string[] = [];
+        const forgotten = new Set<string>();
+        const preserved = new Set<string>();
+        const orphaned: HoustonLayoutThreadMembership[] = [];
+        for (const member of members) {
+          const state = yield* readThreadState(member.threadId);
+          if (!state.exists) {
             // No thread row yet: the entry is a pre-assignment, so its tab and entry move on.
             if (member.parentThreadId === null) orphaned.push(member);
             continue;
           }
-          if (rows[0].deleted_at === null) {
-            live.push(member.threadId);
+          if (state.deleted) {
+            forgotten.add(member.threadId);
             continue;
           }
-          forgotten.add(member.threadId);
+          if (state.preserved) {
+            preserved.add(member.threadId);
+            continue;
+          }
+          if (member.parentThreadId !== null) {
+            // A subagent follows its parent: if the parent is closed, archived or already deleted,
+            // keep the subagent preserved so it never blocks deleting the workspace.
+            let ancestorId: string | null = member.parentThreadId;
+            let ancestorActive = true;
+            const seen = new Set<string>([member.threadId]);
+            while (ancestorId !== null && !seen.has(ancestorId)) {
+              seen.add(ancestorId);
+              const ancestorState = yield* readThreadState(ancestorId);
+              if (ancestorState.exists && (ancestorState.deleted || ancestorState.preserved)) {
+                ancestorActive = false;
+                break;
+              }
+              ancestorId = memberByThread.get(ancestorId)?.parentThreadId ?? null;
+            }
+            if (!ancestorActive) {
+              preserved.add(member.threadId);
+              continue;
+            }
+          }
+          live.push(member.threadId);
         }
         if (live.length > 0) {
           return yield* refuse(
@@ -723,6 +825,10 @@ const make = Effect.gen(function* () {
             changes.push(membershipEvent(moved));
             continue;
           }
+          if (preserved.has(member.threadId)) {
+            // Closed and archived threads keep their membership so reopening restores this workspace.
+            continue;
+          }
           yield* run(
             sql`DELETE FROM houston_layout_thread_membership WHERE environment_id = ${member.environmentId} AND thread_id = ${member.threadId}`,
           );
@@ -737,7 +843,8 @@ const make = Effect.gen(function* () {
                 tab.content.kind === "chat" &&
                 !(
                   tab.content.target.kind === "server" &&
-                  forgotten.has(tab.content.target.threadRef.threadId)
+                  (forgotten.has(tab.content.target.threadRef.threadId) ||
+                    preserved.has(tab.content.target.threadRef.threadId))
                 ),
             ),
           ),
@@ -794,7 +901,18 @@ const make = Effect.gen(function* () {
           yield* writeRecord(record);
           changes.push(upserted(record));
         }
-        yield* run(sql`DELETE FROM houston_layout_workspaces WHERE id = ${doomed.id}`);
+        if (preserved.size > 0) {
+          const deletedAt = yield* nowIso;
+          const archivedRecord: HoustonLayoutWorkspaceRecord = {
+            ...doomed,
+            columns: [],
+            revision: doomed.revision + 1,
+            updatedAt: deletedAt,
+          };
+          yield* softDeleteRecord(archivedRecord, deletedAt);
+        } else {
+          yield* run(sql`DELETE FROM houston_layout_workspaces WHERE id = ${doomed.id}`);
+        }
         changes.push({ deleted: { workspaceId: doomed.id } });
         return { result: { deleted: true }, events: changes };
       }),
@@ -843,7 +961,15 @@ const make = Effect.gen(function* () {
           input.parentThreadId === null
             ? null
             : yield* readMembership(input.environmentId, input.parentThreadId);
-        const workspaceId = parent?.workspaceId ?? (yield* defaultWorkspaceId);
+        let workspaceId: string | undefined;
+        if (parent !== null) {
+          if (input.follows || Option.isSome(yield* readOne(parent.workspaceId))) {
+            workspaceId = parent.workspaceId;
+          }
+        }
+        if (workspaceId === undefined) {
+          workspaceId = yield* defaultWorkspaceId;
+        }
         if (workspaceId === undefined) {
           // A layout always keeps one workspace; without one there is nothing to assign yet.
           return {
@@ -995,6 +1121,9 @@ const make = Effect.gen(function* () {
           yield* writeMembership(followed);
           changes.push(membershipEvent(followed));
         }
+        if (current !== null && current.workspaceId !== target.id) {
+          yield* pruneDeletedWorkspaceIfEmpty(current.workspaceId);
+        }
         moved = { ...moved };
         return { result: { membership: moved, previous }, events: changes };
       }),
@@ -1064,6 +1193,7 @@ const make = Effect.gen(function* () {
         yield* run(
           sql`DELETE FROM houston_layout_thread_membership WHERE environment_id = ${input.environmentId} AND thread_id = ${input.threadId}`,
         );
+        yield* pruneDeletedWorkspaceIfEmpty(existing.workspaceId);
         return {
           result: undefined,
           events: [
@@ -1075,6 +1205,65 @@ const make = Effect.gen(function* () {
             },
           ],
         };
+      }),
+    );
+
+  const uniqueRestoredName = (baseName: string, activeNames: ReadonlyArray<string>): string => {
+    const taken = new Set(activeNames.map((name) => name.trim().toLowerCase()));
+    const trimmed = baseName.trim() || "Workspace";
+    if (!taken.has(trimmed.toLowerCase())) return trimmed;
+    for (let suffix = 2; suffix < 10_000; suffix += 1) {
+      const tail = ` (${suffix})`;
+      const head = trimmed.slice(0, Math.max(1, LIMITS.nameChars - tail.length)).trimEnd();
+      const candidate = `${head}${tail}`;
+      if (!taken.has(candidate.toLowerCase())) return candidate;
+    }
+    return trimmed;
+  };
+
+  const restoreForThread: HoustonLayoutWorkspaceService["Service"]["restoreForThread"] = (input) =>
+    transact<HoustonLayoutWorkspaceRecord | null, never>(
+      Effect.gen(function* () {
+        const membership = yield* readMembership(input.environmentId, input.threadId);
+        if (membership === null) return { result: null, events: [] };
+        const deleted = yield* readDeletedOne(membership.workspaceId);
+        if (Option.isNone(deleted)) return { result: null, events: [] };
+        const all = yield* readAll;
+        if (all.length >= LIMITS.workspaces) {
+          const fallbackId = yield* defaultWorkspaceId;
+          if (fallbackId === undefined) return { result: null, events: [] };
+          const changes: HoustonLayoutWorkspaceStreamEvent[] = [];
+          const moved: HoustonLayoutThreadMembership = {
+            ...membership,
+            workspaceId: fallbackId,
+            railPosition: null,
+          };
+          yield* writeMembership(moved);
+          changes.push(membershipEvent(moved));
+          for (const child of yield* readChildren(input.environmentId, input.threadId)) {
+            const followed = { ...child, workspaceId: fallbackId, railPosition: null };
+            yield* writeMembership(followed);
+            changes.push(membershipEvent(followed));
+          }
+          yield* pruneDeletedWorkspaceIfEmpty(membership.workspaceId);
+          return { result: null, events: changes };
+        }
+        const now = yield* nowIso;
+        const stored = deleted.value;
+        const restored: HoustonLayoutWorkspaceRecord = {
+          ...stored,
+          name: uniqueRestoredName(
+            stored.name,
+            all.map((workspace) => workspace.name),
+          ),
+          position: all.reduce((max, workspace) => Math.max(max, workspace.position + 1), 0),
+          columns: [],
+          hidden: false,
+          revision: stored.revision + 1,
+          updatedAt: now,
+        };
+        yield* writeRecord(restored);
+        return { result: restored, events: [upserted(restored)] };
       }),
     );
 
@@ -1210,6 +1399,7 @@ const make = Effect.gen(function* () {
     moveThread,
     reorderThreads,
     removeThread,
+    restoreForThread,
     setFocus,
     reconcileThreads,
     list,

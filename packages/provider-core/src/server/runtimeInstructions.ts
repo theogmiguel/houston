@@ -89,7 +89,7 @@ export function buildWorkspaceInstructions(
   if (workspace === undefined || workspace.folders.length === 0) return "";
   const head = [
     "<workspace_folders>",
-    "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately.",
+    "This project spans several folders. Each Git repository has its own history and branches: run Git commands inside the repository you change, and commit each one separately. Before you change anything in a repository, read that repository's own AGENTS.md or CLAUDE.md; it may not be loaded for you.",
     ...(runtimePolicy.cwd === null
       ? []
       : [`- Your working directory: ${folderPath(runtimePolicy.cwd)}`]),

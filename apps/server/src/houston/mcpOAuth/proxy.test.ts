@@ -40,6 +40,7 @@ const resolverLayer = (url: string, owners: ReadonlyArray<string> = [OWNER], pro
         Effect.succeed(
           owners.includes(owner) && server === SERVER ? { url, proxyable: proxyable } : undefined,
         ),
+      list: Effect.succeed(owners.map((owner) => ({ owner, server: SERVER }))),
     }),
   );
 

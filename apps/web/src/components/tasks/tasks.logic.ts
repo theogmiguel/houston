@@ -118,29 +118,24 @@ export function taskProgressLabel(summary: {
     : `${summary.acceptanceChecked}/${summary.acceptanceTotal}`;
 }
 
-/** The row's second line, derived from what a summary carries. */
+/** What a row says first, or null where its group heading already says it. */
 export function taskStatusLine(summary: HoustonTaskSummary): {
-  readonly tone: "default" | "success" | "warning" | "danger";
+  readonly tone: "muted" | "success" | "warning" | "danger";
   readonly text: string;
-} {
-  const section = taskQueueSection(summary);
-  if (section === "your_turn") {
-    if (summary.openRun?.state === "waiting_for_input") {
-      return { tone: "warning", text: summary.openRun.reason ?? "The agent is waiting for you" };
-    }
-    return { tone: "success", text: "Ready for review" };
+} | null {
+  switch (taskQueueSection(summary)) {
+    case "your_turn":
+      return summary.openRun?.state === "waiting_for_input"
+        ? { tone: "warning", text: summary.openRun.reason ?? "The agent is waiting for you" }
+        : { tone: "success", text: "Ready for review" };
+    case "stopped":
+      return { tone: "danger", text: summary.openRun?.reason ?? "Interrupted" };
+    case "backlog":
+      if (summary.acceptanceTotal === 0) return { tone: "muted", text: "No acceptance items yet" };
+      return summary.ready ? null : { tone: "muted", text: "Not ready" };
+    default:
+      return null;
   }
-  if (section === "working") {
-    const branch = summary.openRun?.branch;
-    return { tone: "default", text: branch ?? "Working" };
-  }
-  if (section === "stopped") {
-    return { tone: "warning", text: summary.openRun?.reason ?? "Interrupted" };
-  }
-  if (section === "up_next") return { tone: "default", text: "Ready to start" };
-  if (summary.acceptanceTotal === 0) return { tone: "warning", text: "No acceptance items" };
-  if (!summary.ready) return { tone: "warning", text: "Not ready" };
-  return { tone: "default", text: "Ready to plan" };
 }
 
 export interface QueuedTaskGroups {

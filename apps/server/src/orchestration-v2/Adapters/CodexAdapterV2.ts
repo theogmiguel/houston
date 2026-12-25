@@ -116,7 +116,10 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import { expandHomePath } from "@houston-app/provider-core/server/pathExpansion";
-import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import {
+  buildCodexAdditionalContext,
+  buildCodexWorkspaceContext,
+} from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
   toMcpElicitationResponse,
@@ -838,10 +841,12 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
             },
           )
         : undefined;
-    const additionalContext =
-      houstonContext === undefined && Object.keys(appContext).length === 0
-        ? undefined
-        : { ...houstonContext, ...appContext };
+    const context = {
+      ...houstonContext,
+      ...buildCodexWorkspaceContext(input.runtimePolicy),
+      ...appContext,
+    };
+    const additionalContext = Object.keys(context).length === 0 ? undefined : context;
     return yield* decodeCodexTurnStartParamsWithCollaborationMode({
       threadId: input.nativeThreadId,
       input: input.codexInput,
@@ -1478,6 +1483,8 @@ export function codexThreadRuntimeParams(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  /** Every MCP server Codex would load for the thread, which a read-only run switches off. */
+  readonly configuredMcpServers?: CodexConfiguredMcpServers;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1514,12 +1521,21 @@ export function codexThreadRuntimeParams(input: {
       ...(input.threadId === null
         ? {}
         : { [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId }),
-      // Houston: the read-only sandbox does not cover MCP tool calls, so a read-only run
-      // replaces every configured MCP server with Houston's own, when it holds a credential.
+      // Houston: the read-only sandbox does not cover MCP tool calls, so a read-only run disables
+      // every configured server by name (Codex merges this table, keeping the others) and keeps
+      // Houston's. Plugins and apps add servers of their own.
       ...(isReadOnlySandbox(input.runtimePolicy)
         ? {
-            mcp_servers:
-              houstonServer === undefined
+            "features.plugins": false,
+            "features.apps": false,
+            mcp_servers: {
+              ...Object.fromEntries(
+                Object.entries(input.configuredMcpServers ?? {}).map(([name, server]) => [
+                  name,
+                  disabledCodexMcpServer(server),
+                ]),
+              ),
+              ...(houstonServer === undefined
                 ? {}
                 : {
                     houston: {
@@ -1529,7 +1545,8 @@ export function codexThreadRuntimeParams(input: {
                     ...(directHoustonServer === undefined
                       ? {}
                       : { [CODEX_HOUSTON_DIRECT_MCP_SERVER]: directHoustonServer }),
-                  },
+                  }),
+            },
           }
         : houstonServer === undefined
           ? {}
@@ -1589,6 +1606,29 @@ function isReadOnlySandbox(policy: ProviderAdapter.ProviderAdapterV2RuntimePolic
     (sandbox as { readonly type?: unknown }).type === "readOnly"
   );
 }
+
+const CodexConfiguredMcpServer = Schema.Struct({
+  command: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+type CodexConfiguredMcpServers = Readonly<Record<string, typeof CodexConfiguredMcpServer.Type>>;
+// Codex always sends the table, so a reply without it is not read as "no servers".
+const decodeCodexConfiguredMcpServers = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    config: Schema.Struct({
+      mcp_servers: Schema.Record(Schema.String, CodexConfiguredMcpServer),
+    }),
+  }),
+);
+/** Codex refuses an entry without a transport, even a disabled one. */
+function disabledCodexMcpServer({ command, url }: typeof CodexConfiguredMcpServer.Type) {
+  return {
+    ...(typeof command === "string" ? { command } : {}),
+    ...(typeof url === "string" ? { url } : {}),
+    enabled: false,
+  };
+}
+const CODEX_READ_ONLY_REFUSAL = "readOnlyThread";
 
 const decodeCodexResumeMetadata = Schema.decodeUnknownEffect(
   Schema.Struct({ thread: Schema.Struct({ id: Schema.String, updatedAt: Schema.Number }) }),
@@ -1655,7 +1695,9 @@ export function makeCodexAppServerProtocolLogger(input: {
     return undefined;
   }
 
-  return (event) => {
+  const withoutConfiguration = makeCodexConfigurationRedactor();
+  return (protocolEvent) => {
+    const event = withoutConfiguration(protocolEvent);
     if (!shouldPersistProviderEvent("native", event)) return Effect.void;
     return nativeEventLogger
       .write(
@@ -1670,6 +1712,75 @@ export function makeCodexAppServerProtocolLogger(input: {
       )
       .pipe(Effect.ignore);
   };
+}
+
+/**
+ * A `config/read` reply is the user's whole Codex configuration, and a thread's params carry their
+ * MCP servers' commands and URLs. Secrets sit there under any name, so none of it is logged. Only
+ * decoded frames need this: raw ones are never persisted.
+ */
+function makeCodexConfigurationRedactor() {
+  // The client matches a reply by `String(id)`, whatever type Codex answers with.
+  const configReads = new Set<string>();
+  return <E extends { readonly direction: string; readonly payload: unknown }>(event: E): E => {
+    const message = event.payload;
+    // The client rejects a batch, but only after it is logged.
+    if (event.direction === "incoming" && Array.isArray(message)) {
+      return { ...event, payload: "[REDACTED]" };
+    }
+    if (!isRecord(message)) return event;
+    const { id, method, params } = message;
+    if (event.direction === "outgoing") {
+      if (method === "config/read") configReads.add(String(id));
+      if (
+        (method === "thread/start" || method === "thread/resume" || method === "thread/fork") &&
+        isRecord(params) &&
+        isRecord(params.config)
+      ) {
+        const config = redactCodexMcpTransports(params.config);
+        return { ...event, payload: { ...message, params: { ...params, config } } };
+      }
+    } else if (method === undefined && configReads.has(String(id))) {
+      // An error reply can quote the file it failed to read.
+      const { result, error } = message;
+      return {
+        ...event,
+        payload: {
+          id,
+          ...(result === undefined ? {} : { result: "[REDACTED]" }),
+          ...(isRecord(error) ? { error: { code: error.code, message: "[REDACTED]" } } : {}),
+        },
+      };
+    }
+    return event;
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A thread config's MCP servers, as `mcp_servers` or `mcp_servers.<name>` keys, without transports. */
+function redactCodexMcpTransports(config: Record<string, unknown>): Record<string, unknown> {
+  const server = (entry: unknown) =>
+    isRecord(entry)
+      ? Object.fromEntries(
+          Object.entries(entry).map(([key, value]) => [
+            key,
+            key === "command" || key === "args" || key === "url" ? "[REDACTED]" : value,
+          ]),
+        )
+      : entry;
+  return Object.fromEntries(
+    Object.entries(config).map(([key, value]) => [
+      key,
+      key.startsWith("mcp_servers.")
+        ? server(value)
+        : key === "mcp_servers" && isRecord(value)
+          ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, server(entry)]))
+          : value,
+    ]),
+  );
 }
 
 function redactCodexProtocolValue(value: unknown): unknown {
@@ -2222,6 +2333,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
           Queue.offer(events, event).pipe(Effect.asVoid);
+        const emitUpdate = (update: ReadonlyArray<ProviderAdapter.ProviderAdapterV2ItemEvent>) =>
+          Queue.offerAll(events, ProviderAdapter.asOneProviderUpdate(update)).pipe(Effect.asVoid);
 
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         // Best effort: older Codex lacks thread/sample, and a sample fails once the user sends again.
@@ -2689,16 +2802,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ? {}
                 : { output: tracked.aggregatedOutput }),
             };
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem,
+              },
+            ]);
           }
         });
 
@@ -2768,25 +2883,27 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               continue;
             }
             const artifacts = yield* buildDynamicToolArtifacts(context, tracked);
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: {
-                ...artifacts.node,
-                status,
-                completedAt,
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: {
+                  ...artifacts.node,
+                  status,
+                  completedAt,
+                },
               },
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: {
-                ...artifacts.turnItem,
-                status,
-                completedAt,
-                updatedAt: completedAt,
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: {
+                  ...artifacts.turnItem,
+                  status,
+                  completedAt,
+                  updatedAt: completedAt,
+                },
               },
-            });
+            ]);
           }
           yield* Ref.update(runningDynamicToolsByTurn, (current) => {
             if (!current.has(nativeTurnId)) {
@@ -3445,16 +3562,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 ordinal: 100,
                 now,
               });
-              yield* emitProviderEvent({
-                type: "message.updated",
-                driver: CODEX_PROVIDER,
-                message: promptArtifacts.message,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: promptArtifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "message.updated",
+                  driver: CODEX_PROVIDER,
+                  message: promptArtifacts.message,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: promptArtifacts.turnItem,
+                },
+              ]);
             }
             yield* emitSubagentTaskUpdate({
               subagent,
@@ -3796,26 +3915,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
               const { messageId: _messageId, ...item } = artifacts.turnItem;
               const nativeItemRef = codexNativeItemRef(part.nativeItemId);
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: {
-                  ...artifacts.node,
-                  kind: "reasoning",
-                  nativeItemRef,
-                  ...(interrupted ? { status: "interrupted" as const } : {}),
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: {
+                    ...artifacts.node,
+                    kind: "reasoning",
+                    nativeItemRef,
+                    ...(interrupted ? { status: "interrupted" as const } : {}),
+                  },
                 },
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: {
-                  ...item,
-                  type: "reasoning",
-                  nativeItemRef,
-                  ...(interrupted ? { status: "interrupted" as const } : {}),
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: {
+                    ...item,
+                    type: "reasoning",
+                    nativeItemRef,
+                    ...(interrupted ? { status: "interrupted" as const } : {}),
+                  },
                 },
-              });
+              ]);
             }),
         });
         const reasoningPartKey = (
@@ -3899,23 +4020,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 { id: update.itemId, text: update.text },
                 update.completed,
               );
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              if (update.completed) {
-                yield* emitProviderEvent({
-                  type: "message.updated",
-                  driver: CODEX_PROVIDER,
-                  message: artifacts.message,
-                });
-              }
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                { type: "node.updated", driver: CODEX_PROVIDER, node: artifacts.node },
+                ...(update.completed
+                  ? [
+                      {
+                        type: "message.updated" as const,
+                        driver: CODEX_PROVIDER,
+                        message: artifacts.message,
+                      },
+                    ]
+                  : []),
+                { type: "turn_item.updated", driver: CODEX_PROVIDER, turnItem: artifacts.turnItem },
+              ]);
               if (finalAnswerItem && update.completed) {
                 imageTurn(update.turnId).answer = { id: update.itemId, text: update.text };
                 yield* Ref.update(completedFinalAnswerTextsByTurn, (current) => {
@@ -4014,16 +4131,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               ordinal,
               now: startedAt,
             });
-            yield* emitProviderEvent({
-              type: "message.updated",
-              driver: CODEX_PROVIDER,
-              message: artifacts.message,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "message.updated",
+                driver: CODEX_PROVIDER,
+                message: artifacts.message,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             return true;
           });
 
@@ -4377,16 +4496,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                             : item.result,
                       },
                     };
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem,
+                },
+              ]);
               if ((yield* Ref.get(settledTurns)).has(nativeTurnId)) {
                 yield* releaseSettledTurnIfIdle(nativeTurnId);
               }
@@ -4401,16 +4522,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (!(yield* takePendingMcpAppCapture(nativeTurnId, item.id))) continue;
               yield* Fiber.interrupt(fiber);
               const artifacts = yield* buildDynamicToolArtifacts(context, item);
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
             }
           },
         );
@@ -5387,16 +5510,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 });
               }
               const artifacts = yield* buildCommandExecutionArtifacts(context, payload.item);
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               return;
             }
 
@@ -5405,16 +5530,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 yield* trackRunningDynamicTool(payload.turnId, payload.item);
               }
               const artifacts = yield* buildDynamicToolArtifacts(context, payload.item);
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               return;
             }
 
@@ -5427,16 +5554,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               item: payload.item,
               completed: false,
             });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
           }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
         );
 
@@ -5494,16 +5623,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (context.closedCommandItemIds?.has(payload.item.id)) return;
               const turnDrained = yield* clearRunningCommandItem(payload.turnId, payload.item.id);
               const artifacts = yield* buildCommandExecutionArtifacts(context, payload.item);
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               if (settled) {
                 if (
                   context.subagent === null &&
@@ -5566,16 +5697,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 return;
               }
               const artifacts = yield* buildDynamicToolArtifacts(context, payload.item);
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               if (settled) {
                 yield* releaseSettledTurnIfIdle(payload.turnId);
               }
@@ -5588,16 +5721,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (artifacts === null) {
                 return;
               }
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               return;
             }
 
@@ -5607,16 +5742,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 item: payload.item,
                 completed: true,
               });
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               return;
             }
 
@@ -5686,16 +5823,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   options: (question.options ?? []).map((label) => ({ label, description: "" })),
                 })),
               });
-              yield* emitProviderEvent({
-                type: "node.updated",
-                driver: CODEX_PROVIDER,
-                node: artifacts.node,
-              });
-              yield* emitProviderEvent({
-                type: "turn_item.updated",
-                driver: CODEX_PROVIDER,
-                turnItem: artifacts.turnItem,
-              });
+              yield* emitUpdate([
+                {
+                  type: "node.updated",
+                  driver: CODEX_PROVIDER,
+                  node: artifacts.node,
+                },
+                {
+                  type: "turn_item.updated",
+                  driver: CODEX_PROVIDER,
+                  turnItem: artifacts.turnItem,
+                },
+              ]);
               yield* emitProviderEvent({
                 type: "runtime_request.updated",
                 driver: CODEX_PROVIDER,
@@ -5798,16 +5937,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               return updated;
             });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
               driver: CODEX_PROVIDER,
@@ -5870,16 +6011,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               return updated;
             });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
               driver: CODEX_PROVIDER,
@@ -5933,16 +6076,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               return updated;
             });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
               driver: CODEX_PROVIDER,
@@ -6015,16 +6160,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               return updated;
             });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
               driver: CODEX_PROVIDER,
@@ -6079,16 +6226,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               return updated;
             });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
               driver: CODEX_PROVIDER,
@@ -6147,16 +6296,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               return updated;
             });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
               driver: CODEX_PROVIDER,
@@ -6207,16 +6358,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               });
               return updated;
             });
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             yield* emitProviderEvent({
               type: "runtime_request.updated",
               driver: CODEX_PROVIDER,
@@ -6548,21 +6701,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const message = { id: finalAnswer?.id ?? firstImageItemId, text };
             state.answer = message;
             const artifacts = yield* buildAgentMessageArtifacts(context, message, true);
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "message.updated",
-              driver: CODEX_PROVIDER,
-              message: artifacts.message,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "message.updated",
+                driver: CODEX_PROVIDER,
+                message: artifacts.message,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
             state.saved.clear();
           },
         );
@@ -7126,21 +7281,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               { id: nativeId, text: reply },
               true,
             );
-            yield* emitProviderEvent({
-              type: "node.updated",
-              driver: CODEX_PROVIDER,
-              node: artifacts.node,
-            });
-            yield* emitProviderEvent({
-              type: "message.updated",
-              driver: CODEX_PROVIDER,
-              message: artifacts.message,
-            });
-            yield* emitProviderEvent({
-              type: "turn_item.updated",
-              driver: CODEX_PROVIDER,
-              turnItem: artifacts.turnItem,
-            });
+            yield* emitUpdate([
+              {
+                type: "node.updated",
+                driver: CODEX_PROVIDER,
+                node: artifacts.node,
+              },
+              {
+                type: "message.updated",
+                driver: CODEX_PROVIDER,
+                message: artifacts.message,
+              },
+              {
+                type: "turn_item.updated",
+                driver: CODEX_PROVIDER,
+                turnItem: artifacts.turnItem,
+              },
+            ]);
           }
           yield* emitProviderEvent({
             type: "provider_turn.updated",
@@ -7237,6 +7394,48 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }),
             ),
           );
+        });
+
+        // Params for thread/start, resume and fork. A read-only thread needs the names of the
+        // configured MCP servers, and does not begin when they cannot be read.
+        const threadRuntimeParams = Effect.fn("CodexAdapterV2.threadRuntimeParams")(function* (
+          params: Parameters<typeof codexThreadRuntimeParams>[0],
+        ) {
+          if (!isReadOnlySandbox(params.runtimePolicy)) return codexThreadRuntimeParams(params);
+          // No cause: a request or decode error can quote the Codex configuration.
+          const refuse = (detail: string) =>
+            new ProviderSetupError({
+              instanceId: adapterOptions.instanceId,
+              operation: CODEX_READ_ONLY_REFUSAL,
+              detail: `The read-only Codex thread was not started. ${detail}`,
+            });
+          const cwd = params.runtimePolicy?.cwd;
+          yield* ensureInitialized;
+          const configured = yield* client.raw
+            .request("config/read", { includeLayers: false, ...(cwd == null ? {} : { cwd }) })
+            .pipe(
+              Effect.flatMap(decodeCodexConfiguredMcpServers),
+              // A failed request's span would record Codex's message.
+              Effect.withTracerEnabled(false),
+              Effect.timeout("10 seconds"),
+              Effect.mapError(() =>
+                refuse(
+                  "Houston could not list the MCP servers Codex would load for it. Check that your Codex configuration is valid, then try again.",
+                ),
+              ),
+            );
+          const servers = configured.config.mcp_servers;
+          // Houston's entry would merge with the fields of a configured server of the same name.
+          const houstonNames = Object.keys(
+            codexThreadRuntimeParams(params).config.mcp_servers as object,
+          );
+          const taken = Object.keys(servers).find((name) => houstonNames.includes(name));
+          if (taken !== undefined) {
+            return yield* refuse(
+              `Your Codex configuration has its own MCP server called "${taken}", a name Houston uses. Rename or remove it; an entry left by an older version of Houston can be deleted.`,
+            );
+          }
+          return codexThreadRuntimeParams({ ...params, configuredMcpServers: servers });
         });
 
         // Codex refuses to resume a session archived elsewhere until it is unarchived.
@@ -7686,15 +7885,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ensureInitialized.pipe(
               Effect.andThen(mcpSessions.read(threadInput.threadId)),
               Effect.flatMap((mcpSession) =>
-                client.request(
-                  "thread/start",
-                  codexThreadRuntimeParams({
-                    threadId: threadInput.threadId,
-                    mcpSession,
-                    modelSelection: threadInput.modelSelection,
-                    runtimePolicy: threadInput.runtimePolicy,
-                  }),
-                ),
+                threadRuntimeParams({
+                  threadId: threadInput.threadId,
+                  mcpSession,
+                  modelSelection: threadInput.modelSelection,
+                  runtimePolicy: threadInput.runtimePolicy,
+                }),
+              ),
+              Effect.flatMap((params) =>
+                client.request("thread/start", {
+                  ...params,
+                  // Without it Codex may mark an untrusted project trusted and then load the
+                  // project's own servers, which were not in the list.
+                  ...(isReadOnlySandbox(threadInput.runtimePolicy)
+                    ? { sandbox: "read-only" as const }
+                    : {}),
+                }),
               ),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
@@ -7719,19 +7925,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
-              const resume = resumeNativeThread(nativeThreadId, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+              const params = yield* threadRuntimeParams({
+                threadId: appThreadId,
+                mcpSession: yield* readMcpSession(appThreadId),
+                ...(threadInput.modelSelection === undefined
+                  ? {}
+                  : { modelSelection: threadInput.modelSelection }),
+                ...(threadInput.runtimePolicy === undefined
+                  ? {}
+                  : { runtimePolicy: threadInput.runtimePolicy }),
               });
+              const resume = resumeNativeThread(nativeThreadId, { excludeTurns: true, ...params });
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(resume),
                 Effect.flatMap(decodeCodexResumeMetadata),
@@ -8519,12 +8723,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (!loaded) {
                 yield* resumeNativeThread(threadId, {
                   excludeTurns: true,
-                  ...codexThreadRuntimeParams({
+                  ...(yield* threadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
-                  }),
+                    // The shared app-server's policy is the one of whichever thread opened it.
+                    runtimePolicy: threadInput.runtimePolicy ?? input.runtimePolicy,
+                  })),
                 });
               }
               const response = yield* ensureInitialized.pipe(
@@ -8565,19 +8770,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
+              const params = yield* threadRuntimeParams({
+                threadId: threadInput.targetThreadId,
+                mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                ...(threadInput.modelSelection === undefined
+                  ? {}
+                  : { modelSelection: threadInput.modelSelection }),
+                ...(threadInput.runtimePolicy === undefined
+                  ? {}
+                  : { runtimePolicy: threadInput.runtimePolicy }),
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterForkThreadError({
+                      driver: CODEX_PROVIDER,
+                      providerThreadId: threadInput.sourceProviderThread.id,
+                      cause,
+                    }),
+                ),
+              );
               const fork = client.request("thread/fork", {
                 threadId,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
-                ...codexThreadRuntimeParams({
-                  threadId: threadInput.targetThreadId,
-                  mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+                ...params,
               });
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(

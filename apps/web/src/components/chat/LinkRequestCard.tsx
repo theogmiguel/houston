@@ -35,6 +35,8 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { LinkAccessPicker } from "../settings/LinkAccessPicker";
 import { ANOTHER_ADDRESS, LinkMachineBadge } from "../settings/LinkMachineSelect";
 import { Button } from "../ui/button";
+import { ComposerActionPill } from "../ui/composer-action-pill";
+import { ComposerRequestCard } from "../ui/composer-request-card";
 import { Dialog } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
@@ -113,46 +115,45 @@ function PendingLinkRequest(props: {
   };
 
   return (
-    <div
-      data-v2-item-type={item.type}
-      className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/60 bg-card p-4"
-    >
-      <div className="flex min-w-0 flex-col gap-1">
-        <p className="text-sm font-medium text-foreground">
-          {picksMachine(item)
+    <div data-v2-item-type={item.type} className="min-w-0">
+      <ComposerRequestCard
+        icon={<LinkIcon aria-hidden className="text-muted-foreground" />}
+        wrapTitle
+        title={
+          picksMachine(item)
             ? t("Link a machine to this environment")
-            : t("Link {target} to this environment", { target })}
-        </p>
+            : t("Link {target} to this environment", { target })
+        }
+        footnote={
+          canAnswer ? null : (
+            <p className="text-xs text-muted-foreground">
+              {t("Only a session that manages access here can answer this.")}
+            </p>
+          )
+        }
+        actions={
+          canAnswer ? (
+            <>
+              <ComposerActionPill tone="quiet" disabled={declining} onClick={() => void decline()}>
+                {t("Decline")}
+              </ComposerActionPill>
+              <ComposerActionPill disabled={declining} onClick={() => setOpen(true)}>
+                {picksMachine(item) ? t("Choose machine…") : t("Review link…")}
+              </ComposerActionPill>
+            </>
+          ) : null
+        }
+      >
         {item.reason.trim() ? <p className="text-sm text-muted-foreground">{item.reason}</p> : null}
         {item.label !== undefined && item.url !== undefined ? (
           <p className="truncate text-xs text-muted-foreground/80">{item.url}</p>
         ) : null}
-      </div>
-      {error !== null ? (
-        <p role="alert" className="text-xs text-destructive">
-          {error}
-        </p>
-      ) : null}
-      {canAnswer ? (
-        <div className="flex min-w-0 items-center justify-end gap-2">
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost-muted"
-            disabled={declining}
-            onClick={() => void decline()}
-          >
-            {t("Decline")}
-          </Button>
-          <Button type="button" size="xs" disabled={declining} onClick={() => setOpen(true)}>
-            {picksMachine(item) ? t("Choose machine…") : t("Review link…")}
-          </Button>
-        </div>
-      ) : (
-        <p className="text-xs text-muted-foreground">
-          {t("Only a session that manages access here can answer this.")}
-        </p>
-      )}
+        {error !== null ? (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        ) : null}
+      </ComposerRequestCard>
       <LinkRequestDialog
         environmentId={props.environmentId}
         item={item}
@@ -419,7 +420,7 @@ function LinkRequestDialog(props: {
                         />
                         <span className="block text-xs text-muted-foreground">
                           {t(
-                            "Create a link on {target}: Settings → Connections → Create link, then paste its code here.",
+                            "Create a link on {target}: Settings → Connections → Access → Create link, then paste its code here.",
                             { target: targetName },
                           )}
                         </span>
@@ -433,7 +434,7 @@ function LinkRequestDialog(props: {
             {useExisting ? (
               <p className="text-xs text-muted-foreground">
                 {t(
-                  "This environment is already linked to {target}. The agent can use that link as it is; change its access in Settings → Connections.",
+                  "This environment is already linked to {target}. The agent can use that link as it is; change its access in Settings → Connections → Machines.",
                   { target: targetName },
                 )}
               </p>

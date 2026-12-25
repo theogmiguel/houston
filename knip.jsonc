@@ -30,6 +30,9 @@
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         "knip-schemas.ts",
+        // Run by hand (docs/operations/development.md); it has the server spawn the agent by path.
+        "measure-app.ts",
+        "measure-app/agent.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
         "setup-worktree.ts",

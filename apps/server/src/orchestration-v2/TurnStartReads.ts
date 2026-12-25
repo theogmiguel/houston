@@ -4,7 +4,10 @@ import {
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type ProviderThreadId,
@@ -258,4 +261,158 @@ export function relatedProviderThreadIdsOf(
   return routableSubagents.flatMap((subagent) =>
     subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
   );
+}
+
+/** Root provider threads with a native conversation; account commands target the last one used. */
+export function nativeRootThreadsOf(
+  providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>,
+): ReadonlyMap<ProviderThreadId, OrchestrationV2ProviderThread> {
+  return new Map(
+    providerThreads
+      .filter((thread) => thread.ownerNodeId === null && thread.nativeThreadRef !== null)
+      .map((thread) => [thread.id, thread]),
+  );
+}
+
+/** The latest earlier run on one of the native threads. */
+export function previousNativeRunFor({
+  runs,
+  run,
+  nativeThreads,
+}: {
+  runs: ReadonlyArray<OrchestrationV2Run>;
+  run: Pick<OrchestrationV2Run, "ordinal">;
+  nativeThreads: ReadonlyMap<ProviderThreadId, unknown>;
+}): OrchestrationV2Run | undefined {
+  return runs.reduce<OrchestrationV2Run | undefined>(
+    (previous, candidate) =>
+      candidate.ordinal < run.ordinal &&
+      candidate.providerThreadId !== null &&
+      nativeThreads.has(candidate.providerThreadId) &&
+      (previous === undefined || candidate.ordinal > previous.ordinal)
+        ? candidate
+        : previous,
+    undefined,
+  );
+}
+
+export function hasEarlierRun(
+  runs: ReadonlyArray<OrchestrationV2Run>,
+  run: Pick<OrchestrationV2Run, "ordinal">,
+): boolean {
+  return runs.some((previous) => previous.ordinal < run.ordinal);
+}
+
+/** The latest earlier run that started on this provider thread. */
+export function previousStartedRunOn({
+  runs,
+  run,
+  providerThreadId,
+}: {
+  runs: ReadonlyArray<OrchestrationV2Run>;
+  run: Pick<OrchestrationV2Run, "ordinal">;
+  providerThreadId: ProviderThreadId;
+}): OrchestrationV2Run | undefined {
+  return runs.findLast(
+    (source) =>
+      source.ordinal < run.ordinal &&
+      source.startedAt !== null &&
+      source.providerThreadId === providerThreadId,
+  );
+}
+
+/** Earlier failed or interrupted runs on this provider thread that never reached the provider. */
+export function missedRunsFor({
+  runs,
+  run,
+  providerThreadId,
+  providerTurns,
+}: {
+  runs: ReadonlyArray<OrchestrationV2Run>;
+  run: Pick<OrchestrationV2Run, "ordinal">;
+  providerThreadId: ProviderThreadId;
+  providerTurns: ReadonlyArray<Pick<OrchestrationV2ProviderTurn, "runAttemptId">>;
+}): ReadonlyArray<OrchestrationV2Run> {
+  const deliveredAttemptIds = new Set(providerTurns.map((turn) => turn.runAttemptId));
+  return runs.filter(
+    (source) =>
+      source.ordinal < run.ordinal &&
+      source.providerThreadId === providerThreadId &&
+      (source.status === "failed" || source.status === "interrupted") &&
+      !deliveredAttemptIds.has(source.activeAttemptId),
+  );
+}
+
+/** Attempts on this provider thread the provider accepted, split by the native thread they reached. */
+export function acceptedInputFor({
+  attempts,
+  providerTurns,
+  providerThreadId,
+  nativeThreadId,
+}: {
+  attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
+  providerTurns: ReadonlyArray<Pick<OrchestrationV2ProviderTurn, "runAttemptId">>;
+  providerThreadId: ProviderThreadId;
+  nativeThreadId: string | null | undefined;
+}) {
+  const deliveredAttemptIds = new Set(providerTurns.map((turn) => turn.runAttemptId));
+  const accepted = attempts.filter(
+    (source) => source.providerThreadId === providerThreadId && deliveredAttemptIds.has(source.id),
+  );
+  return {
+    nativeInputRunIds: new Set(
+      accepted
+        .filter(
+          (source) =>
+            source.nativeThreadId !== undefined && source.nativeThreadId === nativeThreadId,
+        )
+        .map((source) => source.runId),
+    ),
+    legacyInputRunIds: new Set(
+      accepted
+        .filter((source) => source.nativeThreadId === undefined)
+        .map((source) => source.runId),
+    ),
+    recordsNativeThreads: accepted.some((source) => source.nativeThreadId !== undefined),
+  };
+}
+
+export function lastTurnOrdinalOn(
+  providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>,
+  providerThreadId: ProviderThreadId,
+): number {
+  return Math.max(
+    0,
+    ...providerTurns
+      .filter((turn) => turn.providerThreadId === providerThreadId)
+      .map((turn) => turn.ordinal),
+  );
+}
+
+/** Turns stored as running on a provider thread whose run ended without completing. */
+export function selectAbandonedTurns(input: {
+  readonly projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">;
+  readonly providerThreadId: ProviderThreadId;
+  readonly beforeRunOrdinal: number;
+}) {
+  const { runs, attempts, providerTurns } = input.projection;
+  const endedRuns = new Map(
+    runs
+      .filter(
+        (run) =>
+          run.ordinal < input.beforeRunOrdinal &&
+          (run.status === "failed" ||
+            run.status === "interrupted" ||
+            run.status === "cancelled" ||
+            run.status === "rolled_back"),
+      )
+      .map((run) => [run.id, run] as const),
+  );
+  return providerTurns.flatMap((turn) => {
+    if (turn.providerThreadId !== input.providerThreadId || turn.status !== "running") return [];
+    const attempt = attempts.find((candidate) => candidate.id === turn.runAttemptId);
+    const run = attempt === undefined ? undefined : endedRuns.get(attempt.runId);
+    if (attempt === undefined || run === undefined || turn.nodeId !== attempt.rootNodeId) return [];
+    return [{ turn, run }];
+  });
 }

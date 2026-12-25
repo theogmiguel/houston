@@ -51,6 +51,7 @@ import * as OrchestrationHttp from "./http.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
 
 const decodeBounded = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.toCodecJson(OrchestrationV2ThreadBoundedSnapshot)),
@@ -605,6 +606,29 @@ it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
             boundedSnapshotProjection(decodeBounded(compactBody)),
           );
         }),
+    );
+
+    it.effect("HTTP: history pages carry the page's checkpoints through the ID table", () =>
+      withHttp(async (get) => {
+        const cursor = encodeThreadHistoryCursor({
+          snapshotSequence: 0,
+          sourceThreadId: BODIES,
+          sourceItemId: TurnItemId.make(`turn-item:${BODIES}:checkpoint`),
+          position: 3,
+        });
+        const base = `/api/orchestration/threads/${encodeURIComponent(BODIES)}/history?cursor=${encodeURIComponent(cursor)}`;
+        const plainBody = await (await get(base)).text();
+        const tableBody = await (await get(`${base}&compactIds=1`)).text();
+        const plain = decodeHistoryPage(plainBody);
+        assert.deepStrictEqual(decodeHistoryPage(tableBody), plain);
+        assert.isAbove(plain.items.length, 0);
+        assert.isArray(plain.checkpoints);
+        assert.include(
+          (plain.checkpoints ?? []).map((checkpoint) => String(checkpoint.id)),
+          `checkpoint:${BODIES}`,
+        );
+        assert.isArray(JSON.parse(tableBody).ids);
+      }),
     );
 
     it.effect(

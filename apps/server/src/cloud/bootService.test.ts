@@ -229,6 +229,9 @@ const makeHarness = Effect.fn("test.make_boot_service_harness")(function* (
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("boot service install", (it) => {
+  // A boot service exists only on Linux and macOS; these compare the unit and plist paths it writes.
+  const serviceTest = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
+
   it.effect(
     "fails before installing files or validating a runtime when lingering needs an administrator",
     () =>
@@ -320,7 +323,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("boot service ins
     }),
   );
 
-  it.effect("installs, reports current state, and uninstalls", () =>
+  serviceTest("installs, reports current state, and uninstalls", () =>
     Effect.gen(function* () {
       const { service, fs, statePath, timeouts, runtime } = yield* makeHarness();
       const plan = yield* service.install();
@@ -467,51 +470,53 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("boot service ins
     }),
   );
 
-  it.effect.each(["linux", "darwin"] as const)(
-    "install with start=false rewrites files, preserves service.env, and marks a restart pending on %s",
-    (platform) =>
-      Effect.gen(function* () {
-        const { service, fs, baseDir, statePath, commands, makeService } =
-          yield* makeHarness(platform);
-        const path = yield* Path.Path;
-        const envPath = path.join(baseDir, SERVICE_ENV_FILE);
-        const envBytes = new TextEncoder().encode(
-          '# user configuration\r\nHOUSTON_TOKEN="literal $HOME # token"',
-        );
-        yield* fs.writeFile(envPath, envBytes);
-        yield* service.install();
-        expect(new Uint8Array(yield* fs.readFile(envPath))).toEqual(envBytes);
-        yield* service.install();
-        expect(new Uint8Array(yield* fs.readFile(envPath))).toEqual(envBytes);
-        commands.length = 0;
+  for (const platform of ["linux", "darwin"] as const) {
+    serviceTest(
+      `install with start=false rewrites files, preserves service.env, and marks a restart pending on ${platform}`,
+      () =>
+        Effect.gen(function* () {
+          const { service, fs, baseDir, statePath, commands, makeService } =
+            yield* makeHarness(platform);
+          const path = yield* Path.Path;
+          const envPath = path.join(baseDir, SERVICE_ENV_FILE);
+          const envBytes = new TextEncoder().encode(
+            '# user configuration\r\nHOUSTON_TOKEN="literal $HOME # token"',
+          );
+          yield* fs.writeFile(envPath, envBytes);
+          yield* service.install();
+          expect(new Uint8Array(yield* fs.readFile(envPath))).toEqual(envBytes);
+          yield* service.install();
+          expect(new Uint8Array(yield* fs.readFile(envPath))).toEqual(envBytes);
+          commands.length = 0;
 
-        const newer = yield* makeService(undefined, "1.2.4");
-        const plan = yield* newer.install({ start: false });
-        expect(new Uint8Array(yield* fs.readFile(envPath))).toEqual(envBytes);
+          const newer = yield* makeService(undefined, "1.2.4");
+          const plan = yield* newer.install({ start: false });
+          expect(new Uint8Array(yield* fs.readFile(envPath))).toEqual(envBytes);
 
-        expect(parseServiceState(yield* fs.readFileString(statePath))).toEqual({
-          protocol: SERVICE_LAUNCHER_PROTOCOL,
-          activeVersion: "1.2.4",
-        });
-        expect(yield* fs.readFileString(plan.unitPath)).toContain("versions/1.2.4/houston");
-        expect(
-          commands.filter(
-            (command) =>
-              /^(systemctl|launchctl) /.test(command) && !command.includes("show-environment"),
-          ),
-        ).toEqual([]);
-        const status = yield* newer.status;
-        expect(status.current).toBe(false);
-        expect(status.problems).toContain("restart-pending");
+          expect(parseServiceState(yield* fs.readFileString(statePath))).toEqual({
+            protocol: SERVICE_LAUNCHER_PROTOCOL,
+            activeVersion: "1.2.4",
+          });
+          expect(yield* fs.readFileString(plan.unitPath)).toContain("versions/1.2.4/houston");
+          expect(
+            commands.filter(
+              (command) =>
+                /^(systemctl|launchctl) /.test(command) && !command.includes("show-environment"),
+            ),
+          ).toEqual([]);
+          const status = yield* newer.status;
+          expect(status.current).toBe(false);
+          expect(status.problems).toContain("restart-pending");
 
-        commands.length = 0;
-        expect(yield* newer.restart).toBe("restarted");
-        expect((yield* newer.status).problems).not.toContain("restart-pending");
-        expect((yield* newer.status).current).toBe(true);
-      }),
-  );
+          commands.length = 0;
+          expect(yield* newer.restart).toBe("restarted");
+          expect((yield* newer.status).problems).not.toContain("restart-pending");
+          expect((yield* newer.status).current).toBe(true);
+        }),
+    );
+  }
 
-  it.effect("install with start=false keeps the marker when a later write fails", () =>
+  serviceTest("install with start=false keeps the marker when a later write fails", () =>
     Effect.gen(function* () {
       const { service, fs, statePath, makeService } = yield* makeHarness();
       const path = yield* Path.Path;
@@ -629,7 +634,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("boot service ins
     }),
   );
 
-  it.effect("hands the whole install to systemd without changing the running service", () =>
+  serviceTest("hands the whole install to systemd without changing the running service", () =>
     Effect.gen(function* () {
       const { fs, commands, invocations, control, makeService } = yield* makeHarness();
       const path = yield* Path.Path;
@@ -836,7 +841,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("boot service ins
   );
 
   // regression: #17532
-  it.effect("puts the runtime an update installs on the launch agent PATH", () =>
+  serviceTest("puts the runtime an update installs on the launch agent PATH", () =>
     Effect.gen(function* () {
       const { makeService, fs, baseDir, runtime } = yield* makeHarness("darwin");
       const path = yield* Path.Path;

@@ -1,16 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
-
-import { SettingsPageContainer } from "../components/settings/settingsLayout";
-import { UsagePage } from "../components/usage/UsagePage";
-
-function SettingsUsageRoute() {
-  return (
-    <SettingsPageContainer width="wide" className="gap-7 px-6 pt-4 pb-16 sm:px-8">
-      <UsagePage embedded />
-    </SettingsPageContainer>
-  );
-}
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
 export const Route = createFileRoute("/_chat/settings/usage")({
-  component: SettingsUsageRoute,
+  beforeLoad: ({ location }) => {
+    throw redirect({ to: "/usage", hash: location.hash, replace: true });
+  },
 });

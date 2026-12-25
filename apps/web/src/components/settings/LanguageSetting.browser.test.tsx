@@ -13,25 +13,22 @@ import "~/index.css";
 import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { render } from "../../../test/render";
-import { SidebarProvider } from "../ui/sidebar";
-import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
-import { GeneralSettingsPanel } from "./SettingsPanels";
-import { SettingsSidebarNav } from "./SettingsSidebarNav";
+import { WindowSection } from "./tabs/app/WindowSection";
 import { SettingsScopeProvider } from "./SettingsScopeContext";
 import { validateSettingsScopeSearch } from "./settingsScope";
 
-async function mountGeneral() {
+async function mountWindow() {
   const route = createRootRoute({
     validateSearch: validateSettingsScopeSearch,
     component: () => (
       <SettingsScopeProvider search={route.useSearch()} onChange={() => {}}>
-        <GeneralSettingsPanel />
+        <WindowSection />
       </SettingsScopeProvider>
     ),
   });
   const router = createRouter({
     routeTree: route,
-    history: createMemoryHistory({ initialEntries: ["/settings/general"] }),
+    history: createMemoryHistory({ initialEntries: ["/settings/app"] }),
   });
   await router.load();
   return render(
@@ -40,10 +37,6 @@ async function mountGeneral() {
     </RegistryContext.Provider>,
     { router: false },
   );
-}
-
-function headings(container: HTMLElement): string[] {
-  return [...container.querySelectorAll("h2, h3")].map((node) => node.textContent?.trim() ?? "");
 }
 
 /**
@@ -64,9 +57,8 @@ describe("Language setting", () => {
   it("shows English with the current value by default", async () => {
     using _settings = savedSettings("en");
     await page.viewport(1440, 900);
-    await using screen = await mountGeneral();
+    await using _screen = await mountWindow();
 
-    expect(headings(screen.container)).toContain("Language");
     await expect
       .element(page.getByRole("combobox", { name: "Language" }))
       .toHaveTextContent("English");
@@ -75,14 +67,14 @@ describe("Language setting", () => {
   it("re-renders translated labels as soon as Português (Brasil) is chosen", async () => {
     using _settings = savedSettings("en");
     await page.viewport(1440, 900);
-    await using screen = await mountGeneral();
-    expect(headings(screen.container)).toContain("Display");
+    await using screen = await mountWindow();
+    await expect.element(screen.getByText("Time format", { exact: true })).toBeVisible();
 
     await page.getByRole("combobox", { name: "Language" }).click();
     await page.getByRole("option", { name: "Português (Brasil)" }).click();
 
-    await expect.poll(() => headings(screen.container)).toContain("Exibição");
-    expect(headings(screen.container)).not.toContain("Display");
+    await expect.element(screen.getByText("Formato de hora", { exact: true })).toBeVisible();
+    expect(screen.getByText("Time format", { exact: true }).query()).toBeNull();
     expect(getClientSettings().language).toBe("pt-BR");
     await expect
       .element(page.getByRole("combobox", { name: "Idioma" }))
@@ -92,30 +84,8 @@ describe("Language setting", () => {
   it("renders English text for a saved language it has no catalogue for", async () => {
     using _settings = savedSettings("klingon");
     await page.viewport(1440, 900);
-    await using screen = await mountGeneral();
+    await using screen = await mountWindow();
 
-    expect(headings(screen.container)).toContain("Display");
-  });
-});
-
-describe("Language setting on the Settings navigation", () => {
-  it("translates section labels and the breadcrumb, and searches by the translated title", async () => {
-    using _settings = savedSettings("pt-BR");
-    await page.viewport(1440, 900);
-    await using screen = await render(
-      <SidebarProvider>
-        <SettingsSidebarNav pathname="/settings/general" />
-        <SettingsBreadcrumb pathname="/settings/general" />
-      </SidebarProvider>,
-      { router: "/settings/general" },
-    );
-
-    const text = () => screen.container.textContent ?? "";
-    expect(text()).toContain("Aparência");
-    expect(text()).toContain("Configurações");
-    expect(text()).not.toContain("Appearance");
-
-    await page.getByRole("combobox", { name: "Buscar configurações" }).fill("idioma");
-    await expect.element(page.getByRole("option", { name: /^Idioma\s*Geral/ })).toBeVisible();
+    await expect.element(screen.getByText("Time format", { exact: true })).toBeVisible();
   });
 });

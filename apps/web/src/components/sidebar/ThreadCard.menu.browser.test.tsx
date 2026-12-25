@@ -194,6 +194,7 @@ describe("ThreadCard thread menu", () => {
         "Close thread",
         "Hold",
         "Rename thread",
+        "Auto-close behavior",
         "Mark unread",
         "Copy",
         "Archive thread",
