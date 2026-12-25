@@ -577,6 +577,19 @@ export function LayoutDropPill({ style, children }: { style: CSSProperties; chil
   );
 }
 
+// Right of and below the pointer, clear of the grabbing cursor's 16px glyph, and this far
+// inside the window's edges when the pointer is near them.
+const DRAG_GHOST_OFFSET_X = 18;
+const DRAG_GHOST_OFFSET_Y = 12;
+const DRAG_GHOST_EDGE_INSET = 8;
+
+/** Keeps the chip inside the window at the right and bottom edges, using its own size. */
+function dragGhostTransform(point: { x: number; y: number }): string {
+  const x = `max(${DRAG_GHOST_EDGE_INSET}px, min(calc(${point.x}px + ${DRAG_GHOST_OFFSET_X}px), calc(100vw - 100% - ${DRAG_GHOST_EDGE_INSET}px)))`;
+  const y = `max(${DRAG_GHOST_EDGE_INSET}px, min(calc(${point.y}px + ${DRAG_GHOST_OFFSET_Y}px), calc(100vh - 100% - ${DRAG_GHOST_EDGE_INSET}px)))`;
+  return `translate(${x}, ${y})`;
+}
+
 /** The raised chip beside the pointer that names what is being dragged. */
 export function LayoutDragGhost({
   point,
@@ -586,8 +599,7 @@ export function LayoutDragGhost({
   point: { x: number; y: number };
   children: ReactNode;
 }) {
-  // Right of and below the pointer, clear of the grabbing cursor's 16px glyph.
-  const style = { transform: `translate(${point.x + 18}px, ${point.y + 12}px)` };
+  const style = { transform: dragGhostTransform(point) };
   return (
     <div
       aria-hidden

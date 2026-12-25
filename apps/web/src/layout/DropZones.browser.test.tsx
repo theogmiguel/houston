@@ -67,6 +67,22 @@ describe("drag overlay", () => {
     expect(getComputedStyle(ghost).transform).not.toBe("none");
   });
 
+  it("keeps the chip inside the window at the right and bottom edges", async () => {
+    using _layout = openLayout();
+    await using _screen = await render(<Scene />, { router: false });
+    const margin = 8;
+    await act(() => moveLayoutDrag(SOURCE, { x: window.innerWidth - 3, y: 24 }));
+    const ghost = overlay()!.querySelector<HTMLElement>("[data-layout-drag-ghost]")!;
+    let box = ghost.getBoundingClientRect();
+    expect(box.right).toBeLessThanOrEqual(window.innerWidth - margin + 1);
+    expect(box.left).toBeGreaterThanOrEqual(margin - 1);
+
+    await act(() => moveLayoutDrag(SOURCE, { x: 320, y: window.innerHeight - 3 }));
+    box = ghost.getBoundingClientRect();
+    expect(box.bottom).toBeLessThanOrEqual(window.innerHeight - margin + 1);
+    expect(box.top).toBeGreaterThanOrEqual(margin - 1);
+  });
+
   it("keeps the chip and draws no destination while the sidebar has the drag", async () => {
     using _layout = openLayout();
     await using _screen = await render(<Scene />, { router: false });
