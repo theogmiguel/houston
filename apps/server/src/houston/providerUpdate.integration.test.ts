@@ -58,11 +58,19 @@ const recordingDatabase = (recording: Recording) =>
     }),
   ).pipe(Layer.provideMerge(SqlitePersistence.layerMemory));
 
-// Stop races the events still queued. A pause after each event lets both replays store the same
-// ones first; the length is far above the few scheduler turns a write takes.
-const letEventLand = Effect.gen(function* () {
-  for (let turn = 0; turn < 30; turn++) yield* Effect.yieldNow;
-});
+/**
+ * Waits until the session hands over no event for 300 scheduler turns, far above the few that
+ * storing one takes.
+ */
+const eventsLanded = (handedOver: () => number) =>
+  Effect.gen(function* () {
+    for (let quiet = 0, seen = handedOver(); quiet < 300; quiet++) {
+      yield* Effect.yieldNow;
+      if (handedOver() === seen) continue;
+      seen = handedOver();
+      quiet = 0;
+    }
+  });
 
 const withEvents = <Transcript extends ProviderReplayTranscript, Error>(
   harness: OrchestratorV2ProviderReplayHarness<Transcript, Error>,
@@ -80,13 +88,26 @@ const withEvents = <Transcript extends ProviderReplayTranscript, Error>(
               ...adapter,
               openSession: (input) =>
                 adapter.openSession(input).pipe(
-                  Effect.map((runtime) => ({
-                    ...runtime,
-                    events: runtime.events.pipe(
-                      Stream.map(map),
-                      Stream.tap(() => letEventLand),
-                    ),
-                  })),
+                  Effect.map((runtime) => {
+                    let handedOver = 0;
+                    const landed = eventsLanded(() => handedOver);
+                    return {
+                      ...runtime,
+                      events: runtime.events.pipe(
+                        Stream.map((event) => {
+                          handedOver++;
+                          return map(event);
+                        }),
+                      ),
+                      // A stop and the session's events are stored by two workers that race. Both
+                      // replays must store them in one order, so each waits for the other here.
+                      interruptTurn: (stop) =>
+                        landed.pipe(
+                          Effect.andThen(runtime.interruptTurn(stop)),
+                          Effect.tap(() => landed),
+                        ),
+                    };
+                  }),
                 ),
             })),
           ),

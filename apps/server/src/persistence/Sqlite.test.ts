@@ -11,13 +11,16 @@ import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
 
 import { HOUSTON_BUILD_MIGRATION_IDS } from "../houston/migrations.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 import { BUILD_MIGRATION_HEAD } from "./databaseMigrationHead.ts";
+import { databaseFileLayer } from "../testUtils/databaseFile.ts";
 
 const workers = vi.hoisted((): Array<NodeWorkerThreads.Worker> => []);
 
@@ -328,3 +331,25 @@ it.effect("refuses a CLI database that lacks a Houston migration this build need
     Effect.ensuring(Effect.sync(() => NodeFS.rmSync(tempDir, { recursive: true, force: true }))),
   );
 });
+
+it.effect("a test's database file writes with the server's journal and sync settings", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "houston-sqlite-write-",
+    });
+    const settings = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      return [yield* sql`PRAGMA journal_mode`, yield* sql`PRAGMA synchronous`];
+    });
+    const server = yield* settings.pipe(
+      Effect.provide(SqlitePersistence.layerFromPath(path.join(directory, "server.sqlite"))),
+    );
+    const test = yield* settings.pipe(
+      Effect.provide(databaseFileLayer(path.join(directory, "test.sqlite"))),
+    );
+    assert.deepStrictEqual(server, [[{ journal_mode: "wal" }], [{ synchronous: 1 }]]);
+    assert.deepStrictEqual(test, server);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
