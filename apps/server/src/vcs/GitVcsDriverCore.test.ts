@@ -6117,6 +6117,65 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
   });
 
   describe("commit context", () => {
+    it.effect.each(["merge", "rebase"])(
+      "refuses to commit conflict markers during a %s, and commits once they are gone",
+      (operation) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            const { initialBranch } = yield* initRepoWithCommit(cwd);
+            const driver = yield* GitVcsDriver.GitVcsDriver;
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const commitAll = (message: string) =>
+              git(cwd, ["add", "-A"]).pipe(Effect.andThen(git(cwd, ["commit", "-qm", message])));
+            yield* writeTextFile(cwd, "a.txt", "base\n");
+            yield* writeTextFile(cwd, "gone.txt", "base\n");
+            yield* commitAll("base");
+            yield* git(cwd, ["switch", "-qc", "other"]);
+            yield* writeTextFile(cwd, "a.txt", "theirs\n");
+            yield* writeTextFile(cwd, "gone.txt", "changed\n");
+            yield* commitAll("theirs");
+            yield* git(cwd, ["switch", "-q", initialBranch]);
+            yield* writeTextFile(cwd, "a.txt", "ours\n");
+            yield* git(cwd, ["rm", "-q", "gone.txt"]);
+            yield* commitAll("ours");
+            yield* git(cwd, [operation, "other"]).pipe(Effect.flip);
+            yield* writeTextFile(cwd, "new.txt", "new\n");
+
+            const state = git(cwd, ["status", "--porcelain"]).pipe(
+              Effect.zip(git(cwd, ["ls-files", "--stage"])),
+              Effect.zip(fileSystem.readFileString(path.join(cwd, "a.txt"))),
+            );
+            const before = yield* state;
+            const attempts: ReadonlyArray<Effect.Effect<void, GitCommandError>> = [
+              driver.prepareCommitContext(cwd).pipe(Effect.asVoid),
+              driver.commit(cwd, "finish", "", { stage: {} }).pipe(Effect.asVoid),
+              driver.prepareCommitContext(cwd, ["new.txt"]).pipe(Effect.asVoid),
+              // A merge refuses selected files before this; a rebase reset them away.
+              ...(operation === "rebase"
+                ? [
+                    driver
+                      .commit(cwd, "finish", "", { stage: { filePaths: ["new.txt"] } })
+                      .pipe(Effect.asVoid),
+                  ]
+                : []),
+            ];
+            for (const attempt of attempts) {
+              const refused = yield* attempt.pipe(Effect.flip);
+              assert.include(refused.detail, "conflict markers first in: a.txt.");
+            }
+            assert.deepEqual(yield* state, before);
+
+            // Resolved on disk and not staged. The modify/delete conflict never had markers.
+            yield* writeTextFile(cwd, "a.txt", "resolved\n");
+            yield* driver.commit(cwd, "finish", "", { stage: {} });
+            assert.equal(yield* git(cwd, ["show", "HEAD:a.txt"]), "resolved");
+            assert.equal(yield* git(cwd, ["show", "HEAD:gone.txt"]), "changed");
+          }),
+        ).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect("prepares source patches without running textconv", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
