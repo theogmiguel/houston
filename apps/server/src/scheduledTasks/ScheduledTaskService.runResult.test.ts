@@ -282,11 +282,7 @@ const limitMessage = "Usage limit reached";
 type Harness = Effect.Success<typeof harness>;
 
 /** Ends the run on a usage limit, with the thread reading as Houston leaves it then. */
-const hitLimit = (
-  { runs, shell }: Harness,
-  index: number,
-  reset: string | null = resetAt,
-) => {
+const hitLimit = ({ runs, shell }: Harness, index: number, reset: string | null = resetAt) => {
   const run = runs[index]!;
   Object.assign(run, {
     status: "failed",
@@ -320,7 +316,10 @@ const limitedTask = (options: {
 
 const badge = Effect.map(stored, (task) => [task.lastRunStatus, task.lastRunError]);
 
-const resumeAfterReset = ({ runs, shell }: Harness, key: "usageLimit" | "restart" = "usageLimit") => {
+const resumeAfterReset = (
+  { runs, shell }: Harness,
+  key: "usageLimit" | "restart" = "usageLimit",
+) => {
   const source = runs.at(-1)!.id;
   runs.push({
     id: `run:${runs.length + 1}`,

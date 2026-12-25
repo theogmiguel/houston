@@ -123,9 +123,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
-import {
-  failedRunLimitWait,
-} from "../orchestration-v2/usageLimitRecovery.ts";
+import { failedRunLimitWait } from "../orchestration-v2/usageLimitRecovery.ts";
 import {
   projectFolderReach,
   unreachableFoldersReason,
