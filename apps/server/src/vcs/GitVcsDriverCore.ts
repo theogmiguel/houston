@@ -3690,6 +3690,76 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     );
 
+  /** Whether restoring `from` would replace something on disk other than the renamed `to`. */
+  const renameSourceIsTaken = Effect.fn("renameSourceIsTaken")(function* (
+    root: string,
+    from: string,
+    to: string,
+  ) {
+    const isLink = (target: string) =>
+      fileSystem.readLink(target).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+    // Git replaces a file or link standing where a parent folder belongs.
+    const segments = from.split("/");
+    for (let depth = 1; depth < segments.length; depth++) {
+      const parent = segments.slice(0, depth).join("/");
+      if (parent === to) return false;
+      const absolute = path.join(root, parent);
+      if (yield* isLink(absolute)) return true;
+      const info = yield* fileSystem.stat(absolute).pipe(Effect.orElseSucceed(() => null));
+      if (info === null) return false;
+      if (info.type !== "Directory") return true;
+    }
+    const absolute = path.join(root, from);
+    if (yield* isLink(absolute)) return true;
+    if (!(yield* fileSystem.exists(absolute).pipe(Effect.orElseSucceed(() => true)))) return false;
+    // A rename that only changes case finds the new file under the old name.
+    if (from.toLowerCase() !== to.toLowerCase()) return true;
+    const names = yield* fileSystem
+      .readDirectory(path.dirname(absolute))
+      .pipe(Effect.orElseSucceed(() => [path.basename(absolute)]));
+    return names.includes(path.basename(absolute));
+  });
+
+  /**
+   * The old paths of the staged renames among `paths`, so discarding one brings the file back.
+   * Refuses when something else now sits at an old path.
+   */
+  const stagedRenameSources = Effect.fn("stagedRenameSources")(function* (
+    operation: string,
+    root: string,
+    paths: ReadonlyArray<string>,
+  ) {
+    const sources = new Map<string, string>();
+    if (paths.length === 0) return sources;
+    // The whole index: a pathspec naming the new path alone would hide the rename.
+    const fields = (yield* runGitStdout(operation, root, [
+      "diff",
+      "--cached",
+      "--name-status",
+      "-z",
+      "--find-renames",
+      "-l0",
+      "--diff-filter=R",
+    ])).split("\0");
+    for (let index = 0; index + 2 < fields.length; index += 3) {
+      const [from, to] = [fields[index + 1]!, fields[index + 2]!];
+      if (!paths.includes(to)) continue;
+      if (yield* renameSourceIsTaken(root, from, to)) {
+        return yield* new GitCommandError({
+          operation,
+          command: "git restore",
+          cwd: root,
+          detail: `Discarding the rename of '${from}' to '${to}' would overwrite what is at '${from}' now. Move it away, then try again.`,
+        });
+      }
+      sources.set(to, from);
+    }
+    return sources;
+  });
+
   const discardFiles: GitVcsDriver.GitVcsDriver["Service"]["discardFiles"] = Effect.fn(
     "discardFiles",
   )(function* (cwd, files) {
@@ -3723,6 +3793,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             cause,
           }),
       ),
+    );
+    const renamedFrom = yield* stagedRenameSources(
+      operation,
+      root,
+      files.filter((file) => file.kind === "staged").map((file) => file.path),
     );
     for (const file of files) {
       if (file.kind === "untracked") {
@@ -3768,14 +3843,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { fallbackErrorDetail: `git clean failed for the untracked path '${file.path}'` },
         );
       } else {
-        yield* executeGit(
-          operation,
-          root,
-          file.kind === "staged"
-            ? ["--literal-pathspecs", "restore", "--staged", "--worktree", "--", file.path]
-            : ["--literal-pathspecs", "restore", "--", file.path],
-          { fallbackErrorDetail: "git restore failed" },
-        );
+        const source = renamedFrom.get(file.path);
+        // One name at a time, the new one first: names differing only in case are one file.
+        for (const target of source === undefined ? [file.path] : [file.path, source]) {
+          yield* executeGit(
+            operation,
+            root,
+            file.kind === "staged"
+              ? ["--literal-pathspecs", "restore", "--staged", "--worktree", "--", target]
+              : ["--literal-pathspecs", "restore", "--", target],
+            { fallbackErrorDetail: "git restore failed" },
+          );
+        }
       }
     }
   });
