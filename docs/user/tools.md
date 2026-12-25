@@ -42,8 +42,9 @@ servers, because they must not reach the network or change anything. Say so inst
 assuming a server is available there.
 
 In a read-only Codex thread, Codex's plugins and apps are off as well. Such a thread does not
-start when Houston cannot list Codex's servers, or when your Codex configuration has its own
-server called `houston` or `houston-direct`: rename or remove that server.
+start when Houston cannot list Codex's servers: check that your Codex configuration is valid. A
+planner, a reviewer or a read-only workflow step also does not start when that configuration has
+its own server called `houston`: rename or remove that server.
 
 ### Sign-in
 

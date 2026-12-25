@@ -1720,13 +1720,18 @@ export function makeCodexAppServerProtocolLogger(input: {
  * decoded frames need this: raw ones are never persisted.
  */
 function makeCodexConfigurationRedactor() {
-  const configReads = new Set<unknown>();
+  // The client matches a reply by `String(id)`, whatever type Codex answers with.
+  const configReads = new Set<string>();
   return <E extends { readonly direction: string; readonly payload: unknown }>(event: E): E => {
     const message = event.payload;
+    // The client rejects a batch, but only after it is logged.
+    if (event.direction === "incoming" && Array.isArray(message)) {
+      return { ...event, payload: "[REDACTED]" };
+    }
     if (!isRecord(message)) return event;
     const { id, method, params } = message;
     if (event.direction === "outgoing") {
-      if (method === "config/read") configReads.add(id);
+      if (method === "config/read") configReads.add(String(id));
       if (
         (method === "thread/start" || method === "thread/resume" || method === "thread/fork") &&
         isRecord(params) &&
@@ -1735,7 +1740,7 @@ function makeCodexConfigurationRedactor() {
         const config = redactCodexMcpTransports(params.config);
         return { ...event, payload: { ...message, params: { ...params, config } } };
       }
-    } else if (method === undefined && configReads.has(id)) {
+    } else if (method === undefined && configReads.has(String(id))) {
       // An error reply can quote the file it failed to read.
       const { result, error } = message;
       return {
@@ -7414,7 +7419,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               Effect.withTracerEnabled(false),
               Effect.timeout("10 seconds"),
               Effect.mapError(() =>
-                refuse("Houston could not list the MCP servers Codex would load for it."),
+                refuse(
+                  "Houston could not list the MCP servers Codex would load for it. Check that your Codex configuration is valid, then try again.",
+                ),
               ),
             );
           const servers = configured.config.mcp_servers;

@@ -474,6 +474,8 @@ describe("CodexAdapterV2 read-only MCP servers", () => {
     readonly file?: Table;
     readonly launch?: Table;
     readonly configRead?: "ok" | "error" | "malformed" | "without-mcp-servers";
+    /** How a `config/read` reply is framed. */
+    readonly configReply?: "text-id" | "batch";
     readonly logger?: CodexClient.CodexAppServerClientOptions["logger"];
   }
 
@@ -542,7 +544,14 @@ describe("CodexAdapterV2 read-only MCP servers", () => {
             ) as { readonly id?: number; readonly method: string; readonly params?: Table };
             if (frame.id === undefined) return Effect.void;
             requests.push({ method: frame.method, params: frame.params ?? {} });
-            const reply = { id: frame.id, ...answer(frame.method, frame.params ?? {}) };
+            const answered = { id: frame.id, ...answer(frame.method, frame.params ?? {}) };
+            const framing = frame.method === "config/read" ? input.configReply : undefined;
+            const reply =
+              framing === "text-id"
+                ? { ...answered, id: String(frame.id) }
+                : framing === "batch"
+                  ? [answered]
+                  : answered;
             return Queue.offer(stdin, new TextEncoder().encode(`${JSON.stringify(reply)}\n`));
           }),
         ),
@@ -706,6 +715,7 @@ describe("CodexAdapterV2 read-only MCP servers", () => {
         });
         const failure = yield* codex.ensureThread.pipe(Effect.flip);
         assert.include(refusalOf(failure), "was not started");
+        assert.include(refusalOf(failure), "Check that your Codex configuration is valid");
         assert.notInclude(NodeUtil.inspect(failure, { depth: 20 }), "made-up-secret");
         assert.deepEqual(codex.begun, []);
       }).pipe(Effect.scoped, Effect.provide(layer)),
@@ -766,6 +776,10 @@ describe("CodexAdapterV2 read-only MCP servers", () => {
       yield* codex.resumeAndFork(yield* codex.ensureThread);
       const failing = yield* openFakeCodex({ file, logger, configRead: "error" });
       yield* failing.ensureThread.pipe(Effect.flip);
+      const textId = yield* openFakeCodex({ file, logger, configReply: "text-id" });
+      yield* textId.ensureThread;
+      const batch = yield* openFakeCodex({ file, logger, configReply: "batch" });
+      yield* batch.ensureThread.pipe(Effect.flip);
       yield* store.close();
 
       let written = "";
