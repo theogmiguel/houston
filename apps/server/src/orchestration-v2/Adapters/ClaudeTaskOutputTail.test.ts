@@ -107,6 +107,24 @@ describe("tailClaudeTaskOutput", () => {
 });
 
 describe("claudeTaskOutputRoot", () => {
+  it.effect("uses the claude folder of the user's temp directory on Windows", () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const root = (environment: Record<string, string>, cwd: string | null = null) =>
+        claudeTaskOutputRoot(environment, path, cwd, "win32");
+      const temp = path.resolve("user-temp");
+      const other = path.resolve("other-temp");
+      assert.equal(root({ TEMP: temp, TMP: other }), path.join(temp, "claude"));
+      assert.equal(root({ TMP: other }), path.join(other, "claude"));
+      // Git Bash sets TMPDIR, which Claude Code on Windows does not read.
+      assert.equal(root({ TMPDIR: other, TEMP: temp }), path.join(temp, "claude"));
+      assert.equal(root({ CLAUDE_CODE_TMPDIR: other, TEMP: temp }), path.join(other, "claude"));
+      assert.equal(root({ CLAUDE_CODE_TMPDIR: other }), path.join(other, "claude"));
+      assert.equal(root({ TEMP: "tmp" }, temp), path.join(temp, "tmp", "claude"));
+      assert.equal(root({ SystemRoot: "C:\\Windows" }), undefined);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect.skipIf(process.getuid === undefined)(
     "uses the temp dir Claude Code resolves from its environment on each platform",
     () =>

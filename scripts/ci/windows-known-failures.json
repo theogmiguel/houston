@@ -24,8 +24,6 @@
     "src/orchestration-v2/ProviderTurnStartService.test.ts > preserves recreation interrupts and retries, then fails the final attempt before provider start",
     "src/orchestration-v2/ProviderTurnStartService.test.ts > recovers the local or pushed thread tip, else the current branch, remote default, or detached HEAD",
     "src/orchestration-v2/ThreadMessageIntake.test.ts > claims question uploads and passes readable paths through the V2 request command",
-    "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts > Claude Agent SDK replay fixtures > runs command_output_streaming/claudeAgent through OrchestratorV2 using deterministic replay",
-    "src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts > Claude Agent SDK replay fixtures > streams a subagent's foreground Bash output live during the root turn",
     "src/preview/ServerBrowserContexts.test.ts > ServerBrowserContexts > waits for the context to close when the same profile is cleared concurrently",
     "src/process/agentScope.test.ts > AgentScope service > Force stop kills a thread's own scope but never a shared Codex scope (OOM policy false)",
     "src/process/agentScope.test.ts > AgentScope service > Force stop kills a thread's own scope but never a shared Codex scope (OOM policy true)",
