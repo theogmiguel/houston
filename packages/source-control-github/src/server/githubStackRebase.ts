@@ -1,3 +1,4 @@
+import { CONFINED_GIT_CONFIG } from "@houston-app/shared/houston/confinedGitConfig";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Redacted from "effect/Redacted";
@@ -67,15 +68,22 @@ export const cascadeRebaseStack = Effect.fn("cascadeRebaseStack")(function* (inp
   // Keep the token in this process's header, outside URLs, argv and git config.
   const remote = input.remote ?? remoteUrl(input.host, input.repository);
   const authorization = `AUTHORIZATION: basic ${Base64.encode(`x-access-token:${Redacted.value(token)}`)}`;
+  // The user's hooks, signing and the like must not reach into this temporary clone.
+  const config: ReadonlyArray<readonly [string, string]> = [
+    [`http.${remote}.extraheader`, authorization],
+    ["user.name", "Houston"],
+    ["user.email", "noreply@houston.invalid"],
+    ...CONFINED_GIT_CONFIG,
+  ];
   const env = {
     GIT_TERMINAL_PROMPT: "0",
-    GIT_CONFIG_COUNT: "3",
-    GIT_CONFIG_KEY_0: `http.${remote}.extraheader`,
-    GIT_CONFIG_VALUE_0: authorization,
-    GIT_CONFIG_KEY_1: "user.name",
-    GIT_CONFIG_VALUE_1: "Houston",
-    GIT_CONFIG_KEY_2: "user.email",
-    GIT_CONFIG_VALUE_2: "noreply@houston.invalid",
+    GIT_CONFIG_COUNT: String(config.length),
+    ...Object.fromEntries(
+      config.flatMap(([key, value], index) => [
+        [`GIT_CONFIG_KEY_${index}`, key],
+        [`GIT_CONFIG_VALUE_${index}`, value],
+      ]),
+    ),
   };
   const git = (args: ReadonlyArray<string>, allowNonZeroExit = false) =>
     process.run({
@@ -131,8 +139,14 @@ export const cascadeRebaseStack = Effect.fn("cascadeRebaseStack")(function* (inp
       Effect.mapError(failed("rebasing", layer.number, index)),
     );
     if (rebase.exitCode !== 0) {
+      // Only a rebase that left unmerged paths is a conflict; anything else is git failing.
+      const unmerged = (yield* git(["ls-files", "--unmerged"]).pipe(
+        Effect.mapError(failed("rebasing", layer.number, index)),
+      )).stdout.trim();
       yield* git(["rebase", "--abort"], true).pipe(Effect.ignore);
-      return yield* new GitHubStackRebaseConflictError({ number: layer.number, completed: index });
+      return yield* unmerged.length > 0
+        ? new GitHubStackRebaseConflictError({ number: layer.number, completed: index })
+        : failed("rebasing", layer.number, index)(rebase.stderr.trim());
     }
     const rebased = (yield* git(["rev-parse", "HEAD"]).pipe(
       Effect.mapError(failed("rebasing", layer.number, index)),
