@@ -16,6 +16,7 @@ import {
   recordedHoustonMigrationIds,
   recordedMigrations,
 } from "./databaseMigrationHead.ts";
+import { applyWriteSettings } from "./writeSettings.ts";
 import { HOUSTON_BUILD_MIGRATION_IDS } from "../houston/migrations.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import * as ServerConfig from "../config.ts";
@@ -72,10 +73,7 @@ const makeLayerSetup = (applyMigrations: boolean) =>
         readonly count: number;
       }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
       if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
-      yield* sql`PRAGMA journal_mode = WAL;`;
-      // FULL fsyncs every event commit on the main thread; NORMAL syncs only at WAL checkpoints.
-      // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
-      yield* sql`PRAGMA synchronous = NORMAL;`;
+      yield* applyWriteSettings;
       // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
       // Keep statement journals and sort spills off the main thread's disk path.
