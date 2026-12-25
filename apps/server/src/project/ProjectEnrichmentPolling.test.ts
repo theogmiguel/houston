@@ -62,7 +62,10 @@ it.effect("keeps git spawns bounded while shell reads poll every project for 100
     });
     const favicon = Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
       invalidate: () => Effect.void,
-      resolvePath: () => Ref.update(faviconCalls, (count) => count + 1).pipe(Effect.as(null)),
+      resolvePath: () =>
+        Ref.update(faviconCalls, (count) => count + 1).pipe(
+          Effect.as({ _tag: "NotFound" as const }),
+        ),
     });
     const identity = Layer.effect(
       RepositoryIdentityResolver.RepositoryIdentityResolver,
