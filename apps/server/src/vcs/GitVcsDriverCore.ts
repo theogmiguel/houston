@@ -577,7 +577,17 @@ const SSH_TRANSPORT_REFUSAL_PATTERN =
   /Permission denied \((?:publickey|password|keyboard-interactive)|Permission denied, please try again|Host key verification failed/i;
 
 const LINE_BREAK = /\r?\n/;
+// Both lines: Git also warns about a config it may never open and carries on.
+const UNREADABLE_CONFIG_WARNING =
+  /^warning: unable to access '[^'\r\n]*\.git\/config': Permission denied\r?$/m;
+const UNREADABLE_CONFIG_FATAL =
+  /^fatal: unknown error occurred while reading the configuration files\r?$/m;
+const UNREADABLE_CONFIG_RETRIES = 4;
 const REMOTE_OUTPUT_PREFIX = /^remote:/;
+
+function isUnreadableConfig(stderr: string): boolean {
+  return UNREADABLE_CONFIG_WARNING.test(stderr) && UNREADABLE_CONFIG_FATAL.test(stderr);
+}
 
 function classifyGitFailure(stderr: string): GitCommandFailureReason | null {
   const diagnostics = stderr
@@ -1077,71 +1087,89 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const resolved = yield* resolveSpawnCommand("git", [], { env: spawnEnv });
         // cmd wrappers truncate multiline commits; leave git.cmd handling to Node lookup.
         const executable = resolved.shell ? "git" : resolved.command;
-        const child = yield* commandSpawner
-          .spawn(
-            ChildProcess.make(executable, commandInput.args, {
-              cwd: commandInput.cwd,
-              env: spawnEnv,
-              forceKillAfter: input.forceKillAfterMs,
-              ...(runsGitWithoutConsole(hostPlatform, executable, commandInput.args)
-                ? { detached: true, windowsHide: true }
-                : {}),
-            }),
-          )
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new GitCommandError({
-                  ...gitCommandContext(commandInput),
-                  detail: "Failed to spawn Git process.",
-                  cause,
-                }),
-            ),
-          );
-
-        const [stdout, stderr, exitCode] = yield* Effect.all(
-          [
-            collectOutput(
-              commandInput,
-              child.stdout,
-              maxOutputBytes,
-              appendTruncationMarker,
-              input.progress?.onStdoutLine,
-              input.keepLineCallbacksAfterTruncation,
-            ),
-            collectOutput(
-              commandInput,
-              child.stderr,
-              maxOutputBytes,
-              appendTruncationMarker,
-              input.progress?.onStderrLine,
-              input.keepLineCallbacksAfterTruncation,
-            ),
-            child.exitCode.pipe(
+        const runProcess = Effect.gen(function* () {
+          const child = yield* commandSpawner
+            .spawn(
+              ChildProcess.make(executable, commandInput.args, {
+                cwd: commandInput.cwd,
+                env: spawnEnv,
+                forceKillAfter: input.forceKillAfterMs,
+                ...(runsGitWithoutConsole(hostPlatform, executable, commandInput.args)
+                  ? { detached: true, windowsHide: true }
+                  : {}),
+              }),
+            )
+            .pipe(
               Effect.mapError(
                 (cause) =>
                   new GitCommandError({
                     ...gitCommandContext(commandInput),
-                    detail: "Failed to read Git process exit code.",
+                    detail: "Failed to spawn Git process.",
                     cause,
                   }),
               ),
-            ),
-            input.stdin === undefined
-              ? Effect.void
-              : Stream.run(Stream.encodeText(Stream.make(input.stdin)), child.stdin).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new GitCommandError({
-                        ...gitCommandContext(commandInput),
-                        detail: "Failed to write Git process input.",
-                        cause,
-                      }),
-                  ),
+            );
+
+          return yield* Effect.all(
+            [
+              collectOutput(
+                commandInput,
+                child.stdout,
+                maxOutputBytes,
+                appendTruncationMarker,
+                input.progress?.onStdoutLine,
+                input.keepLineCallbacksAfterTruncation,
+              ),
+              collectOutput(
+                commandInput,
+                child.stderr,
+                maxOutputBytes,
+                appendTruncationMarker,
+                input.progress?.onStderrLine,
+                input.keepLineCallbacksAfterTruncation,
+              ),
+              child.exitCode.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new GitCommandError({
+                      ...gitCommandContext(commandInput),
+                      detail: "Failed to read Git process exit code.",
+                      cause,
+                    }),
                 ),
-          ],
-          { concurrency: "unbounded" },
-        ).pipe(Effect.map(([stdout, stderr, exitCode]) => [stdout, stderr, exitCode] as const));
+              ),
+              input.stdin === undefined
+                ? Effect.void
+                : Stream.run(Stream.encodeText(Stream.make(input.stdin)), child.stdin).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new GitCommandError({
+                          ...gitCommandContext(commandInput),
+                          detail: "Failed to write Git process input.",
+                          cause,
+                        }),
+                    ),
+                  ),
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(Effect.map(([stdout, stderr, exitCode]) => [stdout, stderr, exitCode] as const));
+        });
+
+        let [stdout, stderr, exitCode] = yield* runProcess;
+        // Windows can refuse to open .git/config while another Git renames a new one into place, and
+        // a worktree add reads it for as long as its hooks run, so the reader starts again instead of
+        // waiting. Git removes what a failed add made, except when a post-checkout hook is what failed:
+        // the second start then stops at that folder.
+        for (
+          let retry = 0;
+          hostPlatform === "win32" &&
+          retry < UNREADABLE_CONFIG_RETRIES &&
+          exitCode === 128 &&
+          isUnreadableConfig(stderr.text);
+          retry += 1
+        ) {
+          [stdout, stderr, exitCode] = yield* runProcess;
+        }
         yield* trace2Monitor.flush;
 
         if (!input.allowNonZeroExit && exitCode !== 0) {
