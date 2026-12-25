@@ -6013,6 +6013,101 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("moves an existing branch onto a fetched head only when no commit is lost", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const remote = yield* makeTmpDir("git-remote-");
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const commit = (message: string) =>
+          git(cwd, ["commit", "--allow-empty", "-m", message]).pipe(
+            Effect.andThen(git(cwd, ["rev-parse", "HEAD"])),
+          );
+        const tip = () => git(cwd, ["rev-parse", "refs/heads/feature"]);
+        const refresh = driver.fetchRemoteBranch({
+          cwd,
+          remoteName: "origin",
+          remoteBranch: "feature",
+          localBranch: "feature",
+        });
+
+        yield* git(cwd, ["switch", "-c", "feature"]);
+        const published = yield* commit("published");
+        yield* git(cwd, ["push", "origin", "feature"]);
+        const unpushed = yield* commit("unpushed");
+        yield* git(cwd, ["switch", initialBranch]);
+        const refused = yield* refresh.pipe(Effect.flip);
+        assert.equal(refused.operation, GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION);
+        assert.include(
+          refused.detail,
+          "Local branch feature has commits that are not on the remote",
+        );
+        assert.equal(yield* tip(), unpushed);
+
+        // Commits kept on another branch are not lost with this one.
+        yield* git(cwd, ["branch", "mine", "feature"]);
+        yield* refresh;
+        assert.equal(yield* tip(), published);
+        assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/mine"]), unpushed);
+
+        // A force-push with nothing local still refreshes, also after a background fetch has
+        // already moved the tracking ref.
+        yield* git(cwd, ["branch", "--force", "feature", published]);
+        yield* git(cwd, ["switch", "--detach", initialBranch]);
+        const rewritten = yield* commit("rewritten");
+        yield* git(cwd, ["push", "--force", "origin", `${rewritten}:refs/heads/feature`]);
+        yield* git(cwd, ["switch", initialBranch]);
+        yield* git(cwd, ["fetch", "origin"]);
+        yield* refresh;
+        assert.equal(yield* tip(), rewritten);
+      }),
+    );
+
+    it.effect("guards the branch a head ref is fetched into, and follows a rewritten head", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const remote = yield* makeTmpDir("git-remote-");
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const publishHead = (message: string) =>
+          git(cwd, ["switch", "--detach", initialBranch]).pipe(
+            Effect.andThen(git(cwd, ["commit", "--allow-empty", "-m", message])),
+            Effect.andThen(git(cwd, ["push", "--force", "origin", "HEAD:refs/pull/1/head"])),
+            Effect.andThen(git(cwd, ["rev-parse", "HEAD"])),
+            Effect.tap(() => git(cwd, ["switch", initialBranch])),
+          );
+        const tip = () => git(cwd, ["rev-parse", "refs/heads/pr/1"]);
+        const refresh = driver.fetchRefIntoBranch({ cwd, ref: "refs/pull/1/head", branch: "pr/1" });
+
+        const first = yield* publishHead("first");
+        yield* refresh;
+        assert.equal(yield* tip(), first);
+        const rewritten = yield* publishHead("rewritten");
+        yield* refresh;
+        assert.equal(yield* tip(), rewritten);
+
+        yield* git(cwd, ["switch", "pr/1"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "unpushed"]);
+        const unpushed = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["switch", initialBranch]);
+        const refused = yield* refresh.pipe(Effect.flip);
+        assert.equal(refused.operation, GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION);
+        assert.equal(yield* tip(), unpushed);
+
+        // A refusal must not forget the head the branch came from: with the local commit gone,
+        // the head rewritten in between still refreshes.
+        const latest = yield* publishHead("latest");
+        yield* refresh.pipe(Effect.flip);
+        yield* git(cwd, ["branch", "--force", "pr/1", rewritten]);
+        yield* refresh;
+        assert.equal(yield* tip(), latest);
+      }),
+    );
+
     // regression: #12485 explain fetch failures without exposing remote output
     it.effect("explains a real fetch failure for a missing local remote", () =>
       Effect.gen(function* () {
