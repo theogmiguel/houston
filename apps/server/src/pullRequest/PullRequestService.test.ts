@@ -1230,6 +1230,45 @@ it.effect("refuses an action the host never claimed it could run", () =>
   }),
 );
 
+it.effect("merges nothing once the head or base the page showed has changed", () =>
+  Effect.gen(function* () {
+    const sent: Array<string | undefined> = [];
+    const service = yield* makeService({
+      projects: [project({ id: "p1", title: "web", workspaceRoot: "/a", repository: "acme/web" })],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getChangeRequest: () =>
+            Effect.succeed({ headSha: "new", baseBranch: "release" } as never),
+          getChangeRequestSummary: () => Effect.succeed(changeRequest(1, "2026-09-03T00:00:00Z")),
+          runAction: (input) =>
+            Effect.sync(() => {
+              sent.push(input.expectedHeadSha);
+            }),
+        }),
+      ],
+    });
+    const merge = {
+      projectId: "p1" as ProjectId,
+      repository: "acme/web",
+      number: 1,
+      action: "merge" as const,
+    };
+
+    const pushed = yield* Effect.flip(
+      service.runAction({ ...merge, expectedHeadSha: "old", expectedBaseBranch: "release" }),
+    );
+    assert.include(pushed.message, "new commits were pushed");
+    const retargeted = yield* Effect.flip(
+      service.runAction({ ...merge, expectedHeadSha: "new", expectedBaseBranch: "main" }),
+    );
+    assert.include(retargeted.message, "base branch changed from main to release");
+    assert.deepStrictEqual(sent, []);
+
+    yield* service.runAction({ ...merge, expectedHeadSha: "new", expectedBaseBranch: "release" });
+    assert.deepStrictEqual(sent, ["new"]);
+  }),
+);
+
 it.effect(
   "asks to remove agent credits on merge only from a host that rewrites merge messages",
   () =>

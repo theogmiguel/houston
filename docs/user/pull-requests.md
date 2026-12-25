@@ -110,6 +110,15 @@ after a force-push. A branch holding commits that are not on the remote is left 
 the checkout fails with a message naming it: push those commits, keep them on another branch, or
 delete the branch if you do not need them, then try again.
 
+## Merging from the page
+
+**Merge** and auto-merge on a pull request's page, and **Merge** on a thread's pull request
+card, act on what is shown there: the head commit and base branch. If new commits were pushed or
+the base branch changed since, nothing merges, you are told, and it reloads. A check or review
+thread that changed since does not block the merge; it shows after the reload. A workflow's merge
+does the same when it passes `expectedHeadSha` or `expectedBaseBranch`. **Merge** on a row of the
+pull request list shows no commit, so it merges what the host holds at that moment.
+
 ## Merge queue
 
 **Merge queue** lists the open pull requests waiting to merge in the selected project, in
