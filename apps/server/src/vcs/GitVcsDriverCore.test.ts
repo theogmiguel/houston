@@ -145,6 +145,78 @@ const makeDriverReleasingLock = (
     return { driver, failures };
   });
 
+const UNREADABLE_CONFIG_STDERR =
+  "warning: unable to access '.git/config': Permission denied\n" +
+  "fatal: unknown error occurred while reading the configuration files\n";
+
+it.effect.each([
+  {
+    name: "starts Git again when Windows refused it the config",
+    platform: "win32",
+    stderr: UNREADABLE_CONFIG_STDERR,
+    refusals: 4,
+    spawns: 5,
+    exitCode: 0,
+  },
+  {
+    name: "gives up on a config Windows keeps refusing",
+    platform: "win32",
+    stderr: UNREADABLE_CONFIG_STDERR,
+    refusals: Infinity,
+    spawns: 5,
+    exitCode: 128,
+  },
+  {
+    name: "leaves a config warning Git carried on past",
+    platform: "win32",
+    stderr:
+      "warning: unable to access '.git/config': Permission denied\nfatal: not a git repository\n",
+    refusals: Infinity,
+    spawns: 1,
+    exitCode: 128,
+  },
+  {
+    name: "reports an unreadable config at once elsewhere",
+    platform: "linux",
+    stderr: UNREADABLE_CONFIG_STDERR,
+    refusals: Infinity,
+    spawns: 1,
+    exitCode: 128,
+  },
+] as const)("$name", ({ platform, stderr, refusals, spawns, exitCode }) =>
+  Effect.gen(function* () {
+    let spawned = 0;
+    const spawner = ChildProcessSpawner.make(() =>
+      Effect.sync(() => {
+        spawned += 1;
+        return spawned > refusals
+          ? makeSuccessfulHandle("ok")
+          : ChildProcessSpawner.makeHandle({
+              ...makeNonRepositoryHandle(),
+              stderr: Stream.encodeText(Stream.make(stderr)),
+            });
+      }),
+    );
+    const driver = yield* makeGitVcsDriverCore().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(layerServerConfig),
+    );
+
+    const result = yield* driver.execute({
+      operation: "test.unreadableConfig",
+      cwd: "/repo",
+      args: ["remote"],
+      allowNonZeroExit: true,
+    });
+
+    assert.equal(Number(result.exitCode), exitCode);
+    assert.equal(spawned, spawns);
+  }).pipe(
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Effect.provideService(HostProcess.Platform, platform),
+  ),
+);
+
 it.effect("runs background Git in its own lane so user commands never queue behind it", () =>
   Effect.gen(function* () {
     const gate = yield* Deferred.make<void>();

@@ -79,7 +79,6 @@
     "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > worktree operations > keeps generated worktree folders short without changing long branch names"
   ],
   "flaky": [
-    "src/houston/mergeQueue/Verifier.test.ts > a command past its limit times out and its children are gone > a command past its limit times out and its children are gone",
-    "src/vcs/GitVcsDriverCore.test.ts > GitVcsDriver core integration > worktree operations > creates parallel worktrees in one repository without racing on its config"
+    "src/houston/mergeQueue/Verifier.test.ts > a command past its limit times out and its children are gone > a command past its limit times out and its children are gone"
   ]
 }
