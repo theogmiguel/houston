@@ -1885,6 +1885,37 @@ effectIt.effect("fails the run instead of replacing a native thread another clie
   }),
 );
 
+effectIt.effect(
+  "fails the run and keeps the native thread when a read-only resume is refused",
+  () =>
+    Effect.gen(function* () {
+      const detail = "The read-only Codex thread was not started.";
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        resumeFailure: new ProviderAdapter.ProviderAdapterResumeThreadError({
+          driver: ProviderDriverKind.make("codex"),
+          providerSessionId: ProviderSessionId.make("provider-session-refused"),
+          providerThreadId: ProviderThreadId.make("new-provider-thread"),
+          cause: new ProviderSetupError({
+            instanceId: ProviderInstanceId.make("codex"),
+            operation: "readOnlyThread",
+            detail,
+          }),
+        }),
+      });
+
+      yield* Effect.exit(harness.start);
+
+      expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+      const projection = harness.projection();
+      expect(projection.providerThreads.at(-1)?.nativeThreadRef?.nativeId).toBe(
+        "native-resume-thread",
+      );
+      expect(projection.runs.at(-1)).toMatchObject({ status: "failed" });
+      expect(projection.turnItems).toMatchObject([{ type: "error", failure: { message: detail } }]);
+    }),
+);
+
 effectIt.effect("does not mistake a failed state read for a superseded run", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
