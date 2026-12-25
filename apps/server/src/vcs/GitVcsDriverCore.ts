@@ -1041,6 +1041,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const serviceScope = yield* Effect.scope;
   const statusFetches = new Map<string, Fiber.Fiber<void, GitCommandError>>();
   const statusFetchProcesses = yield* Semaphore.make(4);
+  // A fetch reports changed refs once; status reads that reuse the cached fetch must not report
+  // the same change again and force another local refresh.
+  const statusRefsChangedGenerations = new Map<string, number>();
 
   const executeRaw: GitVcsDriver.GitVcsDriver["Service"]["execute"] = Effect.fnUntraced(
     function* (input) {
@@ -1488,15 +1491,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   ) {
     const fetchCwd =
       path.basename(gitCommonDir) === ".git" ? path.dirname(gitCommonDir) : gitCommonDir;
-    // `--no-auto-gc` (a synonym of `--no-auto-maintenance` that older Git also knows) keeps
-    // this poll from starting `git gc --auto`. When that gc fails, for example on a repository
-    // with missing objects, Git retries it on every fetch and leaves a full-size `tmp_pack_*`
-    // behind each time, so a background poll could fill the disk.
+    // `--no-auto-gc` keeps a failing `git gc --auto` from leaving tmp_pack_* on every poll.
+    // Keep the ref update summary (no `--quiet`, only `--no-progress`) to tell when refs changed.
     const args = [
       "--git-dir",
       gitCommonDir,
       "fetch",
-      "--quiet",
+      "--no-progress",
       "--no-tags",
       "--no-auto-gc",
       "--",
@@ -1518,12 +1519,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           timeoutMs: Duration.toMillis(STATUS_UPSTREAM_FETCH_TIMEOUT),
           forceKillAfterMs: 1_000,
         }).pipe(
-          Effect.asVoid,
-          Effect.tap(() =>
+          Effect.tap((result) =>
             Effect.sync(() => {
               statusRemoteRefreshFailures.delete(key);
+              // Git prints one `->` line per updated ref; a quiet fetch changed nothing.
+              const output = `${result.stdout}\n${result.stderr}`;
+              if (output.includes(" -> ")) {
+                const next = (statusRefsChangedGenerations.get(key) ?? 0) + 1;
+                statusRefsChangedGenerations.delete(key);
+                if (statusRefsChangedGenerations.size >= STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
+                  const oldestKey = statusRefsChangedGenerations.keys().next().value;
+                  if (oldestKey !== undefined) statusRefsChangedGenerations.delete(oldestKey);
+                }
+                statusRefsChangedGenerations.set(key, next);
+              }
             }),
           ),
+          Effect.asVoid,
           Effect.tapError(() => recordStatusRemoteRefreshFailure(key)),
           Effect.tapCause((cause) => Effect.logWarning("Background Git fetch failed", cause)),
           statusFetchProcesses.withPermits(1),
@@ -1806,14 +1818,16 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       readonly upstreamRef?: string;
       readonly configSnapshot?: GitConfigSnapshot;
     },
-  ) {
+  ): Effect.fn.Return<boolean, GitCommandError> {
     const upstream = yield* resolveCurrentUpstream(
       cwd,
       options?.upstreamRef,
       options?.configSnapshot,
     );
-    if (!upstream) return;
+    if (!upstream) return false;
     const gitCommonDir = yield* resolveGitCommonDir(cwd);
+    const fetchKey = `${gitCommonDir}\0${upstream.remoteName}`;
+    const before = statusRefsChangedGenerations.get(fetchKey) ?? 0;
     yield* Cache.get(
       statusRemoteRefreshCache,
       new StatusRemoteRefreshCacheKey({
@@ -1821,6 +1835,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         remoteName: upstream.remoteName,
       }),
     ).pipe(Effect.ignore);
+    return (statusRefsChangedGenerations.get(fetchKey) ?? 0) > before;
   });
 
   const resolveDefaultBranchName = (
@@ -3380,8 +3395,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const identityRead = yield* readRemoteIdentity(cwd);
       if (identityRead.kind === "non-repository") return NON_REPOSITORY_REMOTE_STATUS_DETAILS;
       const identity = identityRead.kind === "identity" ? identityRead.identity : undefined;
+      let refsChanged = false;
       if (options?.refreshUpstream !== false) {
-        yield* refreshStatusUpstreamIfStale(cwd, {
+        const upstreamRefresh = yield* refreshStatusUpstreamIfStale(cwd, {
           ...(identity !== undefined
             ? { upstreamRef: identity.upstreamRef.replace(REMOTE_OR_HEAD_REF_PREFIX, "") }
             : {}),
@@ -3389,12 +3405,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }).pipe(
           Effect.catchTags({
             GitCommandError: (error) =>
-              isMissingGitCwdError(error) ? Effect.void : Effect.fail(error),
+              isMissingGitCwdError(error) ? Effect.succeed(false) : Effect.fail(error),
           }),
-          Effect.ignoreCause({ log: true }),
+          Effect.exit,
         );
+        if (Exit.isSuccess(upstreamRefresh)) {
+          refsChanged = upstreamRefresh.value;
+        } else {
+          yield* Effect.logWarning(
+            "Background upstream status refresh failed",
+            upstreamRefresh.cause,
+          );
+        }
       }
-      return yield* readStatusDetailsRemote(cwd, configSnapshot, identity);
+      const details = yield* readStatusDetailsRemote(cwd, configSnapshot, identity);
+      return refsChanged ? { ...details, refsChanged: true } : details;
     });
 
   const status: GitVcsDriver.GitVcsDriver["Service"]["status"] = (input) =>
