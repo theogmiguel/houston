@@ -1393,7 +1393,8 @@ export const make = Effect.gen(function* () {
     sessions
       .issueWebSocketToken(session.sessionId, {
         ...(input?.use ? { audience: input.use } : {}),
-        ...(input?.use === "rpc" && session.proofKeyThumbprint
+        // A media ticket names the key only so its connection survives the key's hourly renewal.
+        ...(input?.use && session.proofKeyThumbprint
           ? { proofKeyThumbprint: session.proofKeyThumbprint }
           : {}),
       })
@@ -1440,7 +1441,7 @@ export const make = Effect.gen(function* () {
               diagnostic: `WebSocket ticket was issued for the ${session.audience} route.`,
             });
           }
-          if (session.proofKeyThumbprint) {
+          if (session.proofKeyThumbprint && session.audience !== "media") {
             // WebSocket clients cannot set headers, so the proof travels in the query.
             // The proof hashes the ticket; consuming its jti prevents replay after first use.
             // Only encrypted transport prevents an active interceptor from racing that use.

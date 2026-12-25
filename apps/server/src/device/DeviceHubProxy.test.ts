@@ -24,6 +24,7 @@ const fixture = (
   fail = false,
   authError?: EnvironmentAuth.ServerAuthCredentialError | EnvironmentAuth.ServerAuthInternalError,
   upstream?: DeviceHost.DeviceHostReady["upstream"],
+  live?: { readonly body: ReadableStream<Uint8Array>; readonly sessionEnd: Promise<void> },
 ) => {
   let finalized = 0;
   const requests: string[] = [];
@@ -38,7 +39,7 @@ const fixture = (
       if (fail) return yield* Effect.die(new Error("upstream failed"));
       return HttpClientResponse.fromWeb(
         request,
-        new Response("frame", { headers: { "set-cookie": "upstream=1" } }),
+        new Response(live?.body ?? "frame", { headers: { "set-cookie": "upstream=1" } }),
       );
     }),
   );
@@ -55,7 +56,7 @@ const fixture = (
                   method: "bearer-access-token",
                   scopes,
                 }),
-          awaitSessionEnd: () => Effect.never,
+          awaitSessionEnd: () => (live ? Effect.promise(() => live.sessionEnd) : Effect.never),
         } as unknown as EnvironmentAuth.EnvironmentAuth["Service"]),
       ),
       Layer.provideMerge(
@@ -85,6 +86,28 @@ describe("device hub proxy", () => {
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("frame");
     expect(requests).toEqual(["http://hub.test/api/devices"]);
+    expect(finalized()).toBe(1);
+  });
+
+  it("ends a screen stream when its client is removed", async () => {
+    const removed = Promise.withResolvers<void>();
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => controller.enqueue(Uint8Array.of(1)),
+    });
+    const { handler, finalized } = fixture(
+      [AuthOrchestrationReadScope],
+      false,
+      undefined,
+      undefined,
+      { body, sessionEnd: removed.promise },
+    );
+    const response = await handler(
+      new Request("http://houston.test/api/device-hub/vendor/serve-sim/helper/test/stream.avcc"),
+    );
+    const reader = response.body!.getReader();
+    expect((await reader.read()).value).toEqual(Uint8Array.of(1));
+    removed.resolve();
+    expect((await reader.read()).done).toBe(true);
     expect(finalized()).toBe(1);
   });
 

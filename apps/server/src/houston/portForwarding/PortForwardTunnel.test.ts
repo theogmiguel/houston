@@ -171,10 +171,14 @@ it.live("closes an open tunnel when its client is removed", () =>
     const closed = new Promise<void>((resolve) =>
       socket.addEventListener("close", () => resolve(), { once: true }),
     );
-    yield* Deferred.succeed(removed, undefined);
-    yield* Effect.promise(() => closed);
     // The service's side goes too, so nothing keeps writing to it.
-    while (service.sockets.size > 0) yield* Effect.sleep("10 millis");
+    const serviceClosed = [...service.sockets].map(
+      (serviceSocket) =>
+        new Promise<void>((resolve) => serviceSocket.once("close", () => resolve())),
+    );
+    expect(serviceClosed).toHaveLength(1);
+    yield* Deferred.succeed(removed, undefined);
+    yield* Effect.promise(() => Promise.all([closed, ...serviceClosed]));
   }).pipe(Effect.scoped, Effect.timeout("10 seconds")),
 );
 

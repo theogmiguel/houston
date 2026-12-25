@@ -18,7 +18,7 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
 
-it.effect("carries frames through the real socket proxy until its client is removed", () =>
+it.live("carries frames through the real socket proxy until its client is removed", () =>
   Effect.gen(function* () {
     const removed = yield* Deferred.make<void>();
     const hub = yield* Effect.acquireRelease(
@@ -96,7 +96,7 @@ it.effect("carries frames through the real socket proxy until its client is remo
     );
     yield* Deferred.succeed(removed, undefined);
     yield* Effect.promise(() => closed);
-  }),
+  }).pipe(Effect.scoped, Effect.timeout("10 seconds")),
 );
 
 it.live("closes an upstream socket that is still connecting without an unhandled error", () =>
