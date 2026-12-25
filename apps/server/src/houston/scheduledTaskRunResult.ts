@@ -1,10 +1,14 @@
 import { MessageId, type OrchestrationV2Run, type ThreadId } from "@houston-app/contracts";
-import { latestRootProviderFailure } from "@houston-app/shared/orchestrationV2ThreadError";
+import {
+  latestExecutedRun,
+  latestRootProviderFailure,
+} from "@houston-app/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { failedRunLimitWait } from "../orchestration-v2/usageLimitRecovery.ts";
 import * as NodeSqliteClient from "@houston-app/shared/nodeSqliteClient";
 
 /** The stored columns that identify the run a scheduled task started. */
@@ -52,13 +56,17 @@ export const findScheduledTaskMessage = Effect.fn("scheduledTaskRunResult.findMe
       };
 });
 
-/** The state of the run a scheduled task started, following the runs a restart continued it in. */
+/**
+ * The state of the run a scheduled task started, following the runs that continued it after a
+ * restart or a usage limit. A run stopped by a limit Houston will resume is still running.
+ */
 export const scheduledTaskRunResult = Effect.fn("scheduledTaskRunResult")(function* (
   ref: ScheduledTaskRunRef,
   threads: Pick<
     ThreadManagementService.ThreadManagementService["Service"],
     "getThreadShell" | "getThreadRecords"
   >,
+  autoResumeLimitedThreads: boolean,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const message = yield* findScheduledTaskMessage(ref);
@@ -81,7 +89,9 @@ export const scheduledTaskRunResult = Effect.fn("scheduledTaskRunResult")(functi
   for (;;) {
     const sourceId: OrchestrationV2Run["id"] = run.id;
     const next: OrchestrationV2Run | undefined = runs.find(
-      (candidate) => candidate.restartContinuationOfRunId === sourceId,
+      (candidate) =>
+        candidate.restartContinuationOfRunId === sourceId ||
+        candidate.usageLimitContinuationOfRunId === sourceId,
     );
     if (next === undefined) break;
     run = next;
@@ -101,5 +111,17 @@ export const scheduledTaskRunResult = Effect.fn("scheduledTaskRunResult")(functi
     return failed("The run was stopped before it finished.");
   }
   if (run.status !== "failed") return failed("The run was interrupted before it finished.");
+  if (
+    latestExecutedRun(runs)?.id === run.id &&
+    failedRunLimitWait(
+      shell,
+      run,
+      turnItems,
+      autoResumeLimitedThreads,
+      DateTime.toEpochMillis(yield* DateTime.now),
+    ) !== null
+  ) {
+    return { status: "running" } as const;
+  }
   return failed(latestRootProviderFailure(run, turnItems)?.message ?? "The run failed.");
 });

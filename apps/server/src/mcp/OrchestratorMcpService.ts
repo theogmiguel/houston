@@ -124,8 +124,7 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import {
-  limitRecoveryCandidate,
-  limitRecoveryWait,
+  failedRunLimitWait,
 } from "../orchestration-v2/usageLimitRecovery.ts";
 import {
   projectFolderReach,
@@ -1198,24 +1197,17 @@ const make = Effect.gen(function* () {
       const shell = yield* threadManagement
         .getThreadShell(threadId)
         .pipe(Effect.mapError(threadManagementFailure));
-      if (
-        shell === null ||
-        shell.deletedAt !== null ||
-        latest.providerInstanceId !== shell.providerInstanceId
-      )
-        return null;
+      if (shell === null || shell.deletedAt !== null) return null;
       const { turnItems } = yield* loadThreadRecords(threadId, ["turnItems"], {
         turnItemTypes: ["error", "run_interrupt_request"],
         turnItemRunIds: [latest.id],
       });
-      const limitFailure = latestRootProviderFailure(latest, turnItems);
-      if (limitFailure?.class !== "usage_limit" || shell.lastErrorClass !== "usage_limit")
-        return null;
-      return limitRecoveryWait(
-        limitRecoveryCandidate(shell, latest),
+      return failedRunLimitWait(
+        shell,
+        latest,
+        turnItems,
         settings.autoResumeLimitedThreads,
         DateTime.toEpochMillis(now),
-        turnItems.some((item) => item.type === "run_interrupt_request"),
       );
     },
   );

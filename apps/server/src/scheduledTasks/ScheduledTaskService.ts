@@ -61,6 +61,7 @@ import {
   scheduledTaskRunResult,
 } from "../houston/scheduledTaskRunResult.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
@@ -479,6 +480,7 @@ export const layer = Layer.effect(
     const secretRequests = yield* SecretRequests.SecretRequests;
     const scheduler = yield* Scheduler.Scheduler;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const serverSettings = yield* ServerSettings.ServerSettingsService;
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
     const webhookPolicyBlock =
@@ -1161,7 +1163,11 @@ export const layer = Layer.effect(
       // Still handing the prompt over; its own completion records that.
       const result = (yield* Ref.get(activeRuns)).has(ScheduledTaskId.make(row.task_id))
         ? ({ status: "running" } as const)
-        : yield* scheduledTaskRunResult(row, threadManagement);
+        : yield* scheduledTaskRunResult(
+            row,
+            threadManagement,
+            (yield* serverSettings.getSettings).autoResumeLimitedThreads,
+          );
       if (result.status === "running") {
         yield* Ref.set(following, true);
         return;
