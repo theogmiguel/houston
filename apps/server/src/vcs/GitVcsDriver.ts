@@ -1065,7 +1065,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     const globalExcludes =
       configured ||
       path.join(
-        process.env.XDG_CONFIG_HOME || path.join(process.env.HOME || process.env.USERPROFILE || "", ".config"),
+        process.env.XDG_CONFIG_HOME ||
+          path.join(process.env.HOME || process.env.USERPROFILE || "", ".config"),
         "git",
         "ignore",
       );

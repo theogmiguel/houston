@@ -1303,7 +1303,7 @@ it.effect("restoring a checkpoint keeps globally ignored files past the command 
     yield* fileSystem.writeFileString(path.join(home, ".config", "git", "ignore"), "*.local\n");
     // Windows has no HOME by default: Git finds the global ignore file through USERPROFILE.
     const names = ["HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "XDG_CONFIG_HOME"] as const;
-    const windows = process.platform === "win32";
+    const windows = (yield* HostProcess.Platform) === "win32";
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         const saved = names.map((name) => [name, process.env[name]] as const);
