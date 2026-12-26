@@ -893,6 +893,8 @@ export interface ProviderAdapterV2SessionRuntime {
    * must keep Waiting.
    */
   readonly backgroundTasksEndWithProcess?: true;
+  /** The provider's server outlives this session, so releasing it does not end the work. */
+  readonly backgroundWorkOutlivesSession?: true;
   readonly getModelContextWindow?: (
     modelSelection: ModelSelection,
     cwd?: string | null,

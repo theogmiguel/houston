@@ -39,3 +39,23 @@ export function assertStopBackgroundWorkAfterFailedTurnOutput(
   );
   assert.equal(projection.runs[0]?.status, "failed");
 }
+
+/** The idle release ends the command by itself: no Stop is needed. */
+export function assertBackgroundWorkAfterReleaseOutput(
+  result: OrchestratorV2ScenarioResult,
+  transcript: ProviderReplayTranscript,
+) {
+  assertBaseProjection({ result, transcript, runCount: 1, runStatuses: ["failed"] });
+  const projection = projectionFor(result, transcript.scenario);
+  assertSemanticProjectionIntegrity(projection);
+
+  const command = projection.turnItems.find((item) => item.type === "command_execution");
+  assert.equal(command?.status, "cancelled");
+  assert.isNotNull(command?.completedAt);
+  const shell = result.shellSnapshot.threads.find((thread) => thread.id === projection.thread.id);
+  assert.deepEqual(shell?.pendingBackgroundTasks ?? [], []);
+  assert.deepEqual(
+    projection.runs[0]?.restartCancelledBackgroundWork?.map((work) => work.cause),
+    ["idle_release"],
+  );
+}

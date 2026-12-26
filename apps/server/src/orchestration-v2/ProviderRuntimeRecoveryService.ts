@@ -94,11 +94,11 @@ function nonterminalRuns(projection: ProjectionStore.ProjectionRuntimeRecoverySt
   });
 }
 
-function isBackgroundCapableTurnItemType(type: string): boolean {
+export function isBackgroundCapableTurnItemType(type: string): boolean {
   return type === "command_execution" || type === "dynamic_tool" || type === "subagent";
 }
 
-function isNonterminalTurnItemStatus(status: string): boolean {
+export function isNonterminalTurnItemStatus(status: string): boolean {
   return status === "pending" || status === "running" || status === "waiting";
 }
 
@@ -117,7 +117,7 @@ function isAppOwnedDelegation(task: {
   );
 }
 
-function isAppOwnedDelegationItem(
+export function isAppOwnedDelegationItem(
   item: OrchestrationV2ThreadProjection["turnItems"][number],
 ): boolean {
   return item.type === "subagent" && isAppOwnedDelegation(item);
@@ -127,6 +127,28 @@ function providerThreadHasPendingBackgroundTasks(
   providerThread: OrchestrationV2ThreadProjection["providerThreads"][number],
 ): boolean {
   return (providerThread.pendingBackgroundTasks?.length ?? 0) > 0;
+}
+
+/** The work a cancelled turn item stood for, and the provider thread that was waiting on it. */
+export function cancelledBackgroundItemWork(
+  item: OrchestrationV2ThreadProjection["turnItems"][number],
+  projection: Pick<OrchestrationV2ThreadProjection, "runs"> & {
+    readonly providerThreads?: OrchestrationV2ThreadProjection["providerThreads"] | undefined;
+  },
+) {
+  if (!isBackgroundCapableTurnItemType(item.type)) return undefined;
+  const providerThreadId = awaitingProviderThreadId(item, projection.runs);
+  const ownProviderThread =
+    item.providerThreadId === providerThreadId
+      ? undefined
+      : (projection.providerThreads ?? []).find(
+          (candidate) => candidate.id === item.providerThreadId,
+        );
+  const work = cancelledTurnItemWork(
+    item,
+    ownProviderThread?.nativeThreadRef?.nativeId ?? undefined,
+  );
+  return work === undefined ? undefined : { providerThreadId, work };
 }
 
 function resolveStaleBackgroundItemProviderInstanceId(
@@ -153,7 +175,7 @@ function resolveStaleBackgroundItemProviderInstanceId(
   return projection.providerThreads[0]?.providerInstanceId ?? projection.thread.providerInstanceId;
 }
 
-const cancelledItem = (
+export const cancelledItem = (
   item: OrchestrationV2ThreadProjection["turnItems"][number],
   now: DateTime.Utc,
 ): OrchestrationV2ThreadProjection["turnItems"][number] =>
@@ -342,20 +364,9 @@ export const make = Effect.gen(function* () {
       const recordCancelledBackgroundItem = (
         item: OrchestrationV2ThreadProjection["turnItems"][number],
       ) => {
-        if (!isBackgroundCapableTurnItemType(item.type)) return;
-        const awaitingId = awaitingProviderThreadId(item, projection.runs);
-        const ownProviderThread =
-          item.providerThreadId === awaitingId
-            ? undefined
-            : (projection.providerThreads ?? []).find(
-                (candidate) => candidate.id === item.providerThreadId,
-              );
-        const work = cancelledTurnItemWork(
-          item,
-          ownProviderThread?.nativeThreadRef?.nativeId ?? undefined,
-        );
-        if (work === undefined) return;
-        recordCancelledBackgroundWork(awaitingId, work);
+        const lost = cancelledBackgroundItemWork(item, projection);
+        if (lost === undefined) return;
+        recordCancelledBackgroundWork(lost.providerThreadId, lost.work);
         if (item.nativeItemRef?.nativeId != null) {
           cancelledBackgroundNativeIds.add(item.nativeItemRef.nativeId);
         }
