@@ -254,6 +254,7 @@ it.effect(
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getRecoveryThreadIds: () => Effect.succeed([threadId]),
               getRuntimeRecoveryProjection: () => Effect.succeed(childRunning),
+              getThreadRecords: () => Effect.succeed(childRunning),
               getMessagesById: () =>
                 Effect.succeed(
                   new Map([
