@@ -155,8 +155,12 @@ export function restartContinuationRun(
     undefined,
   );
   if (!run) return;
+  // A continuation reads running before its session is open, so it can have no turn yet.
   const preparedContinuation =
-    run.status === "starting" && run.restartContinuationOfRunId !== undefined;
+    run.restartContinuationOfRunId !== undefined &&
+    (run.status === "starting" ||
+      (run.status === "running" &&
+        !projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId)));
   const settled = run.status === "completed" || run.status === "waiting";
   if (run.status !== "running" && !preparedContinuation && !settled) return;
   if (restartContinuationBlocked(projection, run, now, settled)) return;
