@@ -22,6 +22,7 @@ import {
   type UsageLimitNoticeRows,
 } from "./threadExecution.ts";
 import {
+  assistantMessageIdsFromRows,
   deriveThreadCheckpointSummaries,
   type ThreadCheckpointSummary,
 } from "./threadCheckpoints.ts";
@@ -438,19 +439,43 @@ export function createEnvironmentThreadDetailAtoms<E>(
 
   const checkpointSummariesAtomFamily = Atom.family((key: string) => {
     let previous: Pick<OrchestrationV2ThreadProjection, "checkpoints" | "messages"> | null = null;
+    let firstRowId: string | undefined;
+    let historyCursor: string | null = null;
+    let rowMessageIds: ReturnType<typeof assistantMessageIdsFromRows> | undefined;
     let value = EMPTY_CHECKPOINT_SUMMARIES;
     return Atom.make((get) => {
-      const projection = Option.getOrNull(get(threadStateValueAtomFamily(key)).data);
+      const state = get(threadStateValueAtomFamily(key));
+      const projection = Option.getOrNull(state.data);
       if (projection === null) {
         previous = null;
         value = EMPTY_CHECKPOINT_SUMMARIES;
-      } else if (
-        projection.checkpoints !== previous?.checkpoints ||
-        projection.messages !== previous?.messages
-      ) {
-        const { checkpoints, messages } = projection;
+        return value;
+      }
+      const { checkpoints, messages, visibleTurnItems } = projection;
+      const nextFirstRowId = visibleTurnItems[0]?.sourceItemId;
+      const nextHistoryCursor = state.history.historyCursor;
+      // A loaded history page moves the cursor or the first row (an interrupt request can lead two
+      // pages). Streamed text moves neither, so it never scans the rows again.
+      const rowsChanged =
+        checkpoints !== previous?.checkpoints ||
+        nextFirstRowId !== firstRowId ||
+        nextHistoryCursor !== historyCursor;
+      if (rowsChanged) {
+        firstRowId = nextFirstRowId;
+        historyCursor = nextHistoryCursor;
+        rowMessageIds = assistantMessageIdsFromRows(projection.thread.id, visibleTurnItems);
+      }
+      const inputsChanged =
+        checkpoints !== previous?.checkpoints || messages !== previous?.messages;
+      if (rowsChanged || inputsChanged) {
         previous = { checkpoints, messages };
-        value = deriveThreadCheckpointSummaries(previous);
+        const next = deriveThreadCheckpointSummaries(previous, rowMessageIds);
+        // A page that moves no card keeps the array its readers already hold.
+        if (
+          inputsChanged ||
+          next.some((summary, i) => summary.assistantMessageId !== value[i]?.assistantMessageId)
+        )
+          value = next;
       }
       return value;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-checkpoint-summaries:${key}`));
