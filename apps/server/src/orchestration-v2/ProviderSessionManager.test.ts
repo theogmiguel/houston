@@ -19,14 +19,16 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type Project,
+  NodeId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ProviderSessionId,
+  ProviderSessionId,
   type ServerSettings as ServerSettingsType,
   RunId,
   RuntimeRequestId,
   ThreadId,
+  ProviderThreadId,
   TurnItemId,
 } from "@houston-app/contracts";
 import * as Cause from "effect/Cause";
@@ -216,6 +218,11 @@ const layerBeforeUnchangedWriteEventSink = (before: Ref.Ref<Effect.Effect<void>>
           Ref.getAndSet(before, Effect.void).pipe(
             Effect.flatten,
             Effect.andThen(delegate.writeIfProviderThreadUnchanged(input)),
+          ),
+        writeIfTurnItemUnfinished: (input) =>
+          Ref.getAndSet(before, Effect.void).pipe(
+            Effect.flatten,
+            Effect.andThen(delegate.writeIfTurnItemUnfinished(input)),
           ),
       });
     }),
@@ -3764,6 +3771,300 @@ it.effect(
             state,
             idleTimeoutMs: 60_000,
             flakyReleaseWrites: flaky,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect.each(["idle_timeout", "manual_shutdown", "server_shutdown", "late_completion"] as const)(
+  "ProviderSessionManagerV2 ends the commands a release leaves running (%s)",
+  (scenario) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      const before = yield* Ref.make<Effect.Effect<void>>(Effect.void);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make(`thread-release-commands-${scenario}`);
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const finishedRun = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+          status: "completed",
+        });
+        const liveRun = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+          ordinal: 2,
+          status: "running",
+        });
+        const otherThread = {
+          ...providerThread,
+          id: ProviderThreadId.make(`${providerThread.id}:other`),
+          providerSessionId: ProviderSessionId.make(`${providerSessionId}:other`),
+        };
+        const command = (
+          name: string,
+          runId: RunId,
+          providerThreadId: ProviderThreadId,
+          ordinal: number,
+        ) => ({
+          id: TurnItemId.make(`${threadId}:${name}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "running" as const,
+          title: name,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "command_execution" as const,
+          input: `sleep 3600 # ${name}`,
+        });
+        const left = command("left", finishedRun.id, providerThread.id, 1);
+        const items = [
+          left,
+          command("live", liveRun.id, providerThread.id, 2),
+          command("other", finishedRun.id, otherThread.id, 3),
+        ];
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: otherThread,
+            },
+            ...(yield* Effect.forEach(items, (payload) =>
+              Effect.map(idAllocator.allocate.event({ threadId }), (id) => ({
+                id,
+                type: "turn-item.updated" as const,
+                threadId,
+                occurredAt: now,
+                payload,
+              })),
+            )),
+          ],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        if (scenario === "late_completion") {
+          const completedId = yield* idAllocator.allocate.event({ threadId });
+          yield* Ref.set(
+            before,
+            eventSink
+              .write({
+                events: [
+                  {
+                    id: completedId,
+                    type: "turn-item.updated",
+                    threadId,
+                    occurredAt: now,
+                    payload: { ...left, status: "completed", completedAt: now },
+                  },
+                ],
+              })
+              .pipe(Effect.orDie),
+          );
+        }
+
+        yield* manager.release({
+          providerSessionId,
+          reason: scenario === "late_completion" ? "manual_shutdown" : scenario,
+        });
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        const status = (name: string) =>
+          projection.turnItems.find((item) => item.id === `${threadId}:${name}`)?.status;
+        assert.deepEqual(
+          [status("left"), status("live"), status("other")],
+          [
+            scenario === "server_shutdown"
+              ? "running"
+              : scenario === "late_completion"
+                ? "completed"
+                : "cancelled",
+            "running",
+            "running",
+          ],
+        );
+        assert.deepEqual(
+          projection.runs.flatMap((candidate) =>
+            (candidate.restartCancelledBackgroundWork ?? []).map((work) => [
+              work.id,
+              work.kind,
+              work.cause,
+            ]),
+          ),
+          scenario === "idle_timeout" ? [[left.id, "shell", "idle_release"]] : [],
+        );
+        assert.lengthOf(yield* Ref.get(effects), 0, "a lost command starts no turn");
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            backgroundTasksEndWithProcess: false,
+            idleTimeoutMs: 60_000,
+            ...(scenario === "late_completion"
+              ? { beforeUnchangedWrite: before }
+              : { capturedEffects: effects }),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 continues a run once for the native sub-agents idle releases lose",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const effects = yield* Ref.make<ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>>([]);
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-release-subagents");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerThread = yield* seedAttachedProviderThread({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const subagent = (name: string, runId: RunId, ordinal: number) => ({
+          id: TurnItemId.make(`${threadId}:${name}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: providerThread.id,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal,
+          status: "running" as const,
+          title: name,
+          startedAt: now,
+          completedAt: null,
+          updatedAt: now,
+          type: "subagent" as const,
+          subagentId: NodeId.make(`${threadId}:${name}`),
+          origin: "provider_native" as const,
+          driver: CODEX_DRIVER,
+          providerInstanceId: modelSelection.instanceId,
+          childThreadId: null,
+          prompt: name,
+          result: null,
+        });
+        const loseToIdleRelease = (items: ReadonlyArray<ReturnType<typeof subagent>>) =>
+          Effect.gen(function* () {
+            yield* eventSink.write({
+              events: yield* Effect.forEach(items, (payload) =>
+                Effect.map(idAllocator.allocate.event({ threadId }), (id) => ({
+                  id,
+                  type: "turn-item.updated" as const,
+                  threadId,
+                  occurredAt: now,
+                  payload,
+                })),
+              ),
+            });
+            yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+            yield* manager.release({ providerSessionId, reason: "idle_timeout" });
+          });
+
+        const source = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+          status: "completed",
+        });
+        yield* loseToIdleRelease([
+          subagent("first", source.id, 1),
+          subagent("second", source.id, 2),
+        ]);
+        const followUp = yield* seedRun({
+          idAllocator,
+          eventSink,
+          threadId,
+          providerThreadId: providerThread.id,
+          now,
+          ordinal: 2,
+          status: "completed",
+          restartContinuationOfRunId: source.id,
+        });
+        yield* loseToIdleRelease([subagent("third", followUp.id, 3)]);
+
+        const projection = yield* projectionStore.getThreadProjection(threadId);
+        assert.deepEqual(
+          projection.turnItems
+            .filter((item) => item.type === "subagent")
+            .map((item) => item.status),
+          ["cancelled", "cancelled", "cancelled"],
+        );
+        assert.deepEqual(
+          projection.runs.map((run) =>
+            (run.restartCancelledBackgroundWork ?? []).map((work) => [work.kind, work.cause]),
+          ),
+          [
+            [
+              ["subagent", "idle_release"],
+              ["subagent", "idle_release"],
+            ],
+            [["subagent", "idle_release"]],
+          ],
+        );
+        assert.deepEqual(
+          (yield* Ref.get(effects)).map((effect) => effect.request),
+          [{ type: "provider-runtime.continue", sourceRunId: source.id }],
+        );
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            backgroundTasksEndWithProcess: false,
+            idleTimeoutMs: 60_000,
+            capturedEffects: effects,
           }),
         ),
       );

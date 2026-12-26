@@ -3707,6 +3707,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
       instanceId,
       driver,
+      // The server is shared between sessions, so releasing one does not end its work.
+      backgroundWorkOutlivesSession: true,
       providerSessionId: input.providerSessionId,
       get providerSession() {
         return session;
