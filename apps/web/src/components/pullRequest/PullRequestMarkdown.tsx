@@ -1,5 +1,6 @@
 import { ExternalLinkIcon, PaperclipIcon } from "lucide-react";
 import { markdownImageSourceFragment } from "@houston-app/client-runtime/markdown-images";
+import { mediaUrlReference } from "@houston-app/client-runtime/media-reference";
 import { sourceControlClients } from "@houston-app/client-runtime/source-control-clients";
 import {
   SOURCE_CONTROL_MEDIA_ASSET,
@@ -16,6 +17,7 @@ import { PULL_REQUESTS_PANEL_REF } from "~/rightPanelStore";
 
 import ChatMarkdown from "../ChatMarkdown";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
+import { RemoteMediaGate } from "../media/RemoteMediaGate";
 import { splitPullRequestBody, type PullRequestBodySegment } from "./pullRequestMarkdown.logic";
 
 export const PullRequestMarkdownContext = createContext<{
@@ -50,15 +52,46 @@ function PullRequestHostVideo({
   const refreshAssetUrl = useAssetUrlRefresh(environmentId, resource);
   const src =
     assetUrl._tag === "Success" ? assetUrl.url : assetUrl._tag === "Failure" ? fetchUrl : null;
+  const playbackUrl = src === null ? null : src + markdownImageSourceFragment(url);
   return (
-    <MediaVideoPlayer
-      src={src === null ? null : src + markdownImageSourceFragment(url)}
-      originalUrl={url}
-      label="Pull request video"
-      className="w-full"
-      videoClassName="rounded-lg border border-border/60"
-      onRetry={refreshAssetUrl}
-    />
+    <PullRequestVideoGate url={assetUrl._tag === "Failure" ? playbackUrl : null} originalUrl={url}>
+      <MediaVideoPlayer
+        src={playbackUrl}
+        originalUrl={url}
+        label="Pull request video"
+        className="w-full"
+        videoClassName="rounded-lg border border-border/60"
+        onRetry={refreshAssetUrl}
+      />
+    </PullRequestVideoGate>
+  );
+}
+
+/** `url` is the web address the player would fetch, or null when the server serves the video. */
+function PullRequestVideoGate({
+  url,
+  originalUrl,
+  children,
+}: {
+  url: string | null;
+  originalUrl: string;
+  children: ReactNode;
+}) {
+  const reference = mediaUrlReference(originalUrl);
+  return (
+    <RemoteMediaGate
+      url={url}
+      kind="video"
+      alt=""
+      actionsSource={{
+        kind: "video",
+        name: "Pull request video",
+        src: url,
+        ...(reference ? { reference } : {}),
+      }}
+    >
+      {children}
+    </RemoteMediaGate>
   );
 }
 
@@ -149,14 +182,19 @@ export function PullRequestMarkdown({
     }
     if (segment.media === "video") {
       return (
-        <MediaVideoPlayer
+        <PullRequestVideoGate
           key={`${segment.id}:${segment.url}`}
-          src={segment.url}
+          url={segment.url}
           originalUrl={segment.url}
-          label="Pull request video"
-          className="w-full"
-          videoClassName="rounded-lg border border-border/60"
-        />
+        >
+          <MediaVideoPlayer
+            src={segment.url}
+            originalUrl={segment.url}
+            label="Pull request video"
+            className="w-full"
+            videoClassName="rounded-lg border border-border/60"
+          />
+        </PullRequestVideoGate>
       );
     }
     return (

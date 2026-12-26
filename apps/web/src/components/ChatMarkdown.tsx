@@ -113,6 +113,7 @@ import {
 } from "./chat/markdownFileLinks";
 import { type MediaActionSource } from "./media/MediaActions";
 import { resolveProtocolRelativeMediaUrl } from "./media/mediaContent";
+import { RemoteMediaGate } from "./media/RemoteMediaGate";
 import {
   revealInFileExplorerLabelForKind,
   revealInFileExplorerLabelForOs,
@@ -1426,25 +1427,34 @@ const CHAT_MARKDOWN_COMPONENTS = {
       if (imageSource._tag !== "Direct" && !(filePath && threadRef)) {
         return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind="audio" />;
       }
+      const audioUrl =
+        imageSource._tag === "Direct" ? resolveProtocolRelativeMediaUrl(imageSource.uri) : null;
       return (
-        <InlineAudioPreview
+        <RemoteMediaGate
           key={classifiedSrc}
-          name={name}
+          url={audioUrl}
+          kind="audio"
+          alt={altText}
           copyMarkdown={copyMarkdown}
-          {...(filePath && threadRef
-            ? {
-                environmentId: threadRef.environmentId,
-                resource: {
-                  _tag: "media-file" as const,
-                  threadId: threadRef.threadId,
-                  path: filePath,
-                },
-                onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
-              }
-            : imageSource._tag === "Direct"
-              ? { src: resolveProtocolRelativeMediaUrl(imageSource.uri) }
-              : {})}
-        />
+        >
+          <InlineAudioPreview
+            name={name}
+            copyMarkdown={copyMarkdown}
+            {...(filePath && threadRef
+              ? {
+                  environmentId: threadRef.environmentId,
+                  resource: {
+                    _tag: "media-file" as const,
+                    threadId: threadRef.threadId,
+                    path: filePath,
+                  },
+                  onOpen: () => useRightPanelStore.getState().openFile(threadRef, filePath),
+                }
+              : audioUrl !== null
+                ? { src: audioUrl }
+                : {})}
+          />
+        </RemoteMediaGate>
       );
     }
     if (mediaKind === null && imageSource._tag === "WorkspaceFile") {
@@ -1500,32 +1510,39 @@ const CHAT_MARKDOWN_COMPONENTS = {
         src: mediaSrc,
         ...(reference ? { reference } : {}),
       };
-      if (kind === "video") {
-        return (
-          <ChatMarkdownVideo
-            src={mediaSrc}
-            alt={altText}
-            copyMarkdown={copyMarkdown}
-            originalUrl={originalUrl}
-            style={authoredSizeStyle}
-            actionsSource={actionsSource}
-          />
-        );
-      }
       return (
-        <ChatMarkdownImage
-          key={mediaSrc}
-          src={mediaSrc}
+        <RemoteMediaGate
+          url={mediaSrc}
+          kind={kind === "video" ? "video" : "image"}
           alt={altText}
           copyMarkdown={copyMarkdown}
-          standalone={standalone}
-          className={className}
-          style={authoredSizeStyle}
-          imageProps={imageProps}
           actionsSource={actionsSource}
-          originalUrl={originalUrl}
-          onImageExpand={imageExpand}
-        />
+        >
+          {kind === "video" ? (
+            <ChatMarkdownVideo
+              src={mediaSrc}
+              alt={altText}
+              copyMarkdown={copyMarkdown}
+              originalUrl={originalUrl}
+              style={authoredSizeStyle}
+              actionsSource={actionsSource}
+            />
+          ) : (
+            <ChatMarkdownImage
+              key={mediaSrc}
+              src={mediaSrc}
+              alt={altText}
+              copyMarkdown={copyMarkdown}
+              standalone={standalone}
+              className={className}
+              style={authoredSizeStyle}
+              imageProps={imageProps}
+              actionsSource={actionsSource}
+              originalUrl={originalUrl}
+              onImageExpand={imageExpand}
+            />
+          )}
+        </RemoteMediaGate>
       );
     }
     const hostImageUrl = use(HostImageUrlContext);

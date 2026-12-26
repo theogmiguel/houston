@@ -20,6 +20,7 @@ import { useAssetUrlRefresh, useAssetUrlState } from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { MediaActions, type MediaActionSource } from "../media/MediaActions";
+import { RemoteMediaGate } from "../media/RemoteMediaGate";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
 import { markdownImageGallery, markdownImageItems } from "./markdownImageGallery";
@@ -209,6 +210,7 @@ export function ChatMarkdownImage(props: {
           data-markdown-copy={props.copyMarkdown}
           decoding="async"
           loading="lazy"
+          referrerPolicy="no-referrer"
           draggable={false}
           className={cn(
             CHAT_MARKDOWN_IMAGE_SIZE_CLASS_NAME,
@@ -266,6 +268,7 @@ export function ChatMarkdownImage(props: {
             alt={props.alt}
             decoding="async"
             loading="lazy"
+            referrerPolicy="no-referrer"
             draggable={false}
             className="invisible absolute inset-0 size-full"
             {...imageEvents(src)}
@@ -404,8 +407,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       : {}),
   };
 
-  if (props.kind === "video") {
-    return (
+  const media =
+    props.kind === "video" ? (
       <ChatMarkdownVideo
         src={src}
         sourceFailed={assetUrl._tag === "Failure" && fallbackSrc === undefined}
@@ -417,33 +420,43 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
         onRetry={refreshAssetUrl}
         actionsSource={actionsSource}
       />
+    ) : (
+      <ChatMarkdownImage
+        key={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
+        src={src}
+        sourceFailed={assetUrl._tag === "Failure" && fallbackSrc === undefined}
+        unavailableDetail={
+          assetUrl._tag === "Failure" &&
+          assetUrl.reason === "missing-file-access" &&
+          fallbackSrc === undefined
+            ? MISSING_FILE_ACCESS_MESSAGE
+            : undefined
+        }
+        alt={props.alt}
+        copyMarkdown={props.copyMarkdown}
+        standalone={props.standalone ?? true}
+        className={cn(
+          props.framed === false ? undefined : CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME,
+          props.className,
+        )}
+        style={style}
+        imageProps={props.imageProps}
+        actionsSource={actionsSource}
+        originalUrl={props.originalUrl}
+        onImageExpand={props.onImageExpand}
+      />
     );
-  }
 
+  // The server fetches the asset; the fallback is the browser asking the host itself.
   return (
-    <ChatMarkdownImage
-      key={JSON.stringify([props.environmentId, props.resource, props.srcFragment])}
-      src={src}
-      sourceFailed={assetUrl._tag === "Failure" && fallbackSrc === undefined}
-      unavailableDetail={
-        assetUrl._tag === "Failure" &&
-        assetUrl.reason === "missing-file-access" &&
-        fallbackSrc === undefined
-          ? MISSING_FILE_ACCESS_MESSAGE
-          : undefined
-      }
+    <RemoteMediaGate
+      url={fallbackSrc === undefined ? null : src}
+      kind={props.kind ?? "image"}
       alt={props.alt}
       copyMarkdown={props.copyMarkdown}
-      standalone={props.standalone ?? true}
-      className={cn(
-        props.framed === false ? undefined : CHAT_MARKDOWN_WORKSPACE_IMAGE_CLASS_NAME,
-        props.className,
-      )}
-      style={style}
-      imageProps={props.imageProps}
       actionsSource={actionsSource}
-      originalUrl={props.originalUrl}
-      onImageExpand={props.onImageExpand}
-    />
+    >
+      {media}
+    </RemoteMediaGate>
   );
 });

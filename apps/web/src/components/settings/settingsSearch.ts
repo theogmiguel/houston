@@ -436,6 +436,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["latex tex katex equations formulas markdown"],
   },
   {
+    id: "web-media",
+    title: "Load web images and media automatically",
+    to: "/settings/appearance",
+    section: "look",
+    searchTerms: ["privacy remote external video audio pictures markdown click tracking"],
+  },
+  {
     id: "animations",
     title: "Animations",
     to: "/settings/app",

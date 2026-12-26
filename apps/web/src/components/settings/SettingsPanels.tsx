@@ -163,6 +163,7 @@ export function settingsRestoreDefaultsPatch() {
     privacyModeEnabled: DEFAULT_UNIFIED_SETTINGS.privacyModeEnabled,
     effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
     mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
+    autoLoadWebMedia: DEFAULT_UNIFIED_SETTINGS.autoLoadWebMedia,
     language: DEFAULT_UNIFIED_SETTINGS.language,
     timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
     notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
@@ -283,6 +284,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled
       ? ["Render math"]
+      : []),
+    ...(settings.autoLoadWebMedia !== DEFAULT_UNIFIED_SETTINGS.autoLoadWebMedia
+      ? ["Load web images and media automatically"]
       : []),
     ...(settings.animationsEnabled !== DEFAULT_UNIFIED_SETTINGS.animationsEnabled
       ? ["Animations"]

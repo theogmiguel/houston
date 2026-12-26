@@ -72,7 +72,8 @@ access mode. The agent cannot see the result, so it works in small steps and ask
 Ask it to switch back to the default look to undo a change, or use the steps above.
 
 The Look screen sets **Contrast**, **Glass opacity**, **Animations**, **Environment
-identification**, **Chat width**, **Effort display**, **Render math**, **Word wrap** and whether
+identification**, **Chat width**, **Effort display**, **Render math**, **Load web images and
+media automatically**, **Word wrap** and whether
 branch and worktree controls also stay below the composer once a thread has started (off by
 default; the tab bar and thread details name both). **Thread
 rows** opens an editor for what each sidebar thread card shows; see
@@ -85,6 +86,14 @@ timeline: Comfortable, Wide or Full.
 **Animations** is on by default. Turning it off stops menu, dialog, list and layout motion
 across the application, as the system's reduce-motion setting also does. Panels and drawers
 open and close without animation either way.
+
+**Load web images and media automatically** is off by default: an image, video or audio file that
+a message, pull request body, issue or Markdown preview links from the web shows its kind, host
+and description with a **Load** button, and nothing is requested until you use it. Loading one
+loads that address alone, and it stays loaded until the window closes. Files in your project,
+attachments, and media the server fetches from your source control host load as always; if the
+server cannot fetch one, loading it straight from the host asks first. Turn the switch on to load
+everything as soon as it is shown.
 
 **Word wrap** wraps long lines in code blocks, diffs and file previews. It is off by default, so
 long lines scroll sideways; diffs and file previews also have their own wrap toggle.
