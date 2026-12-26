@@ -37,6 +37,7 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
                 Effect.flatMap((nowMs) => Queue.offer(queries, nowMs - startMs)),
                 Effect.as([]),
               ),
+            getRecoveryThreadIds: () => Effect.succeed([]),
             // One armed thread resets at 60s.
             getLimitRecoveryWakeAt: (now) =>
               Effect.succeed(

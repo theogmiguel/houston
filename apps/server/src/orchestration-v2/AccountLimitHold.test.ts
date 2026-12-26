@@ -12,6 +12,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { assert, it } from "@effect/vitest";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -37,36 +38,30 @@ const adapter = {
   openSession: () => Effect.die("Runs here never reach a provider"),
 } as ProviderAdapter.ProviderAdapterV2["Service"];
 
-const layerDatabase = SqlitePersistence.layerMemory;
-const layerTest = ThreadManagementService.layer.pipe(
-  Layer.provideMerge(
-    Layer.mergeAll(
-      layerDatabase,
-      ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
-      ProviderReplayHarness.layerWithRegistry(
-        { name: "account-limit-hold" },
-        ProviderAdapterRegistry.layerFromAdapters([adapter]),
-        {
-          databaseLayer: layerDatabase,
-          runEffectWorker: false,
-          settings: {
-            snoozeLimitedThreads: true,
-            holdUnlimitedThreads: true,
-            holdAgentMessagesAfterStop: true,
-          },
-        },
+const layerWithSettings = (settings: Record<string, unknown>) => {
+  const layerDatabase = SqlitePersistence.layerMemory;
+  return ThreadManagementService.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        layerDatabase,
+        ProjectionStore.layer.pipe(Layer.provide(layerDatabase)),
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "account-limit-hold" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: layerDatabase, runEffectWorker: false, settings },
+        ),
       ),
     ),
-  ),
-  Layer.provideMerge(
-    ServerSettings.layerTest({
-      snoozeLimitedThreads: true,
-      holdUnlimitedThreads: true,
-      holdAgentMessagesAfterStop: true,
-    }),
-  ),
-  Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
-);
+    Layer.provideMerge(ServerSettings.layerTest(settings)),
+    Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
+  );
+};
+
+const layerTest = layerWithSettings({
+  snoozeLimitedThreads: true,
+  holdUnlimitedThreads: true,
+  holdAgentMessagesAfterStop: true,
+});
 
 const createThread = (threadId: ThreadId) =>
   Effect.gen(function* () {
@@ -85,6 +80,124 @@ const createThread = (threadId: ThreadId) =>
       createdBy: "user",
       creationSource: "web",
     });
+  });
+
+/** A running user turn with two messages typed behind it. */
+const queueBehindTurn = (threadId: ThreadId, firstAuthor: "user" | "agent" = "user") =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* createThread(threadId);
+    for (const key of ["active", "first", "second"]) {
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${key}:${threadId}`),
+        threadId,
+        messageId: MessageId.make(`${key}:${threadId}`),
+        text: key,
+        attachments: [],
+        dispatchMode: { type: key === "active" ? "start_immediately" : "queue_after_active" },
+        createdBy: key === "first" ? firstAuthor : "user",
+        creationSource: "web",
+      });
+    }
+  });
+
+/** Ends the thread's running turn on a usage limit that resets in an hour. */
+const hitLimit = (threadId: ThreadId, attempt: number) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const eventSink = yield* EventSink.EventSinkV2;
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (candidate) => candidate.status === "starting",
+    )!;
+    const now = yield* DateTime.now;
+    const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+    yield* eventSink.write({
+      events: [
+        {
+          id: EventId.make(`error:${attempt}:${threadId}`),
+          type: "turn-item.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make(`error:${attempt}:${threadId}`),
+            type: "error",
+            threadId,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            providerThreadId: run.providerThreadId,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: attempt * 10,
+            status: "failed",
+            title: "Usage limit",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            failure: {
+              class: "usage_limit",
+              message: "Usage limit reached",
+              code: "usage_limit",
+              retryable: null,
+              resetAt,
+            },
+          },
+        },
+        {
+          id: EventId.make(`failed:${attempt}:${threadId}`),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status: "failed", completedAt: now },
+        },
+      ],
+    });
+    yield* orchestrator.resumeQueuedRuns;
+    return resetAt;
+  });
+
+/** The "Continue where you left off." turn that resumes the limited thread. */
+const startContinuation = (threadId: ThreadId, key: string) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make(`${key}:${threadId}`),
+      threadId,
+      messageId: MessageId.make(`${key}:${threadId}`),
+      text: "Continue where you left off.",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      createdBy: "agent",
+      creationSource: "server",
+    });
+    return (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+      (candidate) => candidate.status === "starting",
+    )!;
+  });
+
+const releaseAtReset = (threadId: ThreadId, attempt: string) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    for (const run of yield* queuedRuns(threadId)) {
+      yield* orchestrator.dispatch({
+        type: "queued-run.release",
+        commandId: CommandId.make(`release:${attempt}:${run.id}`),
+        threadId,
+        runId: run.id,
+        resetReached: true,
+      });
+    }
+  });
+
+const queuedRuns = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projection = yield* orchestrator.getThreadProjection(threadId);
+    return projection.runs.filter((run) => run.status === "queued");
   });
 
 it.layer(layerTest)("account limit hold", (it) => {
@@ -568,6 +681,207 @@ it.layer(layerTest)("account limit hold", (it) => {
       assert.isTrue(queued.every((run) => run.queueHeld === true));
       assert.isTrue(queued.every((run) => run.queueHeldReason?.kind === "usage_limit"));
       assert.isFalse(after.runs.some((run) => run.status === "starting"));
+    }),
+  );
+
+  it.effect("messages behind a limited turn start at the reset and wait out a second limit", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:limit-queue-release");
+      yield* queueBehindTurn(threadId);
+      const resetAt = yield* hitLimit(threadId, 1);
+      const held = yield* queuedRuns(threadId);
+      assert.deepEqual(
+        held.map((run) => run.queueHeldReason?.releaseAt),
+        [resetAt, resetAt],
+      );
+
+      // What the recovery worker sends once the reset has passed.
+      yield* TestClock.adjust("2 hours");
+      for (const run of held) {
+        yield* orchestrator.dispatch({
+          type: "queued-run.release",
+          commandId: CommandId.make(`release:${run.id}`),
+          threadId,
+          runId: run.id,
+          resetReached: true,
+        });
+      }
+      const nextResetAt = yield* hitLimit(threadId, 2);
+      const [second, ...rest] = yield* queuedRuns(threadId);
+      assert.lengthOf(rest, 0);
+      assert.isTrue(second?.queueHeld);
+      assert.equal(second?.queueHeldReason?.releaseAt, nextResetAt);
+    }),
+  );
+
+  it.effect("Stop leaves limit-held messages for the user", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:limit-queue-stop");
+      yield* queueBehindTurn(threadId);
+      yield* hitLimit(threadId, 1);
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make(`stop:${threadId}`),
+        threadId,
+        requestedBy: "user",
+      });
+      const held = yield* queuedRuns(threadId);
+      assert.deepEqual(
+        held.map((run) => [run.queueHeld, run.queueHeldReason]),
+        [
+          [true, undefined],
+          [true, undefined],
+        ],
+      );
+    }),
+  );
+  it.effect("messages wait for the continuation a server restart still has to resume", () =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:limit-queue-restart");
+      yield* queueBehindTurn(threadId);
+      yield* hitLimit(threadId, 1);
+      yield* TestClock.adjust("2 hours");
+      const interrupted = yield* startContinuation(threadId, "resume");
+      // What startup recovery writes for a turn the restart killed.
+      yield* eventSink.writeWithEffects({
+        events: [
+          {
+            id: EventId.make(`cancelled:${threadId}`),
+            type: "run.updated",
+            threadId,
+            runId: interrupted.id,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              ...interrupted,
+              status: "cancelled",
+              startedAt: interrupted.requestedAt,
+              completedAt: yield* DateTime.now,
+            },
+          },
+        ],
+        effects: [
+          {
+            id: `effect:restart-continuation:${interrupted.id}`,
+            commandId: CommandId.make(`restart:${interrupted.id}`),
+            threadId,
+            request: { type: "provider-runtime.continue", sourceRunId: interrupted.id },
+          },
+        ],
+      });
+      const [first] = yield* queuedRuns(threadId);
+      const refused = yield* Effect.flip(
+        (yield* Orchestrator.OrchestratorV2).dispatch({
+          type: "queued-run.release",
+          commandId: CommandId.make(`release:pending:${first!.id}`),
+          threadId,
+          runId: first!.id,
+          resetReached: true,
+        }),
+      );
+      assert.equal(refused._tag, "OrchestratorDispatchError");
+      assert.deepEqual(
+        (yield* queuedRuns(threadId)).map((run) => run.queueHeld),
+        [true, true],
+      );
+
+      // The restarted turn finished, so nothing is left to resume first.
+      const resumed = yield* startContinuation(threadId, "resumed");
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`completed:${threadId}`),
+            type: "run.updated",
+            threadId,
+            runId: resumed.id,
+            occurredAt: yield* DateTime.now,
+            payload: { ...resumed, status: "completed", completedAt: yield* DateTime.now },
+          },
+        ],
+      });
+      yield* releaseAtReset(threadId, "done");
+      const after = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(threadId);
+      assert.isFalse(after.runs.some((run) => run.queueHeld === true));
+    }),
+  );
+
+  it.effect("messages wait after the continuation fails for another reason", () =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:limit-queue-failed");
+      // Held agent work is released as before, and starting it must not hide the failure.
+      yield* queueBehindTurn(threadId, "agent");
+      yield* hitLimit(threadId, 1);
+      yield* TestClock.adjust("2 hours");
+      const run = yield* startContinuation(threadId, "resume");
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        events: [
+          {
+            id: EventId.make(`error:${threadId}:resume`),
+            type: "turn-item.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`error:${threadId}:resume`),
+              type: "error",
+              threadId,
+              runId: run.id,
+              nodeId: run.rootNodeId,
+              providerThreadId: run.providerThreadId,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 100,
+              status: "failed",
+              title: "Provider error",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              failure: {
+                class: "transport_error",
+                message: "API Error: Connection error.",
+                code: null,
+                retryable: null,
+              },
+            },
+          },
+          {
+            id: EventId.make(`failed:${threadId}:resume`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "failed", completedAt: now },
+          },
+        ],
+      });
+      yield* releaseAtReset(threadId, "failed");
+      assert.deepEqual(
+        (yield* queuedRuns(threadId)).map((queued) => [
+          queued.queueHeld,
+          queued.queueHeldReason?.kind,
+        ]),
+        [[true, "provider_switch_failed"]],
+      );
+    }),
+  );
+});
+
+it.layer(layerWithSettings({}))("account limit hold at Stop", (it) => {
+  // Turning a hold setting on later needs the reset the provider reported.
+  it.effect("records the reported reset while limits wait for the user", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread:limit-queue-stop-setting");
+      yield* queueBehindTurn(threadId);
+      const resetAt = yield* hitLimit(threadId, 1);
+      assert.deepEqual(
+        (yield* queuedRuns(threadId)).map((run) => run.queueHeldReason?.releaseAt),
+        [resetAt, resetAt],
+      );
     }),
   );
 });

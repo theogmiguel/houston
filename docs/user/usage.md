@@ -108,6 +108,10 @@ time the provider does not report creates no hold or automatic resume for that t
 error says that the provider did not report when the limit resets; an account-wide hold from
 **Also hold threads that have not hit the limit** still applies.
 
+Messages you queued behind the turn that hit the limit start at that reset too. They wait for you
+instead if the setting is **Stop**, if the resumed turn fails for another reason, or if the reset
+passed more than a day before they could start.
+
 **Also hold threads that have not hit the limit**, under **Hold until limits reset**, extends the
 hold to every thread on a provider instance whose account is inside a known limit window: a
 reported window at 100% with a reset ahead, or a recent limit failure on that account. Automatic

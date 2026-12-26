@@ -11,7 +11,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { limitReleaseCommandId } from "../houston/runStart/LimitWindowRegistry.ts";
-import { limitRecoveryCommand } from "./usageLimitRecovery.ts";
+import { limitRecoveryCommand, MAX_OVERDUE_ARM_MS } from "./usageLimitRecovery.ts";
 
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
@@ -76,16 +76,21 @@ const makeSweep = Effect.gen(function* () {
     }
     // A reset that passed without auto-resume releasing the queue: start the held automatic
     // work in its queue order instead of leaving it held forever.
-    if (preferences.snoozeLimitedThreads || preferences.holdUnlimitedThreads) {
+    const holdsForReset = preferences.snoozeLimitedThreads || preferences.holdUnlimitedThreads;
+    if (holdsForReset || preferences.autoResumeLimitedThreads) {
       const heldThreadIds = yield* projections.getRecoveryThreadIds("queued-runs");
       for (const threadId of heldThreadIds) {
         const held = yield* projections.getHeldQueuedRuns(threadId);
         const due = held.filter((run) => {
           const reason = run.queueHeldReason;
+          if (reason?.kind !== "usage_limit" || reason.releaseAt == null) return false;
+          const overdueMs = nowMs - Date.parse(reason.releaseAt);
+          if (!(overdueMs >= 0)) return false;
+          if (run.startOrigin !== "user") return true;
+          // A typed message also waits for the user at Stop, and is not sent long after the reset.
           return (
-            reason?.kind === "usage_limit" &&
-            reason.releaseAt != null &&
-            Date.parse(reason.releaseAt) <= nowMs
+            (preferences.snoozeLimitedThreads || preferences.autoResumeLimitedThreads) &&
+            overdueMs <= MAX_OVERDUE_ARM_MS
           );
         });
         if (due.length === 0) continue;
@@ -96,9 +101,21 @@ const makeSweep = Effect.gen(function* () {
           preferences.autoResumeLimitedThreads &&
           shell.limitRecovery?.autoResume !== false;
         if (autoResumeOwns) continue;
+        // With only auto-resume on, cancelling it for this thread leaves nothing to start.
+        if (
+          !holdsForReset &&
+          shell?.lastErrorClass === "usage_limit" &&
+          shell.limitRecovery?.autoResume === false
+        )
+          continue;
         acted = true;
-        for (const run of due) {
-          yield* threads
+        // Each release can start its run, so they go out in queue order and stop at a refusal.
+        for (const run of due.toSorted(
+          (left, right) =>
+            (left.queuePosition ?? left.ordinal) - (right.queuePosition ?? right.ordinal) ||
+            left.ordinal - right.ordinal,
+        )) {
+          const sent = yield* threads
             .dispatch({
               type: "queued-run.release",
               commandId: limitReleaseCommandId({
@@ -109,15 +126,18 @@ const makeSweep = Effect.gen(function* () {
               }),
               threadId,
               runId: run.id,
+              resetReached: true,
             })
             .pipe(
+              Effect.as(true),
               Effect.catchCause((cause) =>
                 Effect.logWarning("orchestration-v2.limit-recovery.release-held-failed", {
                   threadId,
                   cause,
-                }),
+                }).pipe(Effect.as(false)),
               ),
             );
+          if (!sent) break;
         }
       }
     }
