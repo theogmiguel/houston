@@ -6095,6 +6095,101 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("moves an existing branch onto a fetched head only when no commit is lost", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const remote = yield* makeTmpDir("git-remote-");
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const commit = (message: string) =>
+          git(cwd, ["commit", "--allow-empty", "-m", message]).pipe(
+            Effect.andThen(git(cwd, ["rev-parse", "HEAD"])),
+          );
+        const tip = () => git(cwd, ["rev-parse", "refs/heads/feature"]);
+        const refresh = driver.fetchRemoteBranch({
+          cwd,
+          remoteName: "origin",
+          remoteBranch: "feature",
+          localBranch: "feature",
+        });
+
+        yield* git(cwd, ["switch", "-c", "feature"]);
+        const published = yield* commit("published");
+        yield* git(cwd, ["push", "origin", "feature"]);
+        const unpushed = yield* commit("unpushed");
+        yield* git(cwd, ["switch", initialBranch]);
+        const refused = yield* refresh.pipe(Effect.flip);
+        assert.equal(refused.operation, GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION);
+        assert.include(
+          refused.detail,
+          "Local branch feature has commits that are not on the remote",
+        );
+        assert.equal(yield* tip(), unpushed);
+
+        // Commits kept on another branch are not lost with this one.
+        yield* git(cwd, ["branch", "mine", "feature"]);
+        yield* refresh;
+        assert.equal(yield* tip(), published);
+        assert.equal(yield* git(cwd, ["rev-parse", "refs/heads/mine"]), unpushed);
+
+        // A force-push with nothing local still refreshes, also after a background fetch has
+        // already moved the tracking ref.
+        yield* git(cwd, ["branch", "--force", "feature", published]);
+        yield* git(cwd, ["switch", "--detach", initialBranch]);
+        const rewritten = yield* commit("rewritten");
+        yield* git(cwd, ["push", "--force", "origin", `${rewritten}:refs/heads/feature`]);
+        yield* git(cwd, ["switch", initialBranch]);
+        yield* git(cwd, ["fetch", "origin"]);
+        yield* refresh;
+        assert.equal(yield* tip(), rewritten);
+      }),
+    );
+
+    it.effect("guards the branch a head ref is fetched into, and follows a rewritten head", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const remote = yield* makeTmpDir("git-remote-");
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const publishHead = (message: string) =>
+          git(cwd, ["switch", "--detach", initialBranch]).pipe(
+            Effect.andThen(git(cwd, ["commit", "--allow-empty", "-m", message])),
+            Effect.andThen(git(cwd, ["push", "--force", "origin", "HEAD:refs/pull/1/head"])),
+            Effect.andThen(git(cwd, ["rev-parse", "HEAD"])),
+            Effect.tap(() => git(cwd, ["switch", initialBranch])),
+          );
+        const tip = () => git(cwd, ["rev-parse", "refs/heads/pr/1"]);
+        const refresh = driver.fetchRefIntoBranch({ cwd, ref: "refs/pull/1/head", branch: "pr/1" });
+
+        const first = yield* publishHead("first");
+        yield* refresh;
+        assert.equal(yield* tip(), first);
+        const rewritten = yield* publishHead("rewritten");
+        yield* refresh;
+        assert.equal(yield* tip(), rewritten);
+
+        yield* git(cwd, ["switch", "pr/1"]);
+        yield* git(cwd, ["commit", "--allow-empty", "-m", "unpushed"]);
+        const unpushed = yield* git(cwd, ["rev-parse", "HEAD"]);
+        yield* git(cwd, ["switch", initialBranch]);
+        const refused = yield* refresh.pipe(Effect.flip);
+        assert.equal(refused.operation, GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION);
+        assert.equal(yield* tip(), unpushed);
+
+        // A refusal must not forget the head the branch came from: with the local commit gone,
+        // the head rewritten in between still refreshes.
+        const latest = yield* publishHead("latest");
+        yield* refresh.pipe(Effect.flip);
+        yield* git(cwd, ["branch", "--force", "pr/1", rewritten]);
+        yield* refresh;
+        assert.equal(yield* tip(), latest);
+      }),
+    );
+
     // regression: #12485 explain fetch failures without exposing remote output
     it.effect("explains a real fetch failure for a missing local remote", () =>
       Effect.gen(function* () {
@@ -6199,6 +6294,65 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
   });
 
   describe("commit context", () => {
+    it.effect.each(["merge", "rebase"])(
+      "refuses to commit conflict markers during a %s, and commits once they are gone",
+      (operation) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const cwd = yield* makeTmpDir();
+            const { initialBranch } = yield* initRepoWithCommit(cwd);
+            const driver = yield* GitVcsDriver.GitVcsDriver;
+            const fileSystem = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const commitAll = (message: string) =>
+              git(cwd, ["add", "-A"]).pipe(Effect.andThen(git(cwd, ["commit", "-qm", message])));
+            yield* writeTextFile(cwd, "a.txt", "base\n");
+            yield* writeTextFile(cwd, "gone.txt", "base\n");
+            yield* commitAll("base");
+            yield* git(cwd, ["switch", "-qc", "other"]);
+            yield* writeTextFile(cwd, "a.txt", "theirs\n");
+            yield* writeTextFile(cwd, "gone.txt", "changed\n");
+            yield* commitAll("theirs");
+            yield* git(cwd, ["switch", "-q", initialBranch]);
+            yield* writeTextFile(cwd, "a.txt", "ours\n");
+            yield* git(cwd, ["rm", "-q", "gone.txt"]);
+            yield* commitAll("ours");
+            yield* git(cwd, [operation, "other"]).pipe(Effect.flip);
+            yield* writeTextFile(cwd, "new.txt", "new\n");
+
+            const state = git(cwd, ["status", "--porcelain"]).pipe(
+              Effect.zip(git(cwd, ["ls-files", "--stage"])),
+              Effect.zip(fileSystem.readFileString(path.join(cwd, "a.txt"))),
+            );
+            const before = yield* state;
+            const attempts: ReadonlyArray<Effect.Effect<void, GitCommandError>> = [
+              driver.prepareCommitContext(cwd).pipe(Effect.asVoid),
+              driver.commit(cwd, "finish", "", { stage: {} }).pipe(Effect.asVoid),
+              driver.prepareCommitContext(cwd, ["new.txt"]).pipe(Effect.asVoid),
+              // A merge refuses selected files before this; a rebase reset them away.
+              ...(operation === "rebase"
+                ? [
+                    driver
+                      .commit(cwd, "finish", "", { stage: { filePaths: ["new.txt"] } })
+                      .pipe(Effect.asVoid),
+                  ]
+                : []),
+            ];
+            for (const attempt of attempts) {
+              const refused = yield* attempt.pipe(Effect.flip);
+              assert.include(refused.detail, "conflict markers first in: a.txt.");
+            }
+            assert.deepEqual(yield* state, before);
+
+            // Resolved on disk and not staged. The modify/delete conflict never had markers.
+            yield* writeTextFile(cwd, "a.txt", "resolved\n");
+            yield* driver.commit(cwd, "finish", "", { stage: {} });
+            assert.equal(yield* git(cwd, ["show", "HEAD:a.txt"]), "resolved");
+            assert.equal(yield* git(cwd, ["show", "HEAD:gone.txt"]), "changed");
+          }),
+        ).pipe(Effect.provide(layerTest)),
+    );
+
     it.effect("prepares source patches without running textconv", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();
@@ -7454,6 +7608,62 @@ describe("working-tree actions", () => {
     ).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("discarding a staged rename brings the old path back, and overwrites nothing", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const read = (name: string) => fileSystem.readFileString(path.join(cwd, name));
+        const status = git(cwd, ["status", "--porcelain", "--untracked-files=all"]);
+        const body = "1\n2\n3\n4\n5\n";
+        yield* writeTextFile(cwd, "dir/old [1].txt", body);
+        yield* writeTextFile(cwd, "Case.txt", body.replaceAll("\n", "c\n"));
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "files"]);
+        const rename = git(cwd, ["mv", "dir/old [1].txt", "new.txt"]);
+        const discard = driver.discardFiles(cwd, [{ path: "new.txt", kind: "staged" }]);
+
+        yield* rename;
+        yield* writeTextFile(cwd, "new.txt", `${body}edited\n`);
+        yield* git(cwd, ["add", "new.txt"]);
+        yield* discard;
+        assert.equal(yield* read("dir/old [1].txt"), body);
+        assert.equal(yield* status, "");
+
+        // A new file at the old path, then a file where its folder was.
+        for (const blocker of ["dir/old [1].txt", "dir"]) {
+          yield* rename;
+          yield* fileSystem.remove(path.join(cwd, "dir"), { recursive: true, force: true });
+          yield* writeTextFile(cwd, blocker, "only copy\n");
+          const before = yield* status;
+          const refused = yield* discard.pipe(Effect.flip);
+          assert.include(refused.detail, "would overwrite");
+          assert.equal(yield* read(blocker), "only copy\n");
+          assert.equal(yield* status, before);
+          yield* fileSystem.remove(path.join(cwd, "dir"), { recursive: true, force: true });
+          yield* git(cwd, ["reset", "--hard", "-q"]);
+          yield* fileSystem.remove(path.join(cwd, "new.txt"), { force: true });
+        }
+
+        yield* git(cwd, ["mv", "-f", "Case.txt", "case.txt"]);
+        yield* driver.discardFiles(cwd, [{ path: "case.txt", kind: "staged" }]);
+        assert.equal(yield* status, "");
+
+        // A staged copy leaves its source, and the changes to it, alone.
+        yield* git(cwd, ["config", "diff.renames", "copies"]);
+        yield* writeTextFile(cwd, "copy.txt", body);
+        yield* writeTextFile(cwd, "dir/old [1].txt", `${body}changed\n`);
+        yield* git(cwd, ["add", "."]);
+        yield* driver.discardFiles(cwd, [{ path: "copy.txt", kind: "staged" }]);
+        assert.equal(yield* read("dir/old [1].txt"), `${body}changed\n`);
+        assert.equal(yield* status, 'M  "dir/old [1].txt"');
+      }),
+    ).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("treats pathspec magic in a discarded path as a literal name", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -7734,6 +7944,39 @@ describe("worktree and stash reads", () => {
         yield* driver.pushStash(cwd);
         yield* driver.dropStash(cwd, "stash@{0}");
         assert.deepEqual((yield* driver.listStashes(cwd)).stashes, []);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("pops and drops the listed stash after its position has moved", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        const stash = (message: string) =>
+          writeTextFile(cwd, "README.md", `${message}\n`).pipe(
+            Effect.andThen(driver.pushStash(cwd, message)),
+          );
+        const messages = driver
+          .listStashes(cwd)
+          .pipe(Effect.map(({ stashes }) => stashes.map((s) => s.message.split(": ")[1])));
+
+        yield* stash("first");
+        yield* stash("second");
+        const [second, first] = (yield* driver.listStashes(cwd)).stashes;
+        yield* stash("third");
+
+        yield* driver.dropStash(cwd, first!.ref, first!.commit);
+        assert.deepEqual(yield* messages, ["third", "second"]);
+        const gone = yield* driver.dropStash(cwd, first!.ref, first!.commit).pipe(Effect.flip);
+        assert.include(gone.detail, "no longer there");
+
+        yield* driver.popStash(cwd, second!.ref, second!.commit);
+        assert.equal(yield* fileSystem.readFileString(path.join(cwd, "README.md")), "second\n");
+        assert.deepEqual(yield* messages, ["third"]);
       }),
     ).pipe(Effect.provide(layerTest)),
   );

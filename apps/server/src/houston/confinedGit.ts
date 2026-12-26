@@ -1,20 +1,8 @@
-// The one list of command-scope overrides that keeps the user's own git configuration from
-// reaching past the checkout a Houston git command acts on; the merge queue and pull share it.
-import * as VcsProcess from "../vcs/VcsProcess.ts";
+// Git environments confined by the one list of command-scope overrides; the merge queue and pull
+// share it.
+import { CONFINED_GIT_CONFIG } from "@houston-app/shared/houston/confinedGitConfig";
 
-/** Reaches the processes git starts too: no other branch, hook, tag, submodule or program. */
-export const CONFINED_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [
-  ["rebase.updateRefs", "false"],
-  ["core.hooksPath", "/dev/null"],
-  ["commit.gpgSign", "false"],
-  ["rerere.enabled", "false"],
-  ["submodule.recurse", "false"],
-  ["fetch.recurseSubmodules", "false"],
-  ["push.followTags", "false"],
-  ["push.recurseSubmodules", "no"],
-  ["push.gpgSign", "false"],
-  ["core.fsmonitor", "false"],
-];
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 
 /** `env` plus `extra` and `CONFINED_GIT_CONFIG` appended after any inherited git config. */
 export const confinedGitEnv = (

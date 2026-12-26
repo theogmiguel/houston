@@ -105,6 +105,20 @@ The thread's **Linked pull requests** tab lists requests linked to the thread. *
 links one by URL or number, and **Unlink from thread** removes the association without
 closing the request on the host. Create a new request from the Git menu's create action.
 
+Checking a request out brings a local branch of the same name up to the request's head, also
+after a force-push. A branch holding commits that are not on the remote is left unchanged, and
+the checkout fails with a message naming it: push those commits, keep them on another branch, or
+delete the branch if you do not need them, then try again.
+
+## Merging from the page
+
+**Merge** and auto-merge on a pull request's page, and **Merge** on a thread's pull request
+card, act on what is shown there: the head commit and base branch. If new commits were pushed or
+the base branch changed since, nothing merges, you are told, and it reloads. A check or review
+thread that changed since does not block the merge; it shows after the reload. A workflow's merge
+does the same when it passes `expectedHeadSha` or `expectedBaseBranch`. **Merge** on a row of the
+pull request list shows no commit, so it merges what the host holds at that moment.
+
 ## Merge queue
 
 **Merge queue** lists the open pull requests waiting to merge in the selected project, in
@@ -133,9 +147,16 @@ has not been read, a read failed, checks are still running, or GitHub is still c
 mergeability — the whole queue waits and later entries name it as their reason.
 
 Only the entry that goes next can be merged from the queue. Its **Merge head** merges the
-exact commit shown, with the repository's allowed method (squash when allowed). If the head
-moved, the base moved or a gate fails, nothing merges. To merge another queued request,
-**Dequeue** it first, then merge it from its merge box. A queue holds at most 32 entries.
+exact commit shown, with the repository's allowed method (squash when allowed). Before any
+merge Houston reads the request from GitHub again. If the head moved, the base moved since
+Houston last read it or a gate fails, nothing merges; after a base that moved, a second
+**Merge head** merges onto the new one. To merge another queued request, **Dequeue** it first,
+then merge it from its merge box. A queue holds at most 32 entries.
+
+A request whose base branch is changed after it was queued is **Parked**. **Retry** accepts
+the new base; a push does not. A request GitHub moves because its old base branch was deleted
+stays in line. A request GitHub already holds, in its merge queue or with auto-merge, is
+GitHub's to land.
 
 ### Verification and automatic merging
 
@@ -161,6 +182,14 @@ gets one message with that detail and shows **Fixing**. Otherwise it is **Parked
 reason. Pushing a new commit to the branch puts it back in line; **Retry** does the same for
 the same commit. **Hand to a new thread** opens a thread in the request's worktree with the
 failure as its first message.
+
+When a merge is not answered, the queue does not treat it as refused. If the host did not
+process it, as during a rate limit, the request keeps its place and says why. If the answer was
+lost, or Houston stopped while waiting for it, Houston reads the request first: a merge that did
+land goes into Merge history with its **Revert**, also when you dequeued it meanwhile. With a
+verification command and **Merge when verified** the queue tries again by itself, and parks a
+request whose merge got no answer five times; otherwise press **Merge head** again after the
+time shown.
 
 **Pause** on the queue view or in **Settings ▸ Threads ▸ Project details**, or the command palette's pause command, stops
 pushes and merges at once; entries keep their place. Every push and merge the queue makes is

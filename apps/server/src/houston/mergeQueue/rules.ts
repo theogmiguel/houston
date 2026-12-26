@@ -35,7 +35,21 @@ const SHOWN_CHECK_NAMES = 3;
 export const SETTINGS_PATH = "Settings ▸ Threads ▸ Project details ▸ Merge queue";
 
 /** What the latest GitHub read said about an entry; a failed read keeps no earlier answer. */
+/** A merge the queue sent and has no answer for yet; stored with the facts, so it outlives a restart. */
+export interface SentMerge {
+  readonly sha: string;
+  readonly method: HoustonMergeQueueMergeMethod;
+  readonly unattended: boolean;
+  readonly baseBefore: string | null;
+  readonly at: string;
+  /** How many sends of this commit got no answer. */
+  readonly unanswered: number;
+}
+
 export interface Facts {
+  readonly sentMerge?: SentMerge | null;
+  /** Why the queue has not merged the entry yet, and until when it does not try again. */
+  readonly mergeWait?: { readonly message: string; readonly until: string } | null;
   readonly readAt: string;
   readonly error: string | null;
   readonly state: "open" | "closed" | "merged";
@@ -43,6 +57,10 @@ export interface Facts {
   readonly headSha: string;
   readonly headRef: string;
   readonly baseRef: string | null;
+  /** The base branch's tip; absent on an entry stored before it was read. */
+  readonly baseSha?: string | null;
+  /** The base an entry was queued for, kept while a retarget has it parked. */
+  readonly retargetedFrom?: string;
   readonly title: string | null;
   readonly url: string;
   readonly checks: ReadonlyArray<{
@@ -559,7 +577,7 @@ export const line = (
           reason = ctx.paused;
         } else {
           status = needsVerification ? "waitingForSlot" : "ready";
-          reason = null;
+          reason = row.facts?.mergeWait?.message ?? null;
         }
       }
     }

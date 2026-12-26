@@ -41,7 +41,9 @@ upstream, or when the branch has no upstream and no remote. A new branch is publ
 its first push.
 
 Discarding a tracked file's changes, or deleting an untracked file, asks for confirmation
-and says it cannot be undone. Untracked files are deleted, not restored.
+and says it cannot be undone. Untracked files are deleted, not restored. Discarding a staged
+rename brings the file back under its old name; if something else now sits at that name,
+nothing changes and you are told.
 
 ## Branches, worktrees and stashes
 
@@ -53,7 +55,8 @@ and stashes:
 - **Worktrees** lists the checkout's worktrees and prunes registrations whose directory is
   already gone.
 - **Stashes** saves tracked changes with an optional message, restores one with **Pop**, or
-  drops one after confirmation.
+  drops one after confirmation. Both act on the entry you see, even if stashes were added or
+  removed elsewhere since; if it is gone, nothing changes and the list reloads.
 
 A new worktree copies the ignored files listed in `.worktreeinclude` and initialises its
 submodules according to **Settings ▸ Threads ▸ New threads ▸ Submodules**.
@@ -65,4 +68,5 @@ is sent until you send that message.
 
 When a merge, rebase or cherry-pick stops part-way, Changes shows a banner naming the
 operation and its conflicted files. **Resolve with agent** opens a thread with the conflict
-brief; the banner leaves once Git no longer reports the operation.
+brief; the banner leaves once Git no longer reports the operation. Committing is refused while
+a conflicted file still holds conflict markers, and the message names the files.

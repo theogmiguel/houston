@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   extraStatus: null as PullRequestCheck["status"] | null,
   mergeMethods: ["merge"] as Array<"merge" | "squash" | "rebase">,
   perform: vi.fn(),
+  seen: undefined as unknown,
   newThread: vi.fn(),
   prepareThread: vi.fn(),
   checkoutError: null as Error | null,
@@ -45,6 +46,7 @@ const queryData = () => ({
   isDraft: false,
   mergeability: "mergeable",
   headBranch: "feature",
+  headSha: "abc123",
   baseBranch: "main",
   changedFiles: 1,
   additions: 1,
@@ -82,7 +84,10 @@ vi.mock(import("~/state/query"), async (importOriginal) => ({
 }));
 vi.mock(import("../pullRequest/usePullRequestActions"), async (importOriginal) => ({
   ...(await importOriginal()),
-  usePullRequestActionRunner: () => ({ actionPending: false, perform: state.perform }),
+  usePullRequestActionRunner: ({ seen }) => {
+    state.seen = seen;
+    return { actionPending: false, perform: state.perform };
+  },
 }));
 
 vi.mock(import("~/hooks/useHandleNewThread"), async (original) => ({
@@ -143,6 +148,7 @@ it("merges with the last selected merge method", async () => {
   expect(dialog.textContent).toContain("using squash");
   await clickMerge(dialog);
   expect(state.perform).toHaveBeenCalledWith("merge", "squash");
+  expect(state.seen).toMatchObject({ headSha: "abc123", baseBranch: "main" });
 });
 
 it("requires a new merge click after passing checks become pending and pass again", async () => {

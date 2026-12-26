@@ -166,18 +166,22 @@ export function BranchesWorktreesDialog(props: {
       refs.refresh();
     });
 
-  const restoreStash = (ref: string) =>
+  const restoreStash = (ref: string, commit: string | undefined) =>
     run(async () => {
       if (cwd === null) return;
-      const result = await popStash({ environmentId, input: { cwd, ref } });
+      const result = await popStash({
+        environmentId,
+        input: { cwd, ref, ...(commit === undefined ? {} : { commit }) },
+      });
       if (result._tag === "Failure") {
         notifyError(t("Could not pop the stash"), result, t);
+        stashes.refresh();
         return;
       }
       refreshAll();
     });
 
-  const removeStash = (ref: string) =>
+  const removeStash = (ref: string, commit: string | undefined) =>
     run(async () => {
       if (cwd === null) return;
       const confirmed =
@@ -185,9 +189,13 @@ export function BranchesWorktreesDialog(props: {
           variant: "destructive",
         })) ?? false;
       if (!confirmed) return;
-      const result = await dropStash({ environmentId, input: { cwd, ref } });
+      const result = await dropStash({
+        environmentId,
+        input: { cwd, ref, ...(commit === undefined ? {} : { commit }) },
+      });
       if (result._tag === "Failure") {
         notifyError(t("Could not drop the stash"), result, t);
+        stashes.refresh();
         return;
       }
       stashes.refresh();
@@ -366,7 +374,7 @@ export function BranchesWorktreesDialog(props: {
                       size="xs"
                       variant="ghost-muted"
                       disabled={busy}
-                      onClick={() => void restoreStash(stash.ref)}
+                      onClick={() => void restoreStash(stash.ref, stash.commit)}
                     >
                       Pop
                     </Button>
@@ -376,7 +384,7 @@ export function BranchesWorktreesDialog(props: {
                       variant="ghost-destructive"
                       disabled={busy}
                       aria-label={`Drop ${stash.ref}`}
-                      onClick={() => void removeStash(stash.ref)}
+                      onClick={() => void removeStash(stash.ref, stash.commit)}
                     >
                       <Trash2Icon aria-hidden className="size-3" />
                     </Button>
