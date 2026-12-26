@@ -51,7 +51,10 @@ export const settleReleasedSessionItems = Effect.fn("houston.settleReleasedSessi
       return;
     }
     const providerSessionId = runtime.providerSessionId;
-    for (const threadId of new Set(input.threadIds)) {
+    const unfinished = yield* deps.projectionStore.getThreadIdsWithUnfinishedWork([
+      ...new Set(input.threadIds),
+    ]);
+    for (const threadId of unfinished) {
       const projection = yield* deps.projectionStore.getThreadRecords(
         threadId,
         ["runs", "providerThreads", "turnItems"],
