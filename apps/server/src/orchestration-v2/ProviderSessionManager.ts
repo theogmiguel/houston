@@ -354,6 +354,8 @@ function retryBudgetFailure(
   retriedMs: number,
   waitedMs: number,
 ): OrchestrationV2ProviderFailure {
+  // An adapter that already classified the failure as terminal keeps its message.
+  if (failure.retryable === false) return failure;
   const message = ENDS_SENTENCE.test(failure.message) ? failure.message : `${failure.message}.`;
   const retried = formatRetryDuration(retriedMs);
   const limit = formatRetryDuration(PROVIDER_RETRY_BUDGET_MS);
@@ -2697,17 +2699,19 @@ export const layerWithOptions = (
               limitMs: PROVIDER_RETRY_BUDGET_MS,
             });
             // A stop that ends the turn later still reports the retry failure.
-            yield* entry.runtime.interruptTurn({ providerThread, providerTurnId }).pipe(
-              Effect.timeoutOrElse({
-                duration: PROVIDER_INTERRUPT_TIMEOUT_MS,
-                orElse: () =>
-                  Effect.logWarning("orchestration-v2.provider-retry-budget-stop-timed-out", {
-                    providerSessionId: entry.runtime.providerSessionId,
-                    providerTurnId,
-                    timeoutMs: PROVIDER_INTERRUPT_TIMEOUT_MS,
-                  }),
-              }),
-            );
+            yield* entry.runtime
+              .interruptTurn({ providerThread, providerTurnId, retryBudget: true })
+              .pipe(
+                Effect.timeoutOrElse({
+                  duration: PROVIDER_INTERRUPT_TIMEOUT_MS,
+                  orElse: () =>
+                    Effect.logWarning("orchestration-v2.provider-retry-budget-stop-timed-out", {
+                      providerSessionId: entry.runtime.providerSessionId,
+                      providerTurnId,
+                      timeoutMs: PROVIDER_INTERRUPT_TIMEOUT_MS,
+                    }),
+                }),
+              );
           },
           (effect) =>
             effect.pipe(
@@ -2739,6 +2743,8 @@ export const layerWithOptions = (
           if (stopped !== undefined) {
             // A turn already being stopped for its budget opens no new window.
             if (retryItem.status === "running") return event;
+            // An adapter that classified the failure itself supplied the final row.
+            if (retryItem.failure.retryable === false) return event;
             const failedRow: ProviderAdapter.ProviderAdapterV2Event = {
               ...event,
               turnItem: {

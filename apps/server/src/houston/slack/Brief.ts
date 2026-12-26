@@ -7,7 +7,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import type { TaskRow } from "../tasks/TaskStore.ts";
-import { defangFences, fenceSlackAdjustments, fenceSlackRequest } from "./rules.ts";
+import { foldAndDefangFences } from "../markers.ts";
+import { fenceSlackAdjustments, fenceSlackRequest } from "./rules.ts";
 
 const decodeAttachments = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Array(ChatAttachment)),
@@ -49,7 +50,7 @@ export const slackBriefOf = Effect.fn("HoustonSlackBrief.of")(function* (
     text: row.description,
   });
   return Option.some<SlackBrief>({
-    title: defangFences(row.title),
+    title: foldAndDefangFences(row.title),
     description: [
       fenced,
       ...(adjustments.length === 0

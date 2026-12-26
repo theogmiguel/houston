@@ -42,9 +42,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
+import * as HoustonTaskFolders from "../houston/worktrees/TaskFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { ThreadRepositoryResolver } from "../project/threadRepositories.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProviderRegistryMock from "../provider/testUtils/providerRegistryMock.ts";
@@ -127,6 +129,21 @@ interface HarnessOptions {
   readonly fetchWorktreeBaseCommit?: GitWorkflow.GitWorkflowService["Service"]["fetchWorktreeBaseCommit"];
   readonly remoteExists?: GitWorkflow.GitWorkflowService["Service"]["remoteExists"];
   readonly hasCommit?: GitWorkflow.GitWorkflowService["Service"]["hasCommit"];
+  readonly isRepository?: GitWorkflow.GitWorkflowService["Service"]["isRepository"];
+  readonly repositoryResolver?: {
+    readonly list: (project: {
+      readonly projectId: ProjectId;
+      readonly workspaceRoot: string;
+    }) => Effect.Effect<
+      ReadonlyArray<{
+        readonly key: string;
+        readonly root: string;
+        readonly branch: string | null;
+        readonly baseBranch: string | null;
+      }>
+    >;
+  };
+  readonly taskFolders?: HoustonTaskFolders.HoustonTaskFoldersShape;
   readonly renameBranch?: GitWorkflow.GitWorkflowService["Service"]["renameBranch"];
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
   readonly generateTitle?: TextGeneration.TextGeneration["Service"]["generateThreadTitle"];
@@ -214,6 +231,7 @@ function makeHarness(options: HarnessOptions = {}) {
         options.fetchWorktreeBaseCommit ??
         (() => Effect.succeed({ commitSha: "remote-main-sha", remoteRefName: "origin/main" })),
       hasCommit: options.hasCommit ?? (() => Effect.succeed(false)),
+      isRepository: options.isRepository ?? (() => Effect.succeed(true)),
       resolveWorktreeBaseRemote: () => Effect.succeed({ remoteName: "origin", branchName: "main" }),
       remoteExists: options.remoteExists ?? (() => Effect.succeed(true)),
       remoteBranchExists: () => Effect.succeed(true),
@@ -236,6 +254,12 @@ function makeHarness(options: HarnessOptions = {}) {
         isScratchProject: () => Effect.succeed(false),
         folderForThread: () => Effect.succeedNone,
       }),
+    options.repositoryResolver === undefined
+      ? Layer.empty
+      : Layer.succeed(ThreadRepositoryResolver, options.repositoryResolver),
+    options.taskFolders === undefined
+      ? Layer.empty
+      : Layer.succeed(HoustonTaskFolders.HoustonTaskFolders, options.taskFolders),
   );
   // A launch reads the new run and the thread's window; a whole-projection read decodes
   // every run of the thread, so every launch test fails if one returns.
@@ -1036,6 +1060,163 @@ it.effect("launches a worktree request for Scratch at the root, in its own folde
     assert.deepEqual(harness.claimed, [launched.threadId]);
   }).pipe(Effect.provide(harness.layer));
 });
+
+it.effect(
+  "refuses a worktree launch in a project that is not a git repository before creating a thread",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({ isRepository: () => Effect.succeed(false) });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const input = launchInput({
+          command: "command:launch:not-a-repository",
+          thread: "thread:launch:not-a-repository",
+          message: "Build the feature",
+          workspace: worktreeStrategy,
+        });
+
+        const failed = yield* launches.launch(input).pipe(Effect.flip);
+        if (failed._tag !== "ThreadLaunchNotARepositoryError") {
+          assert.fail(`expected ThreadLaunchNotARepositoryError, got ${failed._tag}`);
+        }
+        assert.equal(
+          failed.message,
+          'Project "Project" (/repo) is not a git repository, so it cannot get a worktree. No thread was created. Use workspaceStrategy root, or pass the projectId of the repository\'s project.',
+        );
+        assert.isNull(yield* threads.getThreadShell(input.threadId));
+        assert.equal(harness.createWorktree.mock.calls.length, 0);
+
+        // The same plain folder still accepts a root launch.
+        const root = yield* launches.launch(
+          launchInput({
+            command: "command:launch:not-a-repository-root",
+            thread: "thread:launch:not-a-repository-root",
+            message: "Stay in the folder",
+          }),
+        );
+        assert.isNotNull(yield* threads.getThreadShell(root.threadId));
+        assert.equal(harness.createWorktree.mock.calls.length, 0);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect(
+  "refuses a multi-repository task folder launch whose root is not a repository when its repositories are not either",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeHarness({
+        isRepository: () => Effect.succeed(false),
+        repositoryResolver: {
+          list: () =>
+            Effect.succeed([
+              { key: "api", root: "/repo/api", branch: null, baseBranch: null },
+              { key: "web", root: "/repo/web", branch: null, baseBranch: null },
+            ]),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const input = launchInput({
+          command: "command:launch:no-repositories",
+          thread: "thread:launch:no-repositories",
+          workspace: worktreeStrategy,
+        });
+        const failed = yield* launches.launch(input).pipe(Effect.flip);
+        if (failed._tag !== "ThreadLaunchNotARepositoryError") {
+          assert.fail(`expected ThreadLaunchNotARepositoryError, got ${failed._tag}`);
+        }
+        assert.isNull(yield* threads.getThreadShell(input.threadId));
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect(
+  "provisions a task folder for a multi-repository project whose root is not a git repository",
+  () =>
+    Effect.gen(function* () {
+      const gitCalls: string[] = [];
+      const createdPlans: Array<
+        Parameters<HoustonTaskFolders.HoustonTaskFoldersShape["create"]>[0]
+      > = [];
+      const taskFolders: HoustonTaskFolders.HoustonTaskFoldersShape = {
+        plan: (input) =>
+          Effect.succeed({
+            projectId: input.projectId,
+            projectRoot: input.projectRoot,
+            repositories: input.repositories,
+            skipped: [],
+          }),
+        create: (input) => {
+          createdPlans.push(input);
+          return Effect.succeed({
+            folderPath: "/task-folders/folder-1",
+            realPath: "/task-folders/folder-1",
+            projectId: input.plan.projectId,
+            projectRoot: input.plan.projectRoot,
+            repositories: input.plan.repositories.map((repository) => ({
+              key: repository.key,
+              projectPath: repository.projectPath,
+              worktreePath: `/task-folders/folder-1/${repository.key}`,
+              branch: input.branch,
+            })),
+            createdAt: "2026-06-20T00:00:00.000Z",
+          });
+        },
+        find: () => Effect.succeed(null),
+        remove: () => Effect.succeed({ removed: false, kept: [] }),
+      };
+      const harness = makeHarness({
+        isRepository: (root) => Effect.succeed(root !== "/repo"),
+        repositoryResolver: {
+          list: () =>
+            Effect.succeed([
+              { key: "api", root: "/repo/api", branch: null, baseBranch: null },
+              { key: "web", root: "/repo/web", branch: null, baseBranch: null },
+            ]),
+        },
+        taskFolders,
+        git: {
+          resolveWorktreeBaseRemote: (input) => {
+            gitCalls.push(`resolveWorktreeBaseRemote:${input.cwd}`);
+            return Effect.succeed({ remoteName: "origin", branchName: "main" });
+          },
+          hasCommit: (input) => {
+            gitCalls.push(`hasCommit:${input.cwd}:${input.refName}`);
+            return Effect.succeed(false);
+          },
+          createWorktree: (input) => {
+            gitCalls.push(`createWorktree:${input.cwd}`);
+            return Effect.succeed({} as never);
+          },
+        },
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const launched = yield* launches.launch(
+          launchInput({
+            command: "command:launch:task-folder",
+            thread: "thread:launch:task-folder",
+            message: "Work across both repositories",
+            workspace: { type: "worktree", baseRef: "main", startFromOrigin: true },
+          }),
+        );
+        const settled = yield* preparationSettled(launched.threadId);
+        assert.equal(settled.thread.worktreePath, "/task-folders/folder-1");
+        assert.equal(settled.runs[0]?.status, "starting");
+        assert.equal(createdPlans.length, 1);
+        assert.equal(createdPlans[0]?.startRef, "main");
+        assert.equal(createdPlans[0]?.baseRefName, "main");
+        assert.equal(createdPlans[0]?.startFromOrigin, true);
+        assert.deepEqual(
+          createdPlans[0]?.plan.repositories.map((repository) => repository.key),
+          ["api", "web"],
+        );
+        assert.deepEqual(gitCalls, []);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
 
 const heldWorktreeStrategy = {
   type: "worktree",
@@ -2743,6 +2924,28 @@ it.effect.each([0, 1])("releases an async setup before its completion with exit 
       assert.equal(
         (yield* threads.getThreadProjection(launched.threadId)).runs[0]?.status,
         "starting",
+      );
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("refuses a worktree base check in a project that is not a git repository", () =>
+  Effect.gen(function* () {
+    const harness = makeHarness({ isRepository: () => Effect.succeed(false) });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const error = yield* launches
+        .checkWorktreeBase({
+          projectId,
+          workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: true },
+        })
+        .pipe(Effect.flip);
+      if (error._tag !== "ThreadLaunchNotARepositoryError") {
+        assert.fail(`expected ThreadLaunchNotARepositoryError, got ${error._tag}`);
+      }
+      assert.equal(
+        error.message,
+        'Project "Project" (/repo) is not a git repository, so it cannot get a worktree. No thread was created. Use workspaceStrategy root, or pass the projectId of the repository\'s project.',
       );
     }).pipe(Effect.provide(harness.layer));
   }),

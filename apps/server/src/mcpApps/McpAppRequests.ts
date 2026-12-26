@@ -47,6 +47,8 @@ export class McpAppRequests extends Context.Service<
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const utf8 = new TextEncoder();
+// Providers quote an app's context inside an `<external_…>` tag, which the text must not close.
+const CONTEXT_TAG_OPENING = /<(?=[\s\p{Cf}/]*external_)/giu;
 
 const readOnlyHint = (tool: ProviderAdapter.ProviderAdapterV2McpTool) =>
   Predicate.isObject(tool.annotations) && tool.annotations.readOnlyHint === true;
@@ -214,7 +216,7 @@ const make = Effect.gen(function* () {
         itemId: input.itemId,
         server: app.server,
         tool: app.tool,
-        text,
+        text: text.replace(CONTEXT_TAG_OPENING, "&lt;"),
       })
       .pipe(Effect.mapError((cause) => fail(input.threadId, "request-failed", cause)));
   });

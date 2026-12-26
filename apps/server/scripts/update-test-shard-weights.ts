@@ -1,47 +1,38 @@
 // @effect-diagnostics nodeBuiltinImport:off - a one-off maintenance script with no
-// Effect runtime; it only spawns vitest and reads and writes two files.
+// Effect runtime; it only spawns vitest and reads and writes files.
+//   node scripts/update-test-shard-weights.ts                    run the suite here and use its times
+//   node scripts/update-test-shard-weights.ts <report.json>...   use the reports CI uploads as
+//     `windows-server-<shard>`: every shard of one or more runs. Windows is the slowest platform.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-const MIN_RECORDED_SECONDS = 0.5;
-
-interface VitestJsonReport {
-  readonly testResults: ReadonlyArray<{
-    readonly name: string;
-    readonly startTime: number;
-    readonly endTime: number;
-  }>;
-}
+import { shardWeightsOf } from "../src/testUtils/shardWeightsOf.ts";
 
 const serverDir = NodeURL.fileURLToPath(new URL("..", import.meta.url));
 const weightsPath = NodePath.join(serverDir, "src/testUtils/shardWeights.json");
-const reportDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "houston-server-test-report-"));
-const reportPath = NodePath.join(reportDir, "report.json");
 
-// `node --run` finds the package's vp; failed tests still report durations, so ignore exit status.
-NodeChildProcess.spawnSync(
-  process.execPath,
-  ["--run", "test", "--", "--reporter=json", `--outputFile=${reportPath}`],
-  { cwd: serverDir, stdio: "inherit" },
-);
+const readReport = (path: string) => JSON.parse(NodeFS.readFileSync(path, "utf8"));
 
-const report: VitestJsonReport = JSON.parse(NodeFS.readFileSync(reportPath, "utf8"));
-NodeFS.rmSync(reportDir, { recursive: true, force: true });
+const measureHere = () => {
+  const reportDir = NodeFS.mkdtempSync(
+    NodePath.join(NodeOS.tmpdir(), "houston-server-test-report-"),
+  );
+  const reportPath = NodePath.join(reportDir, "report.json");
+  // `node --run` finds the package's vp; failed tests still report durations, so ignore exit status.
+  NodeChildProcess.spawnSync(
+    process.execPath,
+    ["--run", "test", "--", "--reporter=json", `--outputFile=${reportPath}`],
+    { cwd: serverDir, stdio: "inherit" },
+  );
+  const report = readReport(reportPath);
+  NodeFS.rmSync(reportDir, { recursive: true, force: true });
+  return report;
+};
 
-const weights = Object.fromEntries(
-  report.testResults
-    .map(
-      (file) =>
-        [
-          NodePath.relative(serverDir, file.name).replaceAll("\\", "/"),
-          Math.round((file.endTime - file.startTime) / 100) / 10,
-        ] as const,
-    )
-    .filter(([, seconds]) => seconds >= MIN_RECORDED_SECONDS)
-    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-);
+const reportPaths = process.argv.slice(2);
+const reports = reportPaths.length > 0 ? reportPaths.map(readReport) : [measureHere()];
 
-NodeFS.writeFileSync(weightsPath, `${JSON.stringify(weights, null, 2)}\n`);
+NodeFS.writeFileSync(weightsPath, `${JSON.stringify(shardWeightsOf(reports), null, 2)}\n`);

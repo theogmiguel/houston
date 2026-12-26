@@ -75,9 +75,12 @@ function resumedCursor(): number {
     return 0;
   }
 }
+const isMultiProcessTranscript =
+  transcript.entries.filter((entry) => entry.type === "runtime_exit").length > 1;
 let cursor = resumedCursor();
 let stopped = false;
 let nextAgentRequestId = 1;
+let toleratedTeardownCloseResponses = 0;
 // Several requests of one method can be open at once (a prompt steer is a second
 // session/prompt while the first runs), so responses pair first-in-first-out per method.
 const pendingClientRequestIds = new Map<string, Array<string | number>>();
@@ -161,6 +164,60 @@ function matchesExpected(expected: unknown, actual: unknown): boolean {
     );
   }
   return Object.is(expected, actual);
+}
+
+function logicalFrameOf(entry: ReplayEntry | undefined): Partial<LogicalFrame> | undefined {
+  if (entry?.type !== "expect_outbound" && entry?.type !== "emit_inbound") return undefined;
+  const frame = entry.frame;
+  if (typeof frame !== "object" || frame === null) return undefined;
+  return frame as Partial<LogicalFrame>;
+}
+
+function isCloseRequestEntry(entry: ReplayEntry | undefined): boolean {
+  if (entry?.type !== "expect_outbound") return false;
+  const frame = logicalFrameOf(entry);
+  return frame?.kind === "request" && frame.method === "session/close";
+}
+
+function isCloseResponseEntry(entry: ReplayEntry | undefined): boolean {
+  if (entry?.type !== "emit_inbound") return false;
+  const frame = logicalFrameOf(entry);
+  return frame?.kind === "response" && frame.method === "session/close";
+}
+
+/**
+ * Multi-process recordings can hold a retired process's trailing teardown close
+ * beside the live process's close; tolerate the extra close frames only when
+ * the live close matches one recorded request.
+ */
+function tolerateMultiProcessTeardownClose(actual: LogicalFrame): boolean {
+  if (!isMultiProcessTranscript) return false;
+  if (actual.kind !== "request" || actual.method !== "session/close") return false;
+  const entries = transcript.entries;
+  let index = cursor;
+  const requestFrames: Array<unknown> = [];
+  while (index < entries.length && isCloseRequestEntry(entries[index])) {
+    requestFrames.push(entries[index]?.frame);
+    index += 1;
+  }
+  if (requestFrames.length === 0) return false;
+  const requestsEnd = index;
+  let responseCount = 0;
+  while (index < entries.length && isCloseResponseEntry(entries[index])) {
+    responseCount += 1;
+    index += 1;
+  }
+  if (responseCount !== requestFrames.length) return false;
+  if (index < entries.length) {
+    const exit = entries[index];
+    if (exit?.type !== "runtime_exit" || exit.status !== "success") return false;
+    index += 1;
+  }
+  if (index !== entries.length) return false;
+  if (!requestFrames.some((frame) => matchesExpected(frame, actual))) return false;
+  toleratedTeardownCloseResponses += requestFrames.length - 1;
+  cursor = requestsEnd;
+  return true;
 }
 
 function stopWithFailure(detail: string, actual?: unknown): void {
@@ -296,6 +353,16 @@ function flushInbound(): void {
       stopWithFailure("Invalid emit_inbound logical ACP frame", entry.frame);
       break;
     }
+    if (
+      frame.kind === "response" &&
+      frame.method === "session/close" &&
+      toleratedTeardownCloseResponses > 0 &&
+      (pendingClientRequestIds.get("session/close")?.length ?? 0) === 0
+    ) {
+      toleratedTeardownCloseResponses -= 1;
+      cursor += 1;
+      continue;
+    }
     const message = inboundMessage(frame);
     if (message === undefined) break;
     messages.push(message);
@@ -330,15 +397,19 @@ function handleMessage(message: JsonRpcMessage): void {
   }
   const entry = transcript.entries[cursor];
   if (entry?.type !== "expect_outbound" || !matchesExpected(entry.frame, actual)) {
-    stopWithFailure("Unexpected outbound ACP frame", actual);
-    if (actual.kind === "request" && message.id !== undefined && message.id !== null) {
-      send({
-        jsonrpc: "2.0",
-        id: message.id,
-        error: { code: -32603, message: "ACP replay frame mismatch" },
-      });
+    if (!tolerateMultiProcessTeardownClose(actual)) {
+      stopWithFailure("Unexpected outbound ACP frame", actual);
+      if (actual.kind === "request" && message.id !== undefined && message.id !== null) {
+        send({
+          jsonrpc: "2.0",
+          id: message.id,
+          error: { code: -32603, message: "ACP replay frame mismatch" },
+        });
+      }
+      return;
     }
-    return;
+  } else {
+    cursor += 1;
   }
   if (actual.kind === "request" && message.id !== undefined && message.id !== null) {
     const pending = pendingClientRequestIds.get(actual.method) ?? [];
@@ -347,7 +418,6 @@ function handleMessage(message: JsonRpcMessage): void {
   } else if (actual.kind === "response" && message.id !== undefined && message.id !== null) {
     pendingAgentRequestMethods.delete(String(message.id));
   }
-  cursor += 1;
   flushInbound();
 }
 

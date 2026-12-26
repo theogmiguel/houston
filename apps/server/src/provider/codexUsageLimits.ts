@@ -186,18 +186,66 @@ export function mergeCodexRateLimits(
   };
 }
 
+/** The latest future reset among the exhausted windows; undefined when none is exhausted. */
+export function activeCodexUsageLimit(
+  snapshot: CodexRateLimitSnapshot | undefined,
+  now?: DateTime.Utc,
+): { readonly resetAt: string | null } | undefined {
+  if (!snapshot) return undefined;
+  const nowMs = now === undefined ? undefined : DateTime.toEpochMillis(now);
+  let resetAt: string | undefined;
+  for (const window of codexRateLimitsToWindows(snapshot)) {
+    if (window.usedPercent < 100) continue;
+    // All exhausted windows must reset before a continuation can run.
+    if (!window.resetsAt) return { resetAt: null };
+    if (nowMs !== undefined && Date.parse(window.resetsAt) <= nowMs) continue;
+    if (resetAt === undefined || Date.parse(window.resetsAt) > Date.parse(resetAt)) {
+      resetAt = window.resetsAt;
+    }
+  }
+  return resetAt === undefined ? undefined : { resetAt };
+}
+
 /** All exhausted windows must reset before a continuation can run. */
 export function codexUsageLimitResetAt(
   snapshot: CodexRateLimitSnapshot | undefined,
 ): string | null {
-  if (!snapshot) return null;
-  const windows = codexRateLimitsToWindows(snapshot).filter((window) => window.usedPercent >= 100);
-  if (windows.length === 0 || windows.some((window) => !window.resetsAt)) return null;
-  return windows.reduce<string | null>(
-    (latest, window) =>
-      latest === null || Date.parse(window.resetsAt!) > Date.parse(latest)
-        ? window.resetsAt!
-        : latest,
-    null,
+  return activeCodexUsageLimit(snapshot)?.resetAt ?? null;
+}
+
+const CODEX_RESET_TEXT =
+  /[Tt]ry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([AP]M)\./;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * Codex writes a usage limit's reset into its error text in local time:
+ * "Try again at 3:37 PM." for today, else "Try again at Nov 11th, 2033 3:37 PM.".
+ * It is the only reset left when the allowance snapshot is unavailable.
+ */
+export function codexMessageResetAt(
+  message: string,
+  failedAt: DateTime.DateTime,
+  zone: DateTime.TimeZone,
+): string | null {
+  const match = CODEX_RESET_TEXT.exec(message);
+  if (!match) return null;
+  const [, month, day, year, hour, minute, meridiem] = match;
+  const monthIndex = month === undefined ? undefined : MONTHS.indexOf(month);
+  if (monthIndex === -1) return null;
+  const today = DateTime.toParts(DateTime.setZone(failedAt, zone));
+  const reset = DateTime.makeZoned(
+    {
+      year: monthIndex === undefined ? today.year : Number(year),
+      month: monthIndex === undefined ? today.month : monthIndex + 1,
+      day: monthIndex === undefined ? today.day : Number(day),
+      hour: (Number(hour) % 12) + (meridiem === "PM" ? 12 : 0),
+      minute: Number(minute),
+    },
+    // The repeated hour at a DST fall-back takes its later instant so a resume never fires early.
+    { timeZone: zone, adjustForTimeZone: true, disambiguation: "later" },
   );
+  if (Option.isNone(reset)) return null;
+  // Codex drops the seconds, so the next minute is the first one past the reset.
+  const resetAt = DateTime.add(reset.value, { minutes: 1 });
+  return DateTime.isGreaterThan(resetAt, failedAt) ? DateTime.formatIso(resetAt) : null;
 }

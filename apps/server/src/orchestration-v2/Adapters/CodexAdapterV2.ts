@@ -24,9 +24,10 @@ import {
   codexDefaultReasoningEffortOverride,
 } from "../../provider/CodexProvider.ts";
 import {
+  activeCodexUsageLimit,
+  codexMessageResetAt,
   codexRateLimitsToUpdate,
   mergeCodexRateLimits,
-  codexUsageLimitResetAt,
   type CodexRateLimitSnapshot,
 } from "../../provider/codexUsageLimits.ts";
 import {
@@ -179,6 +180,7 @@ import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 
 const MATCH_PATTERN = /\b(\d+)\s*\/\s*(\d+)\b/u;
+const CODEX_QUOTA_MESSAGE_PATTERN = /\byou['’]ve hit your usage limit\b/i;
 const REDACT_CODEX_PROTOCOL_VALUE_PATTERN = /^Bearer\s+/i;
 const NORMALIZED_PATTERN = /[^a-z0-9]/gi;
 const VERSION_PATTERN = /\/(\S+)/u;
@@ -1214,6 +1216,18 @@ function codexExhaustionHttpStatus(errorInfo: CodexErrorInfo | null | undefined)
     : null;
 }
 
+/** The HTTP status Codex attached to an error info, whichever kind it is. */
+function codexErrorHttpStatus(errorInfo: CodexErrorInfo | null | undefined): number | null {
+  if (typeof errorInfo !== "object" || errorInfo === null) return null;
+  const detail = Object.values(errorInfo)[0];
+  return typeof detail === "object" &&
+    detail !== null &&
+    "httpStatusCode" in detail &&
+    typeof detail.httpStatusCode === "number"
+    ? detail.httpStatusCode
+    : null;
+}
+
 function codexUsageLimitError(
   code: string | null,
   errorInfo: CodexErrorInfo | null | undefined,
@@ -1248,15 +1262,19 @@ function withCodexManagedFailure(
 function failureResetAt(
   failure: OrchestrationV2ProviderFailure,
   snapshot: CodexRateLimitSnapshot | undefined,
+  now: DateTime.Utc,
 ) {
   // Sharing caps have no reset timestamp in the ordinary Codex allowance snapshot.
   return classifyCodexManagedError(failure.code)?.usageLimit
     ? null
-    : codexUsageLimitResetAt(snapshot);
+    : (activeCodexUsageLimit(snapshot, now)?.resetAt ??
+        codexMessageResetAt(failure.message, now, DateTime.zoneMakeLocal()));
 }
 
 interface ActiveCodexTurnContext {
   hookStopReason?: string;
+  /** The retry budget stopped this turn; its final failure is the adapter's classification. */
+  budgetStopped?: boolean;
   capacityRetryAttempt?: number;
   capacityRetryPending?: Deferred.Deferred<ActiveCodexTurnContext | undefined>;
   closedCommandItemIds?: ReadonlySet<string>;
@@ -1295,6 +1313,8 @@ interface ActiveCodexProviderRetry {
   readonly nativeCode: string | null;
   readonly retry: OrchestrationV2ProviderRetry;
   readonly failure: OrchestrationV2ProviderFailure;
+  /** A stream disconnect whose HTTP status is 429: inconclusive until the budget ends it. */
+  readonly generic429?: boolean;
   readonly startedAt: DateTime.Utc;
   readonly itemOrdinal: number;
 }
@@ -1483,6 +1503,8 @@ export function codexThreadRuntimeParams(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
+  /** Every MCP server Codex would load for the thread, which a read-only run switches off. */
+  readonly configuredMcpServers?: CodexConfiguredMcpServers;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1519,12 +1541,21 @@ export function codexThreadRuntimeParams(input: {
       ...(input.threadId === null
         ? {}
         : { [`shell_environment_policy.set.${PortScanner.AGENT_THREAD_ENV}`]: input.threadId }),
-      // Houston: the read-only sandbox does not cover MCP tool calls, so a read-only run
-      // replaces every configured MCP server with Houston's own, when it holds a credential.
+      // Houston: the read-only sandbox does not cover MCP tool calls, so a read-only run disables
+      // every configured server by name (Codex merges this table, keeping the others) and keeps
+      // Houston's. Plugins and apps add servers of their own.
       ...(isReadOnlySandbox(input.runtimePolicy)
         ? {
-            mcp_servers:
-              houstonServer === undefined
+            "features.plugins": false,
+            "features.apps": false,
+            mcp_servers: {
+              ...Object.fromEntries(
+                Object.entries(input.configuredMcpServers ?? {}).map(([name, server]) => [
+                  name,
+                  disabledCodexMcpServer(server),
+                ]),
+              ),
+              ...(houstonServer === undefined
                 ? {}
                 : {
                     houston: {
@@ -1534,7 +1565,8 @@ export function codexThreadRuntimeParams(input: {
                     ...(directHoustonServer === undefined
                       ? {}
                       : { [CODEX_HOUSTON_DIRECT_MCP_SERVER]: directHoustonServer }),
-                  },
+                  }),
+            },
           }
         : houstonServer === undefined
           ? {}
@@ -1594,6 +1626,29 @@ function isReadOnlySandbox(policy: ProviderAdapter.ProviderAdapterV2RuntimePolic
     (sandbox as { readonly type?: unknown }).type === "readOnly"
   );
 }
+
+const CodexConfiguredMcpServer = Schema.Struct({
+  command: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+type CodexConfiguredMcpServers = Readonly<Record<string, typeof CodexConfiguredMcpServer.Type>>;
+// Codex always sends the table, so a reply without it is not read as "no servers".
+const decodeCodexConfiguredMcpServers = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    config: Schema.Struct({
+      mcp_servers: Schema.Record(Schema.String, CodexConfiguredMcpServer),
+    }),
+  }),
+);
+/** Codex refuses an entry without a transport, even a disabled one. */
+function disabledCodexMcpServer({ command, url }: typeof CodexConfiguredMcpServer.Type) {
+  return {
+    ...(typeof command === "string" ? { command } : {}),
+    ...(typeof url === "string" ? { url } : {}),
+    enabled: false,
+  };
+}
+const CODEX_READ_ONLY_REFUSAL = "readOnlyThread";
 
 const decodeCodexResumeMetadata = Schema.decodeUnknownEffect(
   Schema.Struct({ thread: Schema.Struct({ id: Schema.String, updatedAt: Schema.Number }) }),
@@ -1660,7 +1715,9 @@ export function makeCodexAppServerProtocolLogger(input: {
     return undefined;
   }
 
-  return (event) => {
+  const withoutConfiguration = makeCodexConfigurationRedactor();
+  return (protocolEvent) => {
+    const event = withoutConfiguration(protocolEvent);
     if (!shouldPersistProviderEvent("native", event)) return Effect.void;
     return nativeEventLogger
       .write(
@@ -1675,6 +1732,75 @@ export function makeCodexAppServerProtocolLogger(input: {
       )
       .pipe(Effect.ignore);
   };
+}
+
+/**
+ * A `config/read` reply is the user's whole Codex configuration, and a thread's params carry their
+ * MCP servers' commands and URLs. Secrets sit there under any name, so none of it is logged. Only
+ * decoded frames need this: raw ones are never persisted.
+ */
+function makeCodexConfigurationRedactor() {
+  // The client matches a reply by `String(id)`, whatever type Codex answers with.
+  const configReads = new Set<string>();
+  return <E extends { readonly direction: string; readonly payload: unknown }>(event: E): E => {
+    const message = event.payload;
+    // The client rejects a batch, but only after it is logged.
+    if (event.direction === "incoming" && Array.isArray(message)) {
+      return { ...event, payload: "[REDACTED]" };
+    }
+    if (!isRecord(message)) return event;
+    const { id, method, params } = message;
+    if (event.direction === "outgoing") {
+      if (method === "config/read") configReads.add(String(id));
+      if (
+        (method === "thread/start" || method === "thread/resume" || method === "thread/fork") &&
+        isRecord(params) &&
+        isRecord(params.config)
+      ) {
+        const config = redactCodexMcpTransports(params.config);
+        return { ...event, payload: { ...message, params: { ...params, config } } };
+      }
+    } else if (method === undefined && configReads.has(String(id))) {
+      // An error reply can quote the file it failed to read.
+      const { result, error } = message;
+      return {
+        ...event,
+        payload: {
+          id,
+          ...(result === undefined ? {} : { result: "[REDACTED]" }),
+          ...(isRecord(error) ? { error: { code: error.code, message: "[REDACTED]" } } : {}),
+        },
+      };
+    }
+    return event;
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** A thread config's MCP servers, as `mcp_servers` or `mcp_servers.<name>` keys, without transports. */
+function redactCodexMcpTransports(config: Record<string, unknown>): Record<string, unknown> {
+  const server = (entry: unknown) =>
+    isRecord(entry)
+      ? Object.fromEntries(
+          Object.entries(entry).map(([key, value]) => [
+            key,
+            key === "command" || key === "args" || key === "url" ? "[REDACTED]" : value,
+          ]),
+        )
+      : entry;
+  return Object.fromEntries(
+    Object.entries(config).map(([key, value]) => [
+      key,
+      key.startsWith("mcp_servers.")
+        ? server(value)
+        : key === "mcp_servers" && isRecord(value)
+          ? Object.fromEntries(Object.entries(value).map(([name, entry]) => [name, server(entry)]))
+          : value,
+    ]),
+  );
 }
 
 function redactCodexProtocolValue(value: unknown): unknown {
@@ -2348,6 +2474,60 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             driver: CODEX_PROVIDER,
             turnItem: codexRetryTurnItem(context, providerRetry, "completed", updatedAt),
           }).pipe(Effect.withSpan("CodexAdapterV2.completeProviderRetry"));
+        });
+
+        /**
+         * The retry budget is the only place a stalled 429 is decided, so the allowance is
+         * read here, after the silence, not when each retry notice arrives. The running row
+         * keeps the provider's own retry; only the final failure is classified.
+         */
+        const classifyBudgetStop = Effect.fn("CodexAdapterV2.classifyBudgetStop")(function* (
+          context: ActiveCodexTurnContext,
+        ) {
+          const retry = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
+          if (retry === undefined || retry.generic429 !== true) return;
+          // Bounded well inside the retry budget's 15 s interrupt timeout. A failed read
+          // falls back to the allowance Houston already holds from notifications.
+          const read = yield* client.request("account/rateLimits/read", null).pipe(
+            Effect.timeoutOption("3 seconds"),
+            Effect.catch((cause) =>
+              Effect.logDebug("orchestration-v2.codex-allowance-read-failed", { cause }).pipe(
+                Effect.as(Option.none()),
+              ),
+            ),
+          );
+          if (Option.isSome(read)) {
+            yield* Ref.update(rateLimitSnapshot, (previous) =>
+              mergeCodexRateLimits(previous, read.value.rateLimits),
+            );
+          }
+          // The turn can settle while the read is in flight; its own terminal then stands.
+          if ((yield* Ref.get(activeTurns)).get(context.nativeTurnId) !== context) return;
+          const now = yield* DateTime.now;
+          const allowance = activeCodexUsageLimit(yield* Ref.get(rateLimitSnapshot), now);
+          const quotaMessage = CODEX_QUOTA_MESSAGE_PATTERN.test(retry.failure.message);
+          const failure: OrchestrationV2ProviderFailure =
+            allowance !== undefined || quotaMessage
+              ? {
+                  ...retry.failure,
+                  class: "usage_limit",
+                  retryable: false,
+                  resetAt:
+                    allowance?.resetAt ??
+                    codexMessageResetAt(retry.failure.message, now, DateTime.zoneMakeLocal()),
+                }
+              : {
+                  ...retry.failure,
+                  class: "provider_error",
+                  retryable: false,
+                  message: `The provider rate-limited the request and the retry timed out.\n${retry.failure.message}`,
+                };
+          yield* Ref.update(providerRetries, (current) => {
+            const open = current.get(context.providerTurnId);
+            if (open === undefined) return current;
+            return new Map(current).set(context.providerTurnId, { ...open, failure });
+          });
+          context.budgetStopped = true;
         });
 
         const registerRootTurn = Effect.fn("CodexAdapterV2.registerRootTurn")(function* (input: {
@@ -4971,12 +5151,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               mergeCodexRateLimits(previous, payload.rateLimits),
             );
             const snapshot = yield* Ref.get(rateLimitSnapshot);
+            const now = yield* DateTime.now;
             for (const item of (yield* Ref.get(limitedTurnItems)).values()) {
-              const resetAt = failureResetAt(item.failure, snapshot);
+              const resetAt = failureResetAt(item.failure, snapshot, now);
               if (resetAt === null || item.failure.resetAt != null) continue;
               const updated = {
                 ...item,
-                updatedAt: yield* DateTime.now,
+                updatedAt: now,
                 failure: { ...item.failure, resetAt },
               };
               yield* Ref.update(limitedTurnItems, (current) =>
@@ -5198,7 +5379,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             };
             const code = codexErrorInfoCode(payload.error.codexErrorInfo);
             const additionalDetails = payload.error.additionalDetails?.trim();
-            const failure = withCodexManagedFailure(
+            const rawFailure = withCodexManagedFailure(
               makeProviderFailure({
                 message:
                   additionalDetails === undefined || additionalDetails.length === 0
@@ -5214,6 +5395,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }),
               payload.error,
             );
+            // A generic 429 (a stream disconnect) does not establish an exhausted
+            // allowance by itself: the running row stays the provider's retry and the
+            // budget's stop classifies it from a fresh allowance read.
+            const generic429 =
+              rawFailure.class === "transport_error" &&
+              rawFailure.code === code &&
+              codexErrorHttpStatus(payload.error.codexErrorInfo) === 429;
             const itemOrdinal =
               previous?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
@@ -5222,7 +5410,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               nativeMessage: payload.error.message,
               nativeCode: code,
               retry,
-              failure,
+              failure: rawFailure,
+              generic429,
               startedAt: previous?.startedAt ?? updatedAt,
               itemOrdinal,
             };
@@ -6341,7 +6530,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   failure.class === "usage_limit"
                     ? {
                         ...failure,
-                        resetAt: failureResetAt(failure, yield* Ref.get(rateLimitSnapshot)),
+                        resetAt: failureResetAt(
+                          failure,
+                          yield* Ref.get(rateLimitSnapshot),
+                          yield* DateTime.now,
+                        ),
                       }
                     : failure,
                 ...(input.providerRetry === undefined
@@ -6381,7 +6574,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ...event.failure,
                     resetAt:
                       event.failure.resetAt ??
-                      failureResetAt(event.failure, yield* Ref.get(rateLimitSnapshot)),
+                      failureResetAt(
+                        event.failure,
+                        yield* Ref.get(rateLimitSnapshot),
+                        yield* DateTime.now,
+                      ),
                   },
                 }
               : event;
@@ -7104,10 +7301,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               (yield* Ref.get(interruptingNativeTurns)).has(payload.turn.id)
                 ? "interrupted"
                 : nativeStatus;
+            // The budget's stop ends the turn as the adapter classified it, not as interrupted.
+            const finalStatus =
+              context.budgetStopped === true && status === "interrupted" ? "failed" : status;
             const terminal = {
               context,
               nativeTurnId: payload.turn.id,
-              status,
+              status: finalStatus,
               completedAt: codexTimestamp(payload.turn.completedAt),
               ...(payload.turn.error?.message === undefined
                 ? {}
@@ -7288,6 +7488,48 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               }),
             ),
           );
+        });
+
+        // Params for thread/start, resume and fork. A read-only thread needs the names of the
+        // configured MCP servers, and does not begin when they cannot be read.
+        const threadRuntimeParams = Effect.fn("CodexAdapterV2.threadRuntimeParams")(function* (
+          params: Parameters<typeof codexThreadRuntimeParams>[0],
+        ) {
+          if (!isReadOnlySandbox(params.runtimePolicy)) return codexThreadRuntimeParams(params);
+          // No cause: a request or decode error can quote the Codex configuration.
+          const refuse = (detail: string) =>
+            new ProviderSetupError({
+              instanceId: adapterOptions.instanceId,
+              operation: CODEX_READ_ONLY_REFUSAL,
+              detail: `The read-only Codex thread was not started. ${detail}`,
+            });
+          const cwd = params.runtimePolicy?.cwd;
+          yield* ensureInitialized;
+          const configured = yield* client.raw
+            .request("config/read", { includeLayers: false, ...(cwd == null ? {} : { cwd }) })
+            .pipe(
+              Effect.flatMap(decodeCodexConfiguredMcpServers),
+              // A failed request's span would record Codex's message.
+              Effect.withTracerEnabled(false),
+              Effect.timeout("10 seconds"),
+              Effect.mapError(() =>
+                refuse(
+                  "Houston could not list the MCP servers Codex would load for it. Check that your Codex configuration is valid, then try again.",
+                ),
+              ),
+            );
+          const servers = configured.config.mcp_servers;
+          // Houston's entry would merge with the fields of a configured server of the same name.
+          const houstonNames = Object.keys(
+            codexThreadRuntimeParams(params).config.mcp_servers as object,
+          );
+          const taken = Object.keys(servers).find((name) => houstonNames.includes(name));
+          if (taken !== undefined) {
+            return yield* refuse(
+              `Your Codex configuration has its own MCP server called "${taken}", a name Houston uses. Rename or remove it; an entry left by an older version of Houston can be deleted.`,
+            );
+          }
+          return codexThreadRuntimeParams({ ...params, configuredMcpServers: servers });
         });
 
         // Codex refuses to resume a session archived elsewhere until it is unarchived.
@@ -7737,15 +7979,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             ensureInitialized.pipe(
               Effect.andThen(mcpSessions.read(threadInput.threadId)),
               Effect.flatMap((mcpSession) =>
-                client.request(
-                  "thread/start",
-                  codexThreadRuntimeParams({
-                    threadId: threadInput.threadId,
-                    mcpSession,
-                    modelSelection: threadInput.modelSelection,
-                    runtimePolicy: threadInput.runtimePolicy,
-                  }),
-                ),
+                threadRuntimeParams({
+                  threadId: threadInput.threadId,
+                  mcpSession,
+                  modelSelection: threadInput.modelSelection,
+                  runtimePolicy: threadInput.runtimePolicy,
+                }),
+              ),
+              Effect.flatMap((params) =>
+                client.request("thread/start", {
+                  ...params,
+                  // Without it Codex may mark an untrusted project trusted and then load the
+                  // project's own servers, which were not in the list.
+                  ...(isReadOnlySandbox(threadInput.runtimePolicy)
+                    ? { sandbox: "read-only" as const }
+                    : {}),
+                }),
               ),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
@@ -7770,19 +8019,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
-              const resume = resumeNativeThread(nativeThreadId, {
-                excludeTurns: true,
-                ...codexThreadRuntimeParams({
-                  threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+              const params = yield* threadRuntimeParams({
+                threadId: appThreadId,
+                mcpSession: yield* readMcpSession(appThreadId),
+                ...(threadInput.modelSelection === undefined
+                  ? {}
+                  : { modelSelection: threadInput.modelSelection }),
+                ...(threadInput.runtimePolicy === undefined
+                  ? {}
+                  : { runtimePolicy: threadInput.runtimePolicy }),
               });
+              const resume = resumeNativeThread(nativeThreadId, { excludeTurns: true, ...params });
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(resume),
                 Effect.flatMap(decodeCodexResumeMetadata),
@@ -8031,6 +8278,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       (candidate) => candidate.providerThread.id === turnInput.providerThread.id,
                     )
                   : undefined);
+              // The retry budget is the only caller that classifies a stalled 429.
+              if (requestedInput.retryBudget === true && activeTurn !== undefined) {
+                yield* classifyBudgetStop(activeTurn);
+              }
               const lineageRoots = Array.from(
                 new Set([
                   ...(activeTurn === undefined ? [] : [activeTurn]),
@@ -8188,7 +8439,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     yield* finalizeCodexTurn({
                       context,
                       nativeTurnId: context.nativeTurnId,
-                      status: "interrupted",
+                      status: context.budgetStopped === true ? "failed" : "interrupted",
                       completedAt,
                     });
                   }
@@ -8251,7 +8502,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     yield* finalizeCodexTurn({
                       context,
                       nativeTurnId: context.nativeTurnId,
-                      status: "interrupted",
+                      status: context.budgetStopped === true ? "failed" : "interrupted",
                       completedAt: yield* DateTime.now,
                     });
                     continue;
@@ -8570,12 +8821,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (!loaded) {
                 yield* resumeNativeThread(threadId, {
                   excludeTurns: true,
-                  ...codexThreadRuntimeParams({
+                  ...(yield* threadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     modelSelection: input.modelSelection,
-                    runtimePolicy: input.runtimePolicy,
-                  }),
+                    // The shared app-server's policy is the one of whichever thread opened it.
+                    runtimePolicy: threadInput.runtimePolicy ?? input.runtimePolicy,
+                  })),
                 });
               }
               const response = yield* ensureInitialized.pipe(
@@ -8616,19 +8868,29 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
+              const params = yield* threadRuntimeParams({
+                threadId: threadInput.targetThreadId,
+                mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                ...(threadInput.modelSelection === undefined
+                  ? {}
+                  : { modelSelection: threadInput.modelSelection }),
+                ...(threadInput.runtimePolicy === undefined
+                  ? {}
+                  : { runtimePolicy: threadInput.runtimePolicy }),
+              }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProviderAdapter.ProviderAdapterForkThreadError({
+                      driver: CODEX_PROVIDER,
+                      providerThreadId: threadInput.sourceProviderThread.id,
+                      cause,
+                    }),
+                ),
+              );
               const fork = client.request("thread/fork", {
                 threadId,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
-                ...codexThreadRuntimeParams({
-                  threadId: threadInput.targetThreadId,
-                  mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
-                  ...(threadInput.modelSelection === undefined
-                    ? {}
-                    : { modelSelection: threadInput.modelSelection }),
-                  ...(threadInput.runtimePolicy === undefined
-                    ? {}
-                    : { runtimePolicy: threadInput.runtimePolicy }),
-                }),
+                ...params,
               });
               const response = yield* ensureInitialized.pipe(
                 Effect.andThen(
