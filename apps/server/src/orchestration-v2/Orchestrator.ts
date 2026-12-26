@@ -1575,6 +1575,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // Absent where nothing installs provider CLIs, such as a harness without a maintenance runner.
   const providerUpdateGate = yield* Effect.serviceOption(ProviderUpdateGate);
+  const limitWindowRegistry = yield* Effect.serviceOption(LimitWindowRegistry);
   // The single admission step every run start passes under the thread lock. Only automatic
   // work may be held by a limit or by load; a typed send and provider output always start those.
   // A provider update holds every origin, because a half-replaced CLI cannot run any of them.
@@ -1597,9 +1598,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (stoppedThreadHold !== null) return stoppedThreadHold;
       // A released limits hold starts, but a Stop still holds it.
       if (input.releasedUsageLimitHold === true) return { type: "start" as const };
-      const registry = yield* Effect.serviceOption(LimitWindowRegistry);
-      const windows = Option.isSome(registry)
-        ? yield* registry.value.read(input.providerInstanceId)
+      const windows = Option.isSome(limitWindowRegistry)
+        ? yield* limitWindowRegistry.value.read(input.providerInstanceId)
         : [];
       const limitHold = limitsAdmission({
         origin: input.origin,
@@ -9853,9 +9853,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The compaction is automatic work: never start one on a limited account, even when the
     // waking turn is a typed send that admission does not hold.
     if (input.trigger.origin !== "automatic") {
-      const registry = yield* Effect.serviceOption(LimitWindowRegistry);
-      const windows = Option.isSome(registry)
-        ? yield* registry.value.read(input.modelSelection.instanceId)
+      const windows = Option.isSome(limitWindowRegistry)
+        ? yield* limitWindowRegistry.value.read(input.modelSelection.instanceId)
         : [];
       const limit = limitsAdmission({
         origin: "automatic",
