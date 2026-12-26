@@ -443,6 +443,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["privacy remote external video audio pictures markdown click tracking"],
   },
   {
+    id: "website-icons",
+    title: "Website icons",
+    to: "/settings/appearance",
+    section: "look",
+    searchTerms: ["favicon google links tabs tool connector logo privacy"],
+  },
+  {
     id: "animations",
     title: "Animations",
     to: "/settings/app",

@@ -73,7 +73,7 @@ Ask it to switch back to the default look to undo a change, or use the steps abo
 
 The Look screen sets **Contrast**, **Glass opacity**, **Animations**, **Environment
 identification**, **Chat width**, **Effort display**, **Render math**, **Load web images and
-media automatically**, **Word wrap** and whether
+media automatically**, **Website icons**, **Word wrap** and whether
 branch and worktree controls also stay below the composer once a thread has started (off by
 default; the tab bar and thread details name both). **Thread
 rows** opens an editor for what each sidebar thread card shows; see
@@ -94,6 +94,10 @@ loads that address alone, and it stays loaded until the window closes. Files in 
 attachments, and media the server fetches from your source control host load as always; if the
 server cannot fetch one, loading it straight from the host asks first. Turn the switch on to load
 everything as soon as it is shown.
+
+**Website icons** is on by default: a link in a message, a preview tab and a tool call show the
+icon of the site or connector they name, asked from Google's icon service or from the site
+itself. Turn it off and a generic icon shows instead, with no request.
 
 **Word wrap** wraps long lines in code blocks, diffs and file previews. It is off by default, so
 long lines scroll sideways; diffs and file previews also have their own wrap toggle.

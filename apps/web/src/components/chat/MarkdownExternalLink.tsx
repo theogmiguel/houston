@@ -6,6 +6,7 @@ import { sourceControlClients } from "@houston-app/client-runtime/source-control
 
 import { cn } from "../../lib/utils";
 import { sourceControlIcon } from "../../sourceControlPresentation";
+import { useWebsiteIconSource } from "../../websiteIcons";
 
 const MARKDOWN_LINK_FAVICON_CLASS_NAME = "block size-full shrink-0 select-none";
 
@@ -21,7 +22,8 @@ function sourceControlHostIcon(host: string): ReactNode {
 const MarkdownLinkFavicon = memo(function MarkdownLinkFavicon({ host }: { host: string }) {
   const [failedHost, setFailedHost] = useState<string | null>(null);
   const brandIcon = sourceControlHostIcon(host);
-  const faviconUrl = brandIcon ? null : faviconUrlForOrigin(`https://${host}`);
+  const websiteIconSource = useWebsiteIconSource();
+  const faviconUrl = brandIcon ? null : websiteIconSource(faviconUrlForOrigin(`https://${host}`));
   return (
     <span
       className="ms-[0.25em] me-[0.2em] inline-flex size-[14px] [vertical-align:-0.125em]"

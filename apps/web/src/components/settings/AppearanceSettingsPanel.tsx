@@ -340,6 +340,31 @@ export function AppearanceSettingsPanel() {
             }
           />
           <SettingsRow
+            {...searchableSetting("website-icons")}
+            description="Show each site's icon beside links, preview tabs and tool calls. Icons come from Google or from the site itself; off, a generic icon shows and none is requested."
+            resetAction={
+              settings.websiteIconsEnabled !== DEFAULT_UNIFIED_SETTINGS.websiteIconsEnabled ? (
+                <SettingResetButton
+                  label="website icons"
+                  onClick={() =>
+                    updateSettings({
+                      websiteIconsEnabled: DEFAULT_UNIFIED_SETTINGS.websiteIconsEnabled,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.websiteIconsEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ websiteIconsEnabled: Boolean(checked) })
+                }
+                aria-label={t("Website icons")}
+              />
+            }
+          />
+          <SettingsRow
             {...searchableSetting("composer-context")}
             description="Keep branch and worktree controls below the composer after a thread starts."
             resetAction={
