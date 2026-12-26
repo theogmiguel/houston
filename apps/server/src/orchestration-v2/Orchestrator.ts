@@ -2715,8 +2715,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 providerInstanceId: queuedRun.providerInstanceId,
               }
             : failedRunHoldReason(queuedRun, String(failureClass));
+        // After a failed turn a limit hold keeps its reason, so its reset still releases it. A
+        // missing worktree or a disabled provider takes it over: the reset would start it there.
+        const keepsLimitHolds = !worktreeMissing && !instanceDisabledForProject;
         yield* writeSystemEvents(
-          holdQueueEvents({ threadId, projection, reason, occurredAt: now }),
+          holdQueueEvents({
+            threadId,
+            projection: {
+              ...projection,
+              runs: projection.runs.filter(
+                (run) => !keepsLimitHolds || run.queueHeldReason?.kind !== "usage_limit",
+              ),
+            },
+            reason,
+            occurredAt: now,
+          }),
         );
         return;
       }
@@ -7987,6 +8000,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queueIsHeld = projection.runs.some(
         (candidate) => candidate.status === "queued" && candidate.queueHeld === true,
       );
+      // A usage-limit hold ends at its reset, so it does not hold a message queued after it.
+      const holdsNewRun = projection.runs.some(
+        (candidate) =>
+          candidate.status === "queued" &&
+          candidate.queueHeld === true &&
+          candidate.queueHeldReason?.kind !== "usage_limit",
+      );
       // Buffered wakes need a Houston run for output the CLI already started producing.
       // Stop still holds wakes that arrive before the active run settles.
       const wakeSkipsHold =
@@ -8040,7 +8060,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(backgroundWaitReason !== undefined
           ? { queueHeld: true, queueHeldReason: backgroundWaitReason }
           : worktreeMissingRun !== undefined ||
-              (heldRunsToRelease.length === 0 && queueIsHeld && !wakeSkipsHold)
+              (heldRunsToRelease.length === 0 && holdsNewRun && !wakeSkipsHold)
             ? { queueHeld: true }
             : {}),
         queuePosition:
