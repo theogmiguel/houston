@@ -74,6 +74,7 @@ import type { InferenceServerId } from "@houston-app/contracts/houston/inference
 import * as InferenceGatewayCredentials from "../houston/inference/InferenceGatewayCredentials.ts";
 import * as EventSink from "./EventSink.ts";
 import { writeLostBackgroundWork } from "../houston/lostBackgroundWork.ts";
+import { settleReleasedSessionItems } from "../houston/releasedSessionWork.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -353,6 +354,8 @@ function retryBudgetFailure(
   retriedMs: number,
   waitedMs: number,
 ): OrchestrationV2ProviderFailure {
+  // An adapter that already classified the failure as terminal keeps its message.
+  if (failure.retryable === false) return failure;
   const message = ENDS_SENTENCE.test(failure.message) ? failure.message : `${failure.message}.`;
   const retried = formatRetryDuration(retriedMs);
   const limit = formatRetryDuration(PROVIDER_RETRY_BUDGET_MS);
@@ -1351,6 +1354,25 @@ export const layerWithOptions = (
           { discard: true },
         );
 
+      const settleReleasedTurnItems = (input: {
+        readonly entry: LiveSessionEntry;
+        readonly reason: ProviderSessionReleaseReason;
+        readonly releasedAt: DateTime.Utc;
+        readonly detachedThreadId?: ThreadId;
+      }) =>
+        settleReleasedSessionItems(
+          { projectionStore, eventSink, idAllocator },
+          {
+            runtime: input.entry.runtime,
+            reason: input.reason,
+            releasedAt: input.releasedAt,
+            threadIds: [
+              ...input.entry.attachedThreadIds,
+              ...(input.detachedThreadId === undefined ? [] : [input.detachedThreadId]),
+            ],
+          },
+        );
+
       const writeReleaseRecords = (input: {
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
@@ -1358,6 +1380,7 @@ export const layerWithOptions = (
         readonly releasedBackgroundTasks: ReadonlyArray<ReleasedBackgroundTasks>;
         readonly releasedAt: DateTime.Utc;
         readonly replaced: boolean;
+        readonly detachedThreadId?: ThreadId;
       }) =>
         Effect.all(
           [
@@ -1402,6 +1425,7 @@ export const layerWithOptions = (
                 )
               : Effect.succeed(Exit.void),
             Effect.exit(writeReleasedBackgroundWorkEvents(input.releasedBackgroundTasks)),
+            Effect.exit(settleReleasedTurnItems(input)),
           ],
           { concurrency: 1 },
         ).pipe(Effect.flatMap(Exit.asVoidAll));
@@ -1588,6 +1612,9 @@ export const layerWithOptions = (
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     releasedBackgroundTasks,
                     releasedAt,
+                    ...(input.detachedThreadId === undefined
+                      ? {}
+                      : { detachedThreadId: input.detachedThreadId }),
                   };
                   const recorded = yield* Effect.exit(
                     writeReleaseRecords({ ...records, replaced: false }),
@@ -2672,17 +2699,19 @@ export const layerWithOptions = (
               limitMs: PROVIDER_RETRY_BUDGET_MS,
             });
             // A stop that ends the turn later still reports the retry failure.
-            yield* entry.runtime.interruptTurn({ providerThread, providerTurnId }).pipe(
-              Effect.timeoutOrElse({
-                duration: PROVIDER_INTERRUPT_TIMEOUT_MS,
-                orElse: () =>
-                  Effect.logWarning("orchestration-v2.provider-retry-budget-stop-timed-out", {
-                    providerSessionId: entry.runtime.providerSessionId,
-                    providerTurnId,
-                    timeoutMs: PROVIDER_INTERRUPT_TIMEOUT_MS,
-                  }),
-              }),
-            );
+            yield* entry.runtime
+              .interruptTurn({ providerThread, providerTurnId, retryBudget: true })
+              .pipe(
+                Effect.timeoutOrElse({
+                  duration: PROVIDER_INTERRUPT_TIMEOUT_MS,
+                  orElse: () =>
+                    Effect.logWarning("orchestration-v2.provider-retry-budget-stop-timed-out", {
+                      providerSessionId: entry.runtime.providerSessionId,
+                      providerTurnId,
+                      timeoutMs: PROVIDER_INTERRUPT_TIMEOUT_MS,
+                    }),
+                }),
+              );
           },
           (effect) =>
             effect.pipe(
@@ -2714,6 +2743,8 @@ export const layerWithOptions = (
           if (stopped !== undefined) {
             // A turn already being stopped for its budget opens no new window.
             if (retryItem.status === "running") return event;
+            // An adapter that classified the failure itself supplied the final row.
+            if (retryItem.failure.retryable === false) return event;
             const failedRow: ProviderAdapter.ProviderAdapterV2Event = {
               ...event,
               turnItem: {

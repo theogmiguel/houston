@@ -4,11 +4,12 @@ import * as Layer from "effect/Layer";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type {
-  GitRunStackedActionResult,
-  GitResolvedPullRequest,
-  GitStackedAction,
-  VcsPullResult,
+import {
+  VcsUnsupportedOperationError,
+  type GitRunStackedActionResult,
+  type GitResolvedPullRequest,
+  type GitStackedAction,
+  type VcsPullResult,
 } from "@houston-app/contracts";
 import * as FileSystem from "effect/FileSystem";
 
@@ -52,6 +53,7 @@ const stackedActionResult = (action: GitStackedAction): GitRunStackedActionResul
 interface WorkflowMockOptions {
   readonly known: boolean;
   readonly calls: string[];
+  readonly missingRepository?: boolean;
 }
 
 const makeWorkflowLayer = (options: WorkflowMockOptions) => {
@@ -61,11 +63,25 @@ const makeWorkflowLayer = (options: WorkflowMockOptions) => {
       kind: "git",
       repository: { rootPath: cwd },
     }) as unknown as VcsDriverRegistry.VcsDriverHandle;
+  const noRepository = (cwd: string) =>
+    Effect.fail(
+      new VcsUnsupportedOperationError({
+        operation: "VcsDriverRegistry.resolve",
+        kind: "unknown",
+        detail: `No supported VCS repository was detected at ${cwd}.`,
+      }),
+    );
   return GitWorkflowService.layer.pipe(
     Layer.provide(
       Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
-        detect: ({ cwd }) => record(`detect:${cwd}`).pipe(Effect.as(handle(cwd))),
-        resolve: ({ cwd }) => record(`resolve:${cwd}`).pipe(Effect.as(handle(cwd))),
+        detect: ({ cwd }) =>
+          options.missingRepository === true
+            ? noRepository(cwd)
+            : record(`detect:${cwd}`).pipe(Effect.as(handle(cwd))),
+        resolve: ({ cwd }) =>
+          options.missingRepository === true
+            ? record(`resolve:${cwd}`).pipe(Effect.andThen(noRepository(cwd)))
+            : record(`resolve:${cwd}`).pipe(Effect.as(handle(cwd))),
       }),
     ),
     Layer.provide(
@@ -174,6 +190,23 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       ),
     ),
   );
+
+  it.effect("says a folder is not a git repository when VCS routing finds none", () => {
+    const cwd = "/tmp/houston-not-a-repository";
+    const calls: string[] = [];
+    return Effect.gen(function* () {
+      const workflow = yield* GitWorkflowService.GitWorkflowService;
+      const commandFailure = yield* workflow.hasCommit({ cwd, refName: "HEAD" }).pipe(Effect.flip);
+      assert.equal(commandFailure._tag, "GitCommandError");
+      assert.include(commandFailure.detail, `${cwd} is not a git repository.`);
+      const workflowFailure = yield* workflow
+        .renameBranch({ cwd, oldBranch: "old", newBranch: "new" })
+        .pipe(Effect.flip);
+      assert.equal(workflowFailure._tag, "GitManagerError");
+      if (workflowFailure._tag !== "GitManagerError") return;
+      assert.include(workflowFailure.detail, `${cwd} is not a git repository.`);
+    }).pipe(Effect.provide(makeWorkflowLayer({ known: true, calls, missingRepository: true })));
+  });
 
   it.effect("refuses a working-tree action outside the known workspaces", () =>
     Effect.gen(function* () {

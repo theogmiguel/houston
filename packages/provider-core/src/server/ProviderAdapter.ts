@@ -739,6 +739,8 @@ export interface ProviderAdapterV2InterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
+  /** Houston: the retry budget, not the user, stops the turn; an adapter may classify its final failure. */
+  readonly retryBudget?: true;
 }
 
 export interface ProviderAdapterV2RuntimeRequestResponseInput {
@@ -781,6 +783,8 @@ export interface ProviderAdapterV2RollbackThreadInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly target: ProviderAdapterV2RollbackTarget;
   readonly providerThreadTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  /** The thread's own policy; a session shared between threads was opened with one of them. */
+  readonly runtimePolicy?: ProviderAdapterV2RuntimePolicy;
 }
 
 export interface ProviderAdapterV2ForkThreadInput {
@@ -889,6 +893,8 @@ export interface ProviderAdapterV2SessionRuntime {
    * must keep Waiting.
    */
   readonly backgroundTasksEndWithProcess?: true;
+  /** The provider's server outlives this session, so releasing it does not end the work. */
+  readonly backgroundWorkOutlivesSession?: true;
   readonly getModelContextWindow?: (
     modelSelection: ModelSelection,
     cwd?: string | null,

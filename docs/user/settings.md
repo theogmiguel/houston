@@ -193,8 +193,9 @@ minutes; the row shows the current value, 10 minutes by default. The next messag
 the conversation where it stopped, which adds the provider's own resume time to that turn.
 A Claude or Muse session that is still running background work stays until that work ends
 or is stopped, past the chosen release time; other providers keep it for up to four hours
-without activity. Providers that cannot resume a conversation keep their session for 30
-minutes regardless.
+without activity. A wake-up that Claude has scheduled for itself counts as background work, so
+the session stays until the wake-up fires or Claude cancels it. Providers that cannot resume a
+conversation keep their session for 30 minutes regardless.
 
 **Agent memory limit** bounds each agent's own scope on top of the shared agents bound:
 **Auto** (the default) is 8 GiB, a number sets 1 to 1024 GiB, and **Off** removes the
