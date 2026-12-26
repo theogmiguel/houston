@@ -14,6 +14,7 @@ import {
   isCompactionCommandMessage,
   isCompactCommandText,
   parseGoalCommand,
+  ProviderSetupError,
   RunId,
   ThreadId,
 } from "@houston-app/contracts";
@@ -99,6 +100,11 @@ class WorktreeRecreateNoBaseError extends Schema.TaggedError<WorktreeRecreateNoB
   }
 }
 
+const isProviderSetupError = Schema.is(ProviderSetupError);
+const isReadOnlyRefusal = (error: ProviderAdapter.ProviderAdapterV2Error): boolean =>
+  error._tag === "ProviderAdapterResumeThreadError" &&
+  isProviderSetupError(error.cause) &&
+  error.cause.operation === "readOnlyThread";
 const isProviderTurnStartError = Schema.is(ProviderTurnStartError);
 const isProviderAdapterOpenSessionError = Schema.is(
   ProviderAdapter.ProviderAdapterOpenSessionError,
@@ -1352,9 +1358,11 @@ export const layer: Layer.Layer<
         if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
         // Another client is still writing to the native thread. A fresh
         // session here would silently split the conversation from it.
+        // A read-only thread that was refused keeps its native thread for the next try.
         if (
           resumed._tag === "Failure" &&
-          resumed.failure._tag === "ProviderAdapterThreadInUseError"
+          (resumed.failure._tag === "ProviderAdapterThreadInUseError" ||
+            isReadOnlyRefusal(resumed.failure))
         ) {
           return yield* loadFromProvider(Effect.fail(resumed.failure));
         }

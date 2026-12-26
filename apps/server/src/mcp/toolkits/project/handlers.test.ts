@@ -650,6 +650,51 @@ it.effect("a launch into a new worktree creates nothing when its base ref has no
   }),
 );
 
+it.effect(
+  "a launch into a worktree refuses a project that is not a git repository before creating a thread",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = clientLaunchHarness({
+        runtimeModeCeiling: "auto",
+        launched,
+        checkWorktreeBase: ({ projectId }) =>
+          Effect.fail(
+            new ThreadLaunch.ThreadLaunchNotARepositoryError({
+              projectId,
+              projectTitle: "Client target",
+              workspaceRoot: "/projects/not-a-repo",
+            }),
+          ),
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const refused = yield* toolkit
+        .handle("houston_thread_launch", {
+          title: "Fix",
+          projectId,
+          workspaceStrategy: { type: "worktree", baseRef: "main", startFromOrigin: false },
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provide(dependencies),
+          Effect.map((events) => events.at(-1)?.result),
+        );
+
+      expect(refused).toMatchObject({ code: "invalid_request" });
+      expect((refused as { message: string }).message).toBe(
+        'Project "Client target" (/projects/not-a-repo) is not a git repository, so it cannot get a worktree. No thread was created. Use workspaceStrategy root, or pass the projectId of the repository\'s project.',
+      );
+      expect(launched).toHaveLength(0);
+    }),
+);
+
 it.effect("a retried worktree launch replays after its base ref is gone", () =>
   Effect.gen(function* () {
     const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];

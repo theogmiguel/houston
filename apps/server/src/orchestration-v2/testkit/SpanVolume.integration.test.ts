@@ -75,6 +75,8 @@ const CASES = [
       "GitVcsDriver.gitCommand": 193,
       "CodexAppServerClient.handleServerNotification": 184,
       "ProviderEventIngestor.syncSubagentThreadModel": 110,
+      // The replay harness's own span, one per message it receives.
+      "effect-codex-app-server/replay.drainInbound": 101,
     },
   },
 ] as const satisfies ReadonlyArray<{

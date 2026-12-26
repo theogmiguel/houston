@@ -388,28 +388,30 @@ describe("the thread window seeks its retained rows", () => {
     }).pipe(Effect.provide(layer)),
   );
 
-  it.effect("the live-node seed and the plans read keep their index", () =>
-    Effect.gen(function* () {
-      const threadId = yield* replayedThread;
-      const store = yield* ProjectionStore.ProjectionStoreV2;
-      const nodes = detailsOf(
-        yield* plansOf("WITH RECURSIVE retained", store.getThreadSnapshotWindow(threadId, OPEN)),
-      );
-      assert.include(
-        nodes,
-        "SEARCH live USING INDEX orchestration_v2_projection_nodes_live_idx (thread_id=?)",
-      );
-      const plans = detailsOf(
-        yield* plansOf(
-          "payload_json FROM orchestration_v2_projection_plans AS plan",
-          store.getThreadSnapshotWindow(threadId, OPEN),
-        ),
-      );
-      assert.include(
-        plans,
-        "SEARCH plan USING INDEX orchestration_v2_projection_plans_thread_idx (thread_id=?)",
-      );
-    }).pipe(Effect.provide(layer)),
+  it.effect(
+    "a stale todo list does not take the live-node seed or the plans read off their index",
+    () =>
+      Effect.gen(function* () {
+        const threadId = yield* replayedThread;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const nodes = detailsOf(
+          yield* plansOf("WITH RECURSIVE retained", store.getThreadSnapshotWindow(threadId, OPEN)),
+        );
+        assert.include(
+          nodes,
+          "SEARCH live USING INDEX orchestration_v2_projection_nodes_live_idx (thread_id=?)",
+        );
+        const plans = detailsOf(
+          yield* plansOf(
+            "payload_json FROM orchestration_v2_projection_plans AS plan",
+            store.getThreadSnapshotWindow(threadId, OPEN),
+          ),
+        );
+        assert.include(
+          plans,
+          "SEARCH plan USING INDEX orchestration_v2_projection_plans_thread_idx (thread_id=?)",
+        );
+      }).pipe(Effect.provide(layer)),
   );
 
   it.effect("messages are looked up by key and by run, never filtered thread-wide", () =>

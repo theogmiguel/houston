@@ -13100,6 +13100,321 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  const SCHEDULE_WAKEUP_TASK_ID = "claude-schedule-wakeup";
+
+  const scheduleWakeupFrames = (input: {
+    readonly toolUseId: string;
+    readonly uuid: string;
+    readonly toolInput: Record<string, unknown>;
+    readonly toolOutput: Record<string, unknown>;
+    readonly rejected?: boolean;
+  }) => ({
+    call: claudeSdkFrame({
+      type: "assistant",
+      message: {
+        model: "claude-sonnet-4-6",
+        id: `msg_${input.uuid}`,
+        type: "message",
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: input.toolUseId, name: "ScheduleWakeup", input: input.toolInput },
+        ],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      },
+      parent_tool_use_id: null,
+      uuid: input.uuid,
+      session_id: WAKE_NATIVE_SESSION,
+    }),
+    result: claudeSdkFrame({
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: input.toolUseId,
+            content: input.rejected === true ? "Wakeup rejected." : "Wakeup scheduled.",
+            ...(input.rejected === true ? { is_error: true } : {}),
+          },
+        ],
+      },
+      parent_tool_use_id: null,
+      uuid: `${input.uuid}-result`,
+      session_id: WAKE_NATIVE_SESSION,
+      tool_use_result: input.toolOutput,
+    }),
+  });
+
+  const rosterOfLatestProviderThread = (
+    harness: Effect.Success<ReturnType<typeof makeWakeHarnessWithOptions>>,
+  ) =>
+    providerThreadRosterEvents(harness.events).at(-1)?.providerThread.pendingBackgroundTasks ?? [];
+
+  it.effect("counts a scheduled wake-up as pending background work until its turn starts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const wakePrompt = "Check the deploy and report whether it finished.";
+        const frames = scheduleWakeupFrames({
+          toolUseId: "toolu_schedule_wakeup",
+          uuid: "00000000-0000-4000-8000-000000000401",
+          toolInput: {
+            delaySeconds: 1200,
+            reason: "Waiting on the deploy",
+            prompt: wakePrompt,
+            noop: false,
+          },
+          toolOutput: {
+            scheduledFor: Date.UTC(2026, 11, 14, 18, 32),
+            clampedDelaySeconds: 1200,
+            wasClamped: false,
+          },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-scheduled-wakeup"),
+            text: "Watch the deploy.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(harness.sdkMessages, frames.call);
+        yield* Queue.offer(harness.sdkMessages, frames.result);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness),
+          [
+            {
+              taskId: SCHEDULE_WAKEUP_TASK_ID,
+              kind: "background_task",
+              description: `Wake-up at 2026-12-14T18:32:00.000Z: ${wakePrompt}`,
+              awaited: true,
+            },
+          ],
+          "the wake-up is one awaited roster entry naming its time and prompt",
+        );
+        assert.isTrue(yield* harness.hasPendingBackgroundWork);
+
+        // The scheduled turn starts with the stored prompt, so the entry is spent.
+        yield* Queue.offer(
+          harness.sdkMessages,
+          claudeSdkFrame({
+            type: "user",
+            message: { role: "user", content: wakePrompt },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000403",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.until(() => rosterOfLatestProviderThread(harness).length === 0);
+        assert.deepEqual(rosterOfLatestProviderThread(harness), [], "the fired wake-up leaves");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("removes the scheduled wake-up when the agent stops its loop", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const wakePrompt = "Check the deploy and report whether it finished.";
+        const armed = scheduleWakeupFrames({
+          toolUseId: "toolu_schedule_wakeup",
+          uuid: "00000000-0000-4000-8000-000000000411",
+          toolInput: { delaySeconds: 1200, reason: "Waiting on the deploy", prompt: wakePrompt },
+          toolOutput: {
+            scheduledFor: Date.UTC(2026, 11, 14, 18, 32),
+            clampedDelaySeconds: 1200,
+            wasClamped: false,
+          },
+        });
+        const stopped = scheduleWakeupFrames({
+          toolUseId: "toolu_schedule_wakeup_stop",
+          uuid: "00000000-0000-4000-8000-000000000412",
+          toolInput: { stop: true },
+          toolOutput: {
+            scheduledFor: 0,
+            clampedDelaySeconds: 0,
+            wasClamped: false,
+            stopped: true,
+            cancelledWakeups: 1,
+          },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-scheduled-wakeup-stop"),
+            text: "Watch the deploy.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(harness.sdkMessages, armed.call);
+        yield* Queue.offer(harness.sdkMessages, armed.result);
+        yield* Queue.offer(harness.sdkMessages, stopped.call);
+        yield* Queue.offer(harness.sdkMessages, stopped.result);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+
+        assert.isTrue(
+          providerThreadRosterEvents(harness.events).some((event) =>
+            (event.providerThread.pendingBackgroundTasks ?? []).some(
+              (task) => task.taskId === SCHEDULE_WAKEUP_TASK_ID,
+            ),
+          ),
+          "the wake-up entered the roster before the stop",
+        );
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness),
+          [],
+          "stopping the loop removes the wake-up",
+        );
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("matches a wake prompt longer than the roster label when the wake fires", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const wakePrompt =
+          `Check the deploy and report whether it finished. ${"Detail. ".repeat(10)}`.trim();
+        const frames = scheduleWakeupFrames({
+          toolUseId: "toolu_schedule_wakeup_long",
+          uuid: "00000000-0000-4000-8000-000000000421",
+          toolInput: { delaySeconds: 1200, reason: "Waiting on the deploy", prompt: wakePrompt },
+          toolOutput: {
+            scheduledFor: Date.UTC(2026, 11, 14, 18, 32),
+            clampedDelaySeconds: 1200,
+            wasClamped: false,
+          },
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-scheduled-wakeup-long"),
+            text: "Watch the deploy.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(harness.sdkMessages, frames.call);
+        yield* Queue.offer(harness.sdkMessages, frames.result);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness),
+          [
+            {
+              taskId: SCHEDULE_WAKEUP_TASK_ID,
+              kind: "background_task",
+              description: `Wake-up at 2026-12-14T18:32:00.000Z: ${wakePrompt.slice(0, 79)}…`,
+              awaited: true,
+            },
+          ],
+          "the label is bounded while the wake prompt itself is not",
+        );
+        yield* Queue.offer(
+          harness.sdkMessages,
+          claudeSdkFrame({
+            type: "user",
+            message: { role: "user", content: wakePrompt },
+            parent_tool_use_id: null,
+            uuid: "00000000-0000-4000-8000-000000000422",
+            session_id: WAKE_NATIVE_SESSION,
+          }),
+        );
+        yield* harness.until(() => rosterOfLatestProviderThread(harness).length === 0);
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness),
+          [],
+          "the long prompt still matches the turn that fires the wake-up",
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("does not hold the session for a rejected ScheduleWakeup", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const harness = yield* makeWakeHarness;
+        const frames = scheduleWakeupFrames({
+          toolUseId: "toolu_schedule_wakeup_rejected",
+          uuid: "00000000-0000-4000-8000-000000000431",
+          toolInput: { delaySeconds: 1200, reason: "Waiting on the deploy", prompt: "Wake." },
+          toolOutput: {},
+          rejected: true,
+        });
+        yield* harness.runtime.startTurn(
+          makeClaudeTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("attempt-claude-scheduled-wakeup-rejected"),
+            text: "Watch the deploy.",
+            attachments: [],
+          }),
+        );
+        yield* Queue.offer(harness.sdkMessages, frames.call);
+        yield* Queue.offer(harness.sdkMessages, frames.result);
+        yield* Queue.offer(harness.sdkMessages, turnOneResult);
+        yield* harness.awaitTerminal(1);
+
+        assert.deepEqual(
+          rosterOfLatestProviderThread(harness),
+          [],
+          "a rejected wake-up never enters the roster",
+        );
+        assert.isFalse(yield* harness.hasPendingBackgroundWork);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+  );
+
   it.effect("keeps a running Claude monitor typed after many newer monitors end", () =>
     Effect.scoped(
       Effect.gen(function* () {

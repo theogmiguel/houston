@@ -1233,6 +1233,43 @@ it.effect("restores empty checkpoints without changing paths outside the workspa
   }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
+it.effect("does not restore an empty nested checkpoint while files remain in it", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const root = yield* fileSystem.makeTempDirectoryScoped({
+      prefix: "houston-empty-checkpoint-",
+    });
+    yield* runGit(root, ["init"]);
+    yield* runGit(root, ["config", "user.email", "test@test.com"]);
+    yield* runGit(root, ["config", "user.name", "Test"]);
+    yield* runGit(root, ["commit", "--allow-empty", "-m", "initial"]);
+    const cwd = path.join(root, "nested");
+    yield* fileSystem.makeDirectory(cwd);
+    const checkpointRef = CheckpointRef.make("refs/houston/checkpoints/empty");
+    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+
+    // Clean's four passes each remove one ignore file, so the dry run that follows finds the
+    // file they hid as all the workspace holds, and names it only as './'.
+    let deepest = cwd;
+    for (let depth = 0; depth < 3; depth++) {
+      yield* fileSystem.writeFileString(path.join(deepest, ".gitignore"), "d/.gitignore\n");
+      deepest = path.join(deepest, "d");
+      yield* fileSystem.makeDirectory(deepest);
+    }
+    yield* fileSystem.writeFileString(path.join(deepest, ".gitignore"), "hidden.txt\n");
+    yield* fileSystem.writeFileString(path.join(deepest, "hidden.txt"), "remove\n");
+
+    const incomplete = yield* driver.checkpoints
+      .restoreCheckpoint({ cwd, checkpointRef, fallbackToHead: false })
+      .pipe(Effect.flip);
+
+    assert.strictEqual(incomplete._tag, "VcsProcessExitError");
+    assert.isTrue(yield* fileSystem.exists(path.join(deepest, "hidden.txt")));
+  }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
 it.effect("restores a checkpoint before the first commit without staging its files", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
