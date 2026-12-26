@@ -131,6 +131,11 @@ or your own decision.
 A scheduled task survives closing the window because the server owns it. **New task** sets
 the prompt, schedule, project, provider and model; each row can be enabled, run now or
 deleted, and shows its next run and webhook deliveries.
+A row's badge is the result of the run the task last started. It reads **running** until that run
+ends, then **succeeded** or **failed** with the run's error; a run you stopped reads failed.
+**Running** includes waiting in the thread's queue, a turn a server restart continues, and a usage
+limit that Houston will resume the thread after. A run stopped by a limit reads failed when nothing
+will resume it. A failed one-time task is not run again by itself.
 With no task yet, the page explains what a task does and offers three starters (a nightly check,
 issue triage on weekdays and a flaky-test watch); a starter fills in **New task** and creates
 nothing until you save.

@@ -27,6 +27,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
@@ -116,7 +117,8 @@ it.effect("loads only due tasks and skips corrupt due rows without decoding sett
         status: "never",
         scheduleJson: "broken",
       },
-      { id: "running", next: now, enabled: 1, status: "running", scheduleJson: "broken" },
+      // Its earlier run is still going; the schedule fires again regardless.
+      { id: "running", next: now, enabled: 1, status: "running" },
     ]) {
       yield* insertRow(sql, { ...row, prompt: secret }, now);
     }
@@ -132,7 +134,7 @@ it.effect("loads only due tasks and skips corrupt due rows without decoding sett
     );
     assert.deepEqual(
       tasks.map((task) => task.id),
-      ["due-earlier", "due-now"],
+      ["due-earlier", "due-now", "running"],
     );
     assert.equal(warnings.length, 6);
     const annotations = warnings.map(
@@ -192,6 +194,7 @@ it.effect(
               ScheduledTaskService.layer,
               Layer.mergeAll(
                 ManagedPolicy.layerTest(),
+                ServerSettings.layerTest(),
                 Layer.mock(ThreadLaunchService.ThreadLaunchService)({
                   launch: () =>
                     Ref.updateAndGet(dispatched, (n) => n + 1).pipe(
@@ -286,6 +289,7 @@ it.effect(
               ScheduledTaskService.layer,
               Layer.mergeAll(
                 ManagedPolicy.layerTest(),
+                ServerSettings.layerTest(),
                 Layer.mock(ThreadLaunchService.ThreadLaunchService)({
                   launch: () =>
                     Ref.updateAndGet(dispatched, (n) => n + 1).pipe(
@@ -351,6 +355,7 @@ it.effect("thread cleanup notifies subscribers and a finishing run cannot recrea
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          ServerSettings.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: () =>
@@ -419,6 +424,7 @@ it.effect("a bound run follows its thread when promotion moves it mid-send", () 
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          ServerSettings.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             sendToThread: (input) =>
@@ -492,6 +498,7 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          ServerSettings.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: () =>
               Ref.update(launches, (n) => n + 1).pipe(
@@ -574,6 +581,7 @@ const deliveryTestLayer = (options: {
     Layer.provide(
       Layer.mergeAll(
         ManagedPolicy.layerTest(),
+        ServerSettings.layerTest(),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadShell: () => Effect.succeed({ deletedAt: null } as never),
@@ -673,7 +681,7 @@ it.effect(
         yield* service.upsert({ ...deliveryTaskInput, delivery: "steer" });
 
         const first = yield* service.runNow({ id: deliveryTaskInput.id });
-        assert.equal(first.task.lastRunStatus, "succeeded");
+        assert.equal(first.task.lastRunStatus, "running");
         assert.equal(first.task.lastRunError, null);
         assert.equal(
           first.task.lastRunNote,
@@ -755,6 +763,7 @@ it.effect("a first run whose thread was deleted before it bound removes the task
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          ServerSettings.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: () =>
               Effect.succeed({
@@ -808,6 +817,7 @@ it.effect.each(["recreated under the same id", "moved to another project"] as co
         Layer.provide(
           Layer.mergeAll(
             ManagedPolicy.layerTest(),
+            ServerSettings.layerTest(),
             Layer.mock(ThreadLaunchService.ThreadLaunchService)({
               launch: () =>
                 Deferred.succeed(launching, undefined).pipe(
@@ -873,6 +883,7 @@ it.effect("refuses saving an enabled task above the policy ceiling", () =>
             organization: "Example Corp",
             limits: { maxRuntimeMode: "auto-accept-edits" },
           }),
+          ServerSettings.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
           Layer.mock(ThreadManagementService.ThreadManagementService)({}),
           Layer.mock(SecretRequests.SecretRequests)({}),
@@ -938,6 +949,7 @@ it.effect("a run interrupted right after it reserves the task does not block the
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
+          ServerSettings.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             launch: () =>
               Ref.update(launches, (n) => n + 1).pipe(

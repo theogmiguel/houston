@@ -1,4 +1,13 @@
-import { CommandId, MessageId, type OrchestrationV2Command, RunId } from "@houston-app/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2TurnItem,
+  RunId,
+} from "@houston-app/contracts";
+import { latestRootProviderFailure } from "@houston-app/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
@@ -80,6 +89,27 @@ export function limitRecoveryWait(
   return arm?.type === "thread.metadata.update" && arm.limitRecovery?.autoResume && !stopReached
     ? { resetAt: thread.usageLimitResetAt }
     : null;
+}
+
+/** The wait a thread's latest executed run is in when that run failed: non-null while Houston
+ * will resume it, shared by every reader of a child's or a scheduled task's result. */
+export function failedRunLimitWait(
+  thread: LimitRecoveryThreadState &
+    Pick<OrchestrationV2ThreadShell, "providerInstanceId" | "lastErrorClass">,
+  run: OrchestrationV2Run,
+  turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  autoResume: boolean,
+  nowMs: number,
+): { readonly resetAt: string } | null {
+  if (run.providerInstanceId !== thread.providerInstanceId) return null;
+  const failure = latestRootProviderFailure(run, turnItems);
+  if (failure?.class !== "usage_limit" || thread.lastErrorClass !== "usage_limit") return null;
+  return limitRecoveryWait(
+    limitRecoveryCandidate(thread, run),
+    autoResume,
+    nowMs,
+    turnItems.some((item) => item.type === "run_interrupt_request"),
+  );
 }
 
 export function limitRecoveryCommand(

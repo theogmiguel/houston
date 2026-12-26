@@ -230,7 +230,7 @@ import {
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
-import { limitRecoveryCandidate, limitRecoveryWait } from "./usageLimitRecovery.ts";
+import { failedRunLimitWait, limitRecoveryWait } from "./usageLimitRecovery.ts";
 import type * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdapter";
 import { repositoriesOf } from "../project/threadRepositories.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -15175,25 +15175,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const latest = latestExecutedRun(runs);
     if (latest === null || latest.status !== "failed") return null;
     const thread = yield* projectionStore.getThreadShell(threadId);
-    if (
-      thread === null ||
-      thread.deletedAt !== null ||
-      latest.providerInstanceId !== thread.providerInstanceId
-    )
-      return null;
+    if (thread === null || thread.deletedAt !== null) return null;
     const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["error", "run_interrupt_request"],
       turnItemRunIds: [latest.id],
     });
-    const failure = latestRootProviderFailure(latest, turnItems);
-    if (failure?.class !== "usage_limit" || thread.lastErrorClass !== "usage_limit") return null;
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
     const now = yield* DateTime.now;
-    return limitRecoveryWait(
-      limitRecoveryCandidate(thread, latest),
+    return failedRunLimitWait(
+      thread,
+      latest,
+      turnItems,
       settings.autoResumeLimitedThreads,
       DateTime.toEpochMillis(now),
-      turnItems.some((item) => item.type === "run_interrupt_request"),
     );
   });
 
