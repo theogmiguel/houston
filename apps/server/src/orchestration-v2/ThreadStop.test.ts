@@ -2387,3 +2387,207 @@ it.effect("Stop still ends the background work of a settled thread", () =>
     );
   }).pipe(Effect.provide(layerTest)),
 );
+
+const makeLoadHoldStopLayer = () => {
+  const db = Layer.fresh(SqlitePersistence.layerMemory);
+  const settings = { holdNewSubagentsUnderLoad: true, concurrentRuns: 1 };
+  return ThreadManagementService.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        db,
+        ProjectionStore.layer.pipe(Layer.provide(db)),
+        EventStore.layer.pipe(Layer.provide(db)),
+        EffectOutbox.layer.pipe(Layer.provide(db)),
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "thread-stop-load-hold" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: db, runEffectWorker: false, settings },
+        ),
+      ),
+    ),
+    Layer.provideMerge(ServerSettings.layerTest(settings)),
+    Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(db))),
+  );
+};
+
+it.effect.each(["busy", "idle"] as const)(
+  "Stop on a %s parent cancels its load-held sub-agents so they never start",
+  (parentState) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const parentThreadId = ThreadId.make(`thread:parent-load-stop:${parentState}`);
+      yield* createWatchingThread(parentThreadId, 7);
+      yield* send(parentThreadId, "work", "start_immediately");
+      // Parent's own active run already fills concurrentRuns=1; when idle, kid-active fills it.
+      const kidHeldId = yield* delegate(parentThreadId, "held child");
+      const heldBefore = (yield* orchestrator.getThreadProjection(kidHeldId)).runs[0]!;
+      assert.equal(heldBefore.status, "queued");
+      assert.isTrue(heldBefore.queueHeld);
+      assert.equal(heldBefore.queueHeldReason?.kind, "load");
+
+      if (parentState === "idle") {
+        const parentBefore = yield* orchestrator.getThreadProjection(parentThreadId);
+        const now = yield* DateTime.now;
+        yield* projections.apply({
+          id: EventId.make(`event:parent-idle:${parentState}`),
+          type: "run.updated",
+          threadId: parentThreadId,
+          runId: parentBefore.runs[0]!.id,
+          occurredAt: now,
+          payload: { ...parentBefore.runs[0]!, status: "completed", completedAt: now },
+        });
+      }
+
+      const stopCommandId = CommandId.make(`stop-parent-load:${parentState}`);
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: stopCommandId,
+        threadId: parentThreadId,
+        requestedBy: "user",
+      });
+      yield* threads.stopDelegatedTasks({ threadId: parentThreadId, commandId: stopCommandId });
+
+      const kidAfter = yield* orchestrator.getThreadProjection(kidHeldId);
+      assert.equal(kidAfter.runs[0]?.status, "cancelled");
+      assert.deepEqual(yield* projections.getHeldQueuedRuns(kidHeldId), []);
+      const parentAfter = yield* orchestrator.getThreadProjection(parentThreadId);
+      assert.equal(parentAfter.subagents[0]?.completionDelivery?.state, "disposed");
+    }).pipe(Effect.provide(makeLoadHoldStopLayer())),
+);
+
+it.effect("row Stop on a load-held sub-agent cancels only that child and tells its parent", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const parentThreadId = ThreadId.make("thread:parent-row-stop-load");
+    yield* createWatchingThread(parentThreadId, 8);
+    yield* send(parentThreadId, "work", "start_immediately");
+    const kidStoppedId = yield* delegate(parentThreadId, "stop me");
+    const kidUntouchedId = yield* delegate(parentThreadId, "leave me");
+
+    const parentBefore = yield* orchestrator.getThreadProjection(parentThreadId);
+    const targetSubagent = parentBefore.subagents.find((s) => s.childThreadId === kidStoppedId)!;
+    assert.equal(targetSubagent.status, "waiting");
+    const afterSequence = yield* orchestrator.getThreadEventSequence(parentThreadId);
+
+    // Matches the sub-agent row's Stop button: subagent.stop on parent, then thread.stop on child.
+    yield* orchestrator.dispatch({
+      type: "subagent.stop",
+      commandId: CommandId.make("row-subagent-stop"),
+      threadId: parentThreadId,
+      runId: targetSubagent.runId!,
+      subagentId: targetSubagent.id,
+    });
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("row-child-stop"),
+      threadId: kidStoppedId,
+      requestedBy: "user",
+    });
+
+    const stoppedChild = yield* orchestrator.getThreadProjection(kidStoppedId);
+    assert.equal(stoppedChild.runs[0]?.status, "cancelled");
+    assert.deepEqual(yield* projections.getHeldQueuedRuns(kidStoppedId), []);
+
+    // Other held child stays untouched.
+    const untouchedChild = yield* orchestrator.getThreadProjection(kidUntouchedId);
+    assert.equal(untouchedChild.runs[0]?.status, "queued");
+    assert.isTrue(untouchedChild.runs[0]?.queueHeld);
+    assert.equal(untouchedChild.runs[0]?.queueHeldReason?.kind, "load");
+
+    // Await handleRunUpdate settling the cancelled task on the parent via the stored event stream.
+    yield* orchestrator.streamStoredEventsFrom({ threadId: parentThreadId, afterSequence }).pipe(
+      Stream.filter(
+        (stored) =>
+          stored.event.type === "subagent.updated" &&
+          stored.event.payload.id === targetSubagent.id &&
+          stored.event.payload.status === "cancelled" &&
+          stored.event.payload.completionDelivery !== undefined,
+      ),
+      Stream.runHead,
+    );
+    const parentAfter = yield* orchestrator.getThreadProjection(parentThreadId);
+    const settled = parentAfter.subagents.find((s) => s.id === targetSubagent.id);
+    assert.equal(settled?.status, "cancelled");
+    assert.isNull(settled?.holdReason ?? null);
+    assert.isDefined(settled?.completionDelivery);
+    assert.notEqual(settled?.completionDelivery?.state, "disposed");
+  }).pipe(Effect.provide(makeLoadHoldStopLayer())),
+);
+
+it.effect("Stop keeps user-typed and non-load held queued messages in the queue", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:stop-keeps-non-load-holds");
+    yield* createWatchingThread(threadId, 9);
+    yield* send(threadId, "active", "start_immediately");
+    yield* send(threadId, "user-held", "queue_after_active");
+    yield* send(threadId, "limit-held", "queue_after_active");
+    yield* send(threadId, "stopped-held", "queue_after_active");
+    yield* send(threadId, "mode-held", "queue_after_active");
+    yield* send(threadId, "update-held", "queue_after_active");
+
+    const now = yield* DateTime.now;
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    yield* projections.apply({
+      id: EventId.make("event:hold-kind:active-done"),
+      type: "run.updated",
+      threadId,
+      runId: before.runs[0]!.id,
+      occurredAt: now,
+      payload: { ...before.runs[0]!, status: "completed", completedAt: now },
+    });
+    const queued = before.runs.filter((run) => run.status === "queued");
+    assert.lengthOf(queued, 5);
+    const reasons = [
+      undefined,
+      {
+        kind: "usage_limit" as const,
+        message: "limit",
+        providerInstanceId: instanceId,
+        releaseAt: DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+      },
+      { kind: "stopped_thread" as const, message: "stopped" },
+      { kind: "runtime_mode_ceiling" as const, message: "mode" },
+      { kind: "provider_update" as const, message: "update", providerInstanceId: instanceId },
+    ] as const;
+    for (const [index, run] of queued.entries()) {
+      const reason = reasons[index];
+      yield* projections.apply({
+        id: EventId.make(`event:hold-kind:${index}`),
+        type: "run.updated",
+        threadId,
+        runId: run.id,
+        occurredAt: now,
+        payload: {
+          ...run,
+          queueHeld: true,
+          ...(reason === undefined ? {} : { queueHeldReason: reason }),
+        },
+      });
+    }
+
+    yield* orchestrator.dispatch({
+      type: "thread.stop",
+      commandId: CommandId.make("stop-keep-holds"),
+      threadId,
+      requestedBy: "user",
+    });
+
+    const after = yield* orchestrator.getThreadProjection(threadId);
+    const afterQueued = after.runs.filter((run) => queued.some((q) => q.id === run.id));
+    assert.deepEqual(
+      afterQueued.map((run) => [run.status, run.queueHeld, run.queueHeldReason?.kind]),
+      [
+        ["queued", true, undefined],
+        ["queued", true, undefined],
+        ["queued", true, "stopped_thread"],
+        ["queued", true, "runtime_mode_ceiling"],
+        ["queued", true, "provider_update"],
+      ],
+    );
+  }).pipe(Effect.provide(makeLoadHoldStopLayer())),
+);

@@ -4750,7 +4750,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   )
                 UNION
                 SELECT thread_id FROM orchestration_v2_projection_runs
-                WHERE status = 'starting'
+                WHERE status IN ('starting', 'running')
                   AND CASE WHEN json_valid(payload_json)
                     THEN json_extract(payload_json, '$.restartContinuationOfRunId') IS NOT NULL
                     ELSE 0 END

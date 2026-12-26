@@ -259,7 +259,11 @@ export async function runDesktopSshBridge(): Promise<void> {
               readonly credential: string;
             }>(request.params, request.method);
             return yield* withLoopback(params.httpBaseUrl, (httpBaseUrl) =>
-              bootstrapRemoteBearerSession({ httpBaseUrl, credential: params.credential }),
+              bootstrapRemoteBearerSession({
+                httpBaseUrl,
+                credential: params.credential,
+                clientMetadata: { label: "Houston Desktop", deviceType: "desktop" },
+              }),
             );
           }
           case "fetch-session-state": {

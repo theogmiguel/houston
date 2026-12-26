@@ -1033,7 +1033,10 @@ describe("EnvironmentRegistry", () => {
     }),
   );
 
-  it.effect("a replaced platform bearer wakes a supervisor blocked on the old one", () =>
+  it.effect.each([
+    ["authentication", "revoked"],
+    ["permission", "waiting for approval"],
+  ] as const)("a replaced platform bearer wakes a supervisor blocked on %s", ([reason, detail]) =>
     Effect.gen(function* () {
       let storedCredentials: Ref.Ref<Map<string, ConnectionCredential>> | undefined;
       const harness = yield* makeHarness([], [], [], {
@@ -1044,7 +1047,7 @@ describe("EnvironmentRegistry", () => {
             : Ref.get(storedCredentials).pipe(
                 Effect.map((current) =>
                   current.get(target.connectionId)?.token === "old-bearer"
-                    ? new ConnectionBlockedError({ reason: "authentication", detail: "revoked" })
+                    ? new ConnectionBlockedError({ reason, detail })
                     : undefined,
                 ),
               ),
