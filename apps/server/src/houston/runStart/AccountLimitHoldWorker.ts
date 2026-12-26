@@ -1,5 +1,6 @@
 import {
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
   type ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUsageWindow,
@@ -36,6 +37,14 @@ export function accountLimitSweepEnabled(preferences: {
 }): boolean {
   return preferences.snoozeLimitedThreads || preferences.holdUnlimitedThreads;
 }
+
+/** Work a limit holds that may start without the user. A message the user typed waits for them:
+ * no reset is known, so a test could use it up. */
+const startsUnattended = (run: OrchestrationV2Run, instanceId: ProviderInstanceId, scope: string) =>
+  run.queueHeldReason?.kind === "usage_limit" &&
+  run.queueHeldReason.providerInstanceId === instanceId &&
+  run.startOrigin !== "user" &&
+  (scope === "*" || run.modelSelection.model === scope);
 
 const activeWindows = (windows: ReadonlyArray<LimitWindowRecord>, nowMs: number) =>
   windows.filter((record) => limitWindowState(record, nowMs).active);
@@ -150,11 +159,8 @@ const makeWorker = Effect.gen(function* () {
       for (const threadId of threadIds) {
         if (released) break;
         const held = yield* projections.getHeldQueuedRuns(threadId);
-        const run = held.find(
-          (candidate) =>
-            candidate.queueHeldReason?.kind === "usage_limit" &&
-            candidate.queueHeldReason.providerInstanceId === window.providerInstanceId &&
-            (window.scope === "*" || candidate.modelSelection.model === window.scope),
+        const run = held.find((candidate) =>
+          startsUnattended(candidate, window.providerInstanceId, window.scope),
         );
         if (run === undefined) continue;
         released = true;
@@ -222,12 +228,7 @@ const makeWorker = Effect.gen(function* () {
             for (const threadId of threadIds) {
               const held = yield* projections.getHeldQueuedRuns(threadId);
               for (const run of held) {
-                if (
-                  run.queueHeldReason?.kind !== "usage_limit" ||
-                  run.queueHeldReason.providerInstanceId !== test.instanceId ||
-                  (test.scope !== "*" && run.modelSelection.model !== test.scope)
-                )
-                  continue;
+                if (!startsUnattended(run, test.instanceId, test.scope)) continue;
                 yield* threads
                   .dispatch({
                     type: "queued-run.release",
