@@ -1,7 +1,10 @@
 import * as CodexErrors from "effect-codex-app-server/errors";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  activeCodexUsageLimit,
+  codexMessageResetAt,
   codexRateLimitsFailureMessage,
   codexRateLimitsToLimits,
   codexRateLimitsToUpdate,
@@ -274,6 +277,78 @@ describe("codexUsageLimitResetAt", () => {
     expect(codexUsageLimitResetAt({ primary: { usedPercent: 100 } })).toBeNull();
     expect(
       codexUsageLimitResetAt({ primary: { usedPercent: 50, resetsAt: 2000000000 } }),
+    ).toBeNull();
+  });
+});
+
+describe("activeCodexUsageLimit", () => {
+  const now = DateTime.makeUnsafe(Date.parse("2033-01-01T00:00:00.000Z"));
+
+  it("ignores an exhausted window whose reset has already passed", () => {
+    expect(
+      activeCodexUsageLimit(
+        { primary: { usedPercent: 100, resetsAt: 2000000000 } },
+        DateTime.makeUnsafe(Date.parse("2033-05-19T07:20:00.000Z")),
+      ),
+    ).toBeUndefined();
+  });
+
+  it("still counts a window at 100% without a reset as exhausted", () => {
+    expect(activeCodexUsageLimit({ primary: { usedPercent: 100 } }, now)).toEqual({
+      resetAt: null,
+    });
+  });
+
+  it("takes the latest future reset of the exhausted windows", () => {
+    expect(
+      activeCodexUsageLimit(
+        {
+          primary: { usedPercent: 100, resetsAt: 2000000000 },
+          secondary: { usedPercent: 100, resetsAt: 2000100000 },
+        },
+        now,
+      ),
+    ).toEqual({ resetAt: "2033-05-19T07:20:00.000Z" });
+  });
+
+  it("is undefined when no window is exhausted", () => {
+    expect(
+      activeCodexUsageLimit({ primary: { usedPercent: 50, resetsAt: 2000100000 } }, now),
+    ).toBeUndefined();
+  });
+});
+
+describe("codexMessageResetAt", () => {
+  const zone = DateTime.zoneMakeLocal();
+
+  it("reads Codex's local reset text and rounds past its dropped seconds", () => {
+    const failedAt = DateTime.makeUnsafe(Date.parse("2026-12-13T12:00:00.000Z"));
+    const expected = DateTime.formatIso(
+      DateTime.add(
+        DateTime.makeZonedUnsafe(
+          { year: 2033, month: 11, day: 11, hour: 15, minute: 37 },
+          { timeZone: zone, adjustForTimeZone: true },
+        ),
+        { minutes: 1 },
+      ),
+    );
+
+    expect(
+      codexMessageResetAt(
+        "You've hit your usage limit. Try again at Nov 11th, 2033 3:37 PM.",
+        failedAt,
+        zone,
+      ),
+    ).toBe(expected);
+  });
+
+  it("returns null when the text carries no reset", () => {
+    expect(
+      codexMessageResetAt(
+        "You've hit your usage limit.",
+        DateTime.makeUnsafe(Date.parse("2026-12-13T12:00:00.000Z")),
+        zone,
+      ),
     ).toBeNull();
   });
 });
