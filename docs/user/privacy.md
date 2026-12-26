@@ -7,6 +7,16 @@ state directory on the machine that runs it.
 
 - **Agents.** Each provider receives the prompts you send and the files its agent reads, under
   that provider's own terms.
+- **Provider accounts and plan limits.** To check a provider and show what is left of your plan,
+  the server takes the sign-in that provider's CLI saved on its machine and sends it to the
+  provider: `api.anthropic.com` for Claude, `api2.cursor.sh` for Cursor,
+  `cli-chat-proxy.grok.com` for Grok and `opencode.ai` for OpenCode Go. A Cursor API key is sent
+  to `api.cursor.com` to read the account and model list. It happens at start and then on the
+  background activity **provider health interval** (five minutes by default); turning the provider
+  off stops it. Cursor's usage history is different: opening **Usage** reads it from `cursor.com`
+  whenever a Cursor CLI sign-in is found, even with the provider off, and there is no switch.
+  Signing in a ChatGPT account for Codex, renewing that sign-in and listing its models contact
+  `auth.openai.com` and `api.openai.com`.
 - **MCP server sign-in.** When an agent's MCP server needs a sign-in, the provider's page opens in
   your browser and Houston sends the address it ended on only to the server that runs the thread,
   which validates it and passes it to the agent's own local listener. Houston makes no other
@@ -19,6 +29,8 @@ state directory on the machine that runs it.
   server for a new token shortly before the saved one expires, without waiting for an agent.
   Signing out asks the authorization server to revoke
   the tokens, then deletes them. Turn the server off or remove it and Houston sends nothing to it.
+  An app that a server provides in a thread can load scripts, pictures and data from the addresses
+  the server declares for it, as soon as it shows.
 - **Community themes.** Typing in **Search themes** in the theme gallery sends the search text to
   [Open VSX](https://open-vsx.org), and adding or updating a theme downloads it from there.
   Houston sends nothing while the field is empty.
@@ -67,8 +79,35 @@ state directory on the machine that runs it.
   [Local models](local-models.md). **Check images** sends four generated solid-colour test
   images and a short question only to the server being checked, and stores the answer it found
   without keeping the images.
-- **Updates.** Houston checks for new versions of the app and of each agent CLI. Turning off
-  **Provider update checks** under **Settings ▸ Connections ▸ Agents** stops the CLI checks.
+- **Web images, video and audio.** One that a message, pull request, issue or Markdown preview
+  links from the web is not requested until you click **Load**; the host it names then receives
+  the request from your window. **Load web images and media automatically** under
+  **Settings ▸ App ▸ Look** is off by default, and turning it on requests them as they show. See
+  [Appearance](appearance.md).
+- **Pages agents draw.** An HTML page an agent shows in a thread, or an HTML file you preview,
+  opens without a click and can load from and send to any web address. There is no switch, and
+  the setting above does not cover it.
+- **Code host pictures.** Pull request and issue views load people's avatar pictures from the
+  service that hosts them, and the server fetches images, video and audio uploaded to GitHub with
+  your GitHub sign-in as they show. There is no switch.
+- **Website icons.** For a web link in a message and for a preview tab, Houston asks Google's icon
+  service and sends it the site's host name, never a private or local one. For a tool an agent
+  used, it asks the site itself for its icon, GitHub's asset host for GitHub, or the address the
+  tool supplied for a connector's logo. Turn off **Website icons** under
+  **Settings ▸ App ▸ Look** to request none of these.
+- **Git remotes.** While a project is open, Houston fetches its remotes with your git credentials
+  and asks the code host for the branch's pull request, every 30 seconds by default. Set **Git
+  fetch interval** to **Off** under **Settings ▸ Threads ▸ Commits and merging** to stop the
+  repeated requests; opening a project or finishing a turn can still ask for the pull request.
+- **Model prices.** Opening **Usage** downloads LiteLLM's public price list from GitHub, at most
+  daily unless you refresh. It carries nothing about you. There is no switch.
+- **Updates.** The desktop app reads the project's release feed on GitHub about 15 seconds after
+  start and every four hours. No setting turns this off; an administrator's policy or
+  `HOUSTON_DISABLE_AUTO_UPDATE=true` does. When a connected server is behind, the window asks
+  GitHub for the project's releases, with no switch. Houston also asks npm, GitHub and vendor
+  hosts for the newest version of each agent CLI, and fetches the project's list of models from
+  GitHub; turning off **Provider update checks** under **Settings ▸ Connections ▸ Agents** stops
+  both.
 - **Automatic CLI updates.** Off by default, under **Settings ▸ Connections ▸ Agents ▸ Update
   provider CLIs automatically** for every provider or **Settings ▸ Connections ▸ Agents ▸
   Update automatically** on one agent's screen. While every such switch is off,
@@ -79,6 +118,20 @@ state directory on the machine that runs it.
   installed it. While it installs, new runs of that provider wait and start when it ends. That
   command contacts the registry or vendor server the updater normally uses (for example npm, Homebrew or the provider's download host); Houston sends no prompts, files,
   paths or account details with it. Turning the switch off stops further checks at once.
+- **Downloads.** Houston downloads what an action of yours needs: a managed Codex or Antigravity
+  runtime from GitHub or Google, a newer server release from GitHub, a headless Chrome from
+  `storage.googleapis.com` for the first browser tab the server opens, speech models from
+  Hugging Face, and device tools from npm the first time they are used. Not doing the action is
+  the only way to avoid the download.
+- **ACP registry agents.** Searching the registry, and setting up or running an agent from it,
+  reads the list on `cdn.agentclientprotocol.com`, and installing one downloads it from the
+  address the list gives, such as GitHub, npm or PyPI. Their icons load from the same host.
+  There is no switch beyond not using these agents.
+- **Device hosts.** Houston contacts only the hosts you add: SSH hosts, Simlock gateways and
+  Expo's cloud simulators (`api.expo.dev`, with your Expo sign-in). Removing the host stops it.
+- **Browser and spelling.** The built-in browser contacts what you or an agent open in it, and the
+  search engine you chose for words typed in its address bar. On Windows and Linux the desktop
+  app downloads spelling dictionaries from a Google server; there is no switch.
 
 ## Usage and crash data
 
