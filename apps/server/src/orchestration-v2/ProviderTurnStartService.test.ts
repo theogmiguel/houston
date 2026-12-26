@@ -1376,7 +1376,7 @@ effectIt.effect(
       const relinked = yield* turn(linked);
       expect(relinked.status).toBe("running");
       const registered = yield* git(workspaceRoot, ["worktree", "list", "--porcelain"]);
-      expect(registered.split("\n").filter((line) => line.endsWith("/restore"))).toHaveLength(1);
+      expect(registered.match(/^worktree .*\/restore$/gm)).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
