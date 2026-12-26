@@ -236,6 +236,41 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
 const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 
+describe("MessagesTimeline opening", () => {
+  it("shows a thread opened at its end right after its scroll, clear of the composer", async () => {
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    const props = baseProps();
+    const container = document.createElement("div");
+    container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(
+      <MessagesTimeline
+        {...props}
+        contentInsetEndAdjustment={120}
+        timelineEntries={Array.from({ length: 30 }, (_, index) =>
+          message(`Context ${index}\n\n`.repeat(8), { role: "assistant" }, `opening-${index}`),
+        )}
+      />,
+      { container },
+    );
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const lastRow = () => screen.container.querySelector('[data-message-id="opening-29"]');
+    for (let frame = 0; frame < 30 && viewport.scrollTop === 0; frame++) {
+      await act(() => vi.advanceTimersByTimeAsync(16));
+    }
+    expect(viewport.scrollTop).toBeGreaterThan(0);
+
+    // Three frames, well inside the 100 ms the list otherwise waits after its scroll.
+    await act(() => vi.advanceTimersByTimeAsync(48));
+
+    expect(lastRow()?.checkVisibility({ opacityProperty: true })).toBe(true);
+    expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(1);
+    expect(lastRow()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      viewport.getBoundingClientRect().bottom - 120,
+    );
+  });
+});
+
 describe("MessagesTimeline work rows", () => {
   it("keeps the worked-for heading in place when expanded at the bottom", async () => {
     const props = baseProps();
