@@ -1,8 +1,14 @@
 import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
   EnvironmentId,
   EventId,
+  NodeId,
   ORCHESTRATION_V2_WS_METHODS,
+  RunId,
   TurnItemId,
+  type OrchestrationV2Checkpoint,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadDetailSnapshot,
@@ -403,6 +409,96 @@ describe("createEnvironmentThreadStateAtoms", () => {
         unmount();
         yield* Deferred.await(subscription.closed);
       }),
+  );
+
+  it.effect("merges an older page's checkpoint into the diff panel turn summaries", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ snapshotUnavailable: true });
+      const unmount = h.registry.mount(h.stateAtom);
+      const subscription = yield* Queue.take(h.subscriptions);
+      yield* Queue.offer(subscription.events, {
+        kind: "snapshot",
+        snapshotSequence: 12,
+        projection: THREAD,
+        historyCursor: "older-checkpoint",
+        hasMoreHistory: true,
+        latestLocalTurnOrdinal: 4,
+      });
+      yield* Queue.offer(subscription.events, { kind: "synchronized" });
+      yield* observeState(
+        h.registry,
+        h.stateAtom,
+        (state) => state.status === "live" && state.history.historyCursor === "older-checkpoint",
+      );
+
+      const olderRunId = RunId.make("run-older-checkpoint");
+      const olderCheckpoint: OrchestrationV2Checkpoint = {
+        id: CheckpointId.make("checkpoint-older-turn"),
+        threadId: THREAD_ID,
+        scopeId: CheckpointScopeId.make("scope-older-turn"),
+        runId: olderRunId,
+        nodeId: NodeId.make("node-older-turn"),
+        parentCheckpointId: null,
+        ordinalWithinScope: 1,
+        appRunOrdinal: 3,
+        ref: CheckpointRef.make("refs/houston/older-turn"),
+        status: "ready",
+        files: [{ path: "src/older.ts", kind: "modified", additions: 2, deletions: 1 }],
+        capturedAt: THREAD.thread.createdAt,
+      };
+      const olderItem = {
+        id: TurnItemId.make("older-checkpoint-item"),
+        type: "command_execution" as const,
+        threadId: THREAD_ID,
+        runId: olderRunId,
+        nodeId: NodeId.make("node-older-turn"),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed" as const,
+        title: "Earlier command",
+        input: "pwd",
+        output: "/workspace",
+        exitCode: 0,
+        startedAt: THREAD.thread.createdAt,
+        completedAt: THREAD.thread.createdAt,
+        updatedAt: THREAD.thread.createdAt,
+      };
+
+      const loading = yield* h.loadEarlier().pipe(Effect.forkScoped);
+      const request = yield* Queue.take(h.olderLoads);
+      expect(request.cursor).toBe("older-checkpoint");
+      yield* Deferred.succeed(request.response, {
+        snapshotSequence: 12,
+        items: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: THREAD_ID,
+            sourceItemId: olderItem.id,
+            item: olderItem,
+          },
+        ],
+        checkpoints: [olderCheckpoint],
+        nextCursor: null,
+        hasMoreHistory: false,
+      });
+      expect(yield* Fiber.join(loading)).toEqual({ _tag: "loaded" });
+
+      const state = h.registry.get(h.stateAtom);
+      const projection = Option.getOrThrow(state.data);
+      expect(projection.checkpoints).toEqual([olderCheckpoint]);
+      expect(projection.visibleTurnItems.map((row) => row.sourceItemId)).toEqual([olderItem.id]);
+      const summaries = h.registry.get(h.details.checkpointSummariesAtom(h.ref));
+      expect(summaries.map((summary) => [summary.runId, summary.checkpointTurnCount])).toEqual([
+        [olderRunId, 3],
+      ]);
+
+      unmount();
+      yield* Deferred.await(subscription.closed);
+    }),
   );
 });
 

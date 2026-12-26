@@ -242,6 +242,15 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((cwd) => withWorkspaceLease(cwd, effect)),
     );
 
+  const vcsRoutingDetail = (
+    cwd: string,
+    cause: { readonly _tag: string; readonly operation?: string },
+    fallback: string,
+  ) =>
+    cause._tag === "VcsUnsupportedOperationError" && cause.operation === "VcsDriverRegistry.resolve"
+      ? `${cwd} is not a git repository.`
+      : fallback;
+
   const ensureGit = Effect.fn("GitWorkflowService.ensureGit")(function* (
     operation: string,
     cwd: string,
@@ -252,7 +261,11 @@ export const make = Effect.gen(function* () {
           new GitManagerError({
             operation,
             cwd,
-            detail: "Failed to resolve the VCS driver for this Git workflow.",
+            detail: vcsRoutingDetail(
+              cwd,
+              cause,
+              "Failed to resolve the VCS driver for this Git workflow.",
+            ),
             cause,
           }),
       ),
@@ -271,7 +284,11 @@ export const make = Effect.gen(function* () {
             operation,
             command: "vcs-route",
             cwd,
-            detail: "Failed to resolve the VCS driver for this Git command.",
+            detail: vcsRoutingDetail(
+              cwd,
+              cause,
+              "Failed to resolve the VCS driver for this Git command.",
+            ),
             cause,
           }),
       ),

@@ -1,4 +1,12 @@
-import type { OrchestrationV2ProjectedTurnItem } from "@houston-app/contracts";
+import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
+  NodeId,
+  RunId,
+  type OrchestrationV2Checkpoint,
+  type OrchestrationV2ProjectedTurnItem,
+} from "@houston-app/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
@@ -130,6 +138,74 @@ describe("threadHistoryMerge", () => {
       "item-0",
       "item-1",
     ]);
+  });
+
+  it("merges older checkpoints into the projection without dropping first-window rows", () => {
+    const checkpoint = (
+      id: string,
+      run: string,
+      overrides: Partial<OrchestrationV2Checkpoint> = {},
+    ): OrchestrationV2Checkpoint => ({
+      id: CheckpointId.make(id),
+      threadId: v2ThreadId,
+      scopeId: CheckpointScopeId.make(`scope-${id}`),
+      runId: RunId.make(run),
+      nodeId: NodeId.make(`node-${run}`),
+      parentCheckpointId: null,
+      ordinalWithinScope: 1,
+      appRunOrdinal: 1,
+      ref: CheckpointRef.make(`ref-${id}`),
+      status: "ready",
+      files: [],
+      capturedAt: NOW,
+      ...overrides,
+    });
+    const recentCheckpoint = checkpoint("checkpoint-recent", "run-recent");
+    const olderCheckpoint = checkpoint("checkpoint-older", "run-older", {
+      appRunOrdinal: 1,
+      ordinalWithinScope: 1,
+    });
+    const recent = row(2);
+    const projection = {
+      ...v2Projection,
+      turnItems: [recent.item],
+      visibleTurnItems: [recent],
+      checkpoints: [recentCheckpoint],
+    };
+
+    const merged = mergeOlderHistoryIntoProjection(projection, [row(1)], undefined, [
+      olderCheckpoint,
+      recentCheckpoint,
+    ]);
+    expect(merged.checkpoints.map((entry) => String(entry.id))).toEqual([
+      "checkpoint-older",
+      "checkpoint-recent",
+    ]);
+    expect(merged.checkpoints[1]).toBe(recentCheckpoint);
+    expect(merged.visibleTurnItems.map((entry) => entry.sourceItemId)).toEqual([
+      "item-1",
+      "item-2",
+    ]);
+    expect(merged.turnItems.map((entry) => entry.id)).toEqual(["item-2", "item-1"]);
+
+    const staleRecent = { ...recentCheckpoint, status: "missing" as const };
+    expect(
+      mergeOlderHistoryIntoProjection(merged, [], undefined, [staleRecent, olderCheckpoint]),
+    ).toBe(merged);
+
+    const oldestCheckpoint = checkpoint("checkpoint-oldest", "run-oldest", {
+      appRunOrdinal: 1,
+      ordinalWithinScope: 1,
+    });
+    const onlyCheckpoints = mergeOlderHistoryIntoProjection(merged, [], undefined, [
+      oldestCheckpoint,
+    ]);
+    expect(onlyCheckpoints.checkpoints.map((entry) => String(entry.id))).toEqual([
+      "checkpoint-oldest",
+      "checkpoint-older",
+      "checkpoint-recent",
+    ]);
+    expect(onlyCheckpoints.visibleTurnItems).toBe(merged.visibleTurnItems);
   });
 
   it("fills inherited activity without confusing identical item IDs from different source threads", () => {
