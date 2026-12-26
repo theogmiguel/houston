@@ -2,6 +2,7 @@
 // merged or closed leaves the queue; a read that changes nothing publishes nothing.
 import { HOUSTON_MERGE_QUEUE_LIMITS } from "@houston-app/contracts/houston/mergeQueue";
 import type { ProjectId } from "@houston-app/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -60,6 +61,27 @@ export const failedFacts = (error: string, readAt: string, row: QueueRow): Facts
   nodeId: row.facts?.nodeId ?? null,
 });
 
+/**
+ * How long a sent merge is still looked for while GitHub reports the request open. A merge by hand
+ * of the same commit within that time is recorded as the queue's.
+ */
+const SENT_MERGE_KEPT_MS = 10 * 60 * 1_000;
+
+/** What the queue remembers about its own merge, carried over to a newer read. */
+const carried = (previous: Facts | null, next: Facts, now: number): Facts => {
+  const { sentMerge, mergeWait } = previous ?? {};
+  return {
+    ...next,
+    // A failed read says nothing about the request, so it ages nothing out.
+    ...(sentMerge != null &&
+    (next.error !== null ||
+      (sentMerge.sha === next.headSha && now - Date.parse(sentMerge.at) < SENT_MERGE_KEPT_MS))
+      ? { sentMerge }
+      : {}),
+    ...(mergeWait != null && now < Date.parse(mergeWait.until) ? { mergeWait } : {}),
+  };
+};
+
 export const makeReader = Effect.fn("HoustonMergeQueueReader.make")(function* (options: {
   readonly loops: boolean;
 }) {
@@ -69,6 +91,14 @@ export const makeReader = Effect.fn("HoustonMergeQueueReader.make")(function* (o
   const verifier = yield* HoustonMergeVerifier;
   const outcomes = yield* HoustonMergeQueueOutcomes;
   let loops = 0;
+
+  /** As stored now: a landing may have written its merge while the host was being asked. */
+  const storedFacts = (target: ProjectTarget, row: QueueRow) =>
+    store
+      .rows(target.projectId)
+      .pipe(
+        Effect.map((rows) => rows.find((value) => value.number === row.number)?.facts ?? row.facts),
+      );
 
   const leave = Effect.fn("HoustonMergeQueueReader.leave")(function* (
     target: ProjectTarget,
@@ -91,11 +121,16 @@ export const makeReader = Effect.fn("HoustonMergeQueueReader.make")(function* (o
   )(function* (target, row) {
     const read = yield* Effect.result(github.read(target, row.number));
     if (read._tag === "Failure") {
-      const facts = failedFacts(read.failure, yield* nowIso, row);
+      const facts = carried(
+        yield* storedFacts(target, row),
+        failedFacts(read.failure, yield* nowIso, row),
+        yield* Clock.currentTimeMillis,
+      );
       yield* store.setFacts(target.projectId, row.number, facts, !sameAnswer(row.facts, facts));
       return { read: null, error: read.failure };
     }
-    const { facts } = read.success;
+    const previous = yield* storedFacts(target, row);
+    const facts = carried(previous, read.success.facts, yield* Clock.currentTimeMillis);
     const base = targetBase({ baseRef: facts.baseRef, stacked: row.stacked });
     if (facts.handOff !== undefined && facts.handOff !== null && base !== null) {
       yield* store.recordHandOff(target.projectId, base, handOffMode(facts, base, {}));
@@ -110,6 +145,17 @@ export const makeReader = Effect.fn("HoustonMergeQueueReader.make")(function* (o
         method: hold.method ?? null,
         baseBefore: verification?.baseSha ?? null,
         unattended: hold.unattended === true,
+      });
+      return { read: read.success, error: null };
+    }
+    const sent = previous?.sentMerge ?? null;
+    if (facts.state === "merged" && sent !== null && facts.headSha === sent.sha) {
+      // The merge whose answer was lost did land: it is the queue's, with history and Revert.
+      yield* outcomes.finishMerge(target, row, {
+        commit: sent.sha,
+        method: sent.method,
+        baseBefore: sent.baseBefore,
+        unattended: sent.unattended,
       });
       return { read: read.success, error: null };
     }
