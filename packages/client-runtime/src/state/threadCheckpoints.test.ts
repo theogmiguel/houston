@@ -6,13 +6,19 @@ import {
   NodeId,
   RunId,
   ThreadId,
+  TurnItemId,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2TurnItem,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deriveThreadCheckpointSummaries } from "./threadCheckpoints.ts";
+import {
+  assistantMessageIdsFromRows,
+  deriveThreadCheckpointSummaries,
+} from "./threadCheckpoints.ts";
 
 function checkpoint(
   run: string,
@@ -54,6 +60,40 @@ function message(
     createdAt: DateTime.makeUnsafe("2026-10-26T00:00:00.000Z"),
     updatedAt: DateTime.makeUnsafe("2026-10-26T00:00:00.000Z"),
     ...overrides,
+  };
+}
+
+function assistantRow(
+  run: string,
+  id: string,
+  options: { readonly sourceThreadId?: ThreadId } = {},
+): OrchestrationV2ProjectedTurnItem {
+  const item: OrchestrationV2TurnItem = {
+    id: TurnItemId.make(`item-${id}`),
+    threadId: options.sourceThreadId ?? ThreadId.make("thread"),
+    runId: RunId.make(run),
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: DateTime.makeUnsafe("2026-10-26T00:00:00.000Z"),
+    completedAt: DateTime.makeUnsafe("2026-10-26T00:00:00.000Z"),
+    updatedAt: DateTime.makeUnsafe("2026-10-26T00:00:00.000Z"),
+    type: "assistant_message",
+    messageId: MessageId.make(id),
+    text: "Answer",
+    streaming: false,
+  };
+  return {
+    position: 0,
+    visibility: "local",
+    sourceThreadId: options.sourceThreadId ?? ThreadId.make("thread"),
+    sourceItemId: item.id,
+    item,
   };
 }
 
@@ -254,4 +294,25 @@ describe("deriveThreadCheckpointSummaries", () => {
       expect(metadataVisits).toBeLessThanOrEqual(messages.length);
     },
   );
+
+  it("uses this thread's loaded rows for runs the messages do not hold", () => {
+    const rowMessageIds = assistantMessageIdsFromRows(ThreadId.make("thread"), [
+      assistantRow("older", "older-first"),
+      assistantRow("older", "older-last"),
+      assistantRow("older", "inherited", { sourceThreadId: ThreadId.make("other-thread") }),
+      assistantRow("recent", "from-rows"),
+    ]);
+    const summaries = deriveThreadCheckpointSummaries(
+      {
+        checkpoints: [checkpoint("older"), checkpoint("recent"), checkpoint("silent")],
+        messages: [message("recent", "from-messages")],
+      },
+      rowMessageIds,
+    );
+    expect(summaries.map((summary) => summary.assistantMessageId)).toEqual([
+      "older-last",
+      "from-messages",
+      null,
+    ]);
+  });
 });
