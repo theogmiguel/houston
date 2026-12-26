@@ -436,7 +436,7 @@ it.effect("holds the account for a usage limit but not for one on a single model
         }
         // Only the account-wide failure holds every model; the other limit holds nothing here.
         assert.deepEqual(held, ["2099-01-02T00:00:00.000Z"]);
-      }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
+      }).pipe(Effect.provide(makeIngestorLayer(layerTestEventSink, instances, registry)));
     }),
   ),
 );
@@ -722,7 +722,7 @@ it.effect("stamps a Go limit with its exhausted Go window and holds the same res
           code: "provider.free-limit",
         });
         assert.deepEqual(held, [goReset]);
-      }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
+      }).pipe(Effect.provide(makeIngestorLayer(layerTestEventSink, instances, registry)));
     }),
   ),
 );
@@ -839,7 +839,7 @@ it.effect("chooses the Go reset by the same rule the usage reading records", () 
           now,
         });
         assert.deepEqual(recorded, [go?.resetAt]);
-      }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
+      }).pipe(Effect.provide(makeIngestorLayer(layerTestEventSink, instances, registry)));
     }),
   ),
 );
@@ -892,7 +892,7 @@ it.effect("refreshes once for a Go limit with no exhausted window and keeps a nu
         assert.equal(go?.resetAt, undefined);
         assert.include(go?.message ?? "", "did not report when this usage limit resets");
         assert.equal(refreshes, 1);
-      }).pipe(Effect.provide(Layer.merge(makeLayerTest(layerTestEventSink, instances), registry)));
+      }).pipe(Effect.provide(makeIngestorLayer(layerTestEventSink, instances, registry)));
     }),
   ),
 );
