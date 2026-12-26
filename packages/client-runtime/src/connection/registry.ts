@@ -722,7 +722,9 @@ export const make = Effect.gen(function* () {
                 state.phase === "backoff" ||
                 (state.phase === "blocked" &&
                   state.lastFailure?._tag === "ConnectionBlockedError" &&
-                  state.lastFailure.reason === "authentication")
+                  // "permission" also covers a device that waits for approval.
+                  (state.lastFailure.reason === "authentication" ||
+                    state.lastFailure.reason === "permission"))
               ) {
                 yield* scope.supervisor.retryNow;
               } else if (state.phase === "connected") {

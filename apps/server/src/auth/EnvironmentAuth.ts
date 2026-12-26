@@ -583,6 +583,10 @@ export class EnvironmentAuth extends Context.Service<
       request: HttpServerRequest.HttpServerRequest,
       use: AuthWebSocketTicketUse,
     ) => Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError>;
+    /** Returns once the session is revoked, denied or expired; a socket it opened ends then. */
+    readonly awaitSessionEnd: (
+      session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint">,
+    ) => Effect.Effect<void>;
     readonly issueWebSocketTicket: (
       session: Pick<AuthenticatedSession, "sessionId" | "proofKeyThumbprint">,
       input?: { readonly use?: AuthWebSocketTicketUse },
@@ -787,14 +791,30 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  /** Only a standard pairing link or code becomes a device; startup and desktop grants stay local. */
+  const needsDeviceApproval = (grant: { readonly method: string; readonly subject: string }) =>
+    grant.method === "one-time-token" && grant.subject === "one-time-token"
+      ? requireApprovalForNewDevices
+      : Effect.succeed(false);
+
+  /** A key-bound token lasts an hour, so approving its device later would grant nothing. */
+  const approvalLimitHours = (keyBound: boolean) =>
+    keyBound ? 1 : PENDING_DEVICE_APPROVAL_LIMIT_HOURS;
+
   const pendingNotice = (
-    client: AuthClientMetadata | undefined,
+    {
+      client,
+      proofKeyThumbprint,
+    }: {
+      readonly client?: AuthClientMetadata | undefined;
+      readonly proofKeyThumbprint?: string | undefined;
+    },
     pending: { readonly expiresAt: DateTime.Utc },
   ): AuthPendingApprovalNotice => ({
     deviceName: SessionStore.deviceDisplayName(client ?? { deviceType: "unknown" }),
     hostLabel: "this host",
     expiresAt: pending.expiresAt,
-    limitHours: PENDING_DEVICE_APPROVAL_LIMIT_HOURS,
+    limitHours: approvalLimitHours(proofKeyThumbprint !== undefined),
   });
 
   const authenticateToken = (
@@ -824,7 +844,7 @@ export const make = Effect.gen(function* () {
         ...(session.proofKeyThumbprint ? { proofKeyThumbprint: session.proofKeyThumbprint } : {}),
         ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
         ...(session.pendingApproval
-          ? { pendingApproval: pendingNotice(session.client, session.pendingApproval) }
+          ? { pendingApproval: pendingNotice(session, session.pendingApproval) }
           : {}),
       })),
     );
@@ -963,11 +983,7 @@ export const make = Effect.gen(function* () {
     const grant = yield* bootstrapCredentials
       .consume(credential)
       .pipe(Effect.mapError(toBootstrapExchangeError));
-    // Only a standard pairing link or code becomes a device; startup and desktop grants stay local.
-    const pendingApproval =
-      grant.method === "one-time-token" &&
-      grant.subject === "one-time-token" &&
-      (yield* requireApprovalForNewDevices);
+    const pendingApproval = yield* needsDeviceApproval(grant);
     const pairedVia = input?.pairedVia ?? "unknown";
     const issuedAt = yield* DateTime.now;
     const session = yield* sessions
@@ -1081,11 +1097,24 @@ export const make = Effect.gen(function* () {
             if (grantedScopes.length === 0) {
               return yield* new ServerAuthScopeNotGrantedError({});
             }
-            return yield* sessions
+            const pendingApproval = yield* needsDeviceApproval(grant);
+            const issuedAt = yield* DateTime.now;
+            const session = yield* sessions
               .issue({
                 method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
                 subject: grant.subject,
-                scopes: grantedScopes,
+                scopes: pendingApproval ? [] : grantedScopes,
+                ...(pendingApproval
+                  ? {
+                      pendingApproval: {
+                        grantedScopes: grantedScopes.filter(Schema.is(AuthGrantScope)),
+                        pairedVia: "unknown" as const,
+                        expiresAt: DateTime.add(issuedAt, {
+                          hours: approvalLimitHours(input?.proofKeyThumbprint !== undefined),
+                        }),
+                      },
+                    }
+                  : {}),
                 ...(input?.proofKeyThumbprint
                   ? {
                       proofKeyThumbprint: input.proofKeyThumbprint,
@@ -1103,9 +1132,10 @@ export const make = Effect.gen(function* () {
                   (cause) => new ServerAuthAuthenticatedAccessTokenIssueError({ cause }),
                 ),
               );
+            return { session, grantedScopes };
           }),
         ),
-        Effect.flatMap((session) =>
+        Effect.flatMap(({ session, grantedScopes }) =>
           DateTime.now.pipe(
             Effect.map(
               (now) =>
@@ -1119,7 +1149,8 @@ export const make = Effect.gen(function* () {
                       (session.expiresAt.epochMilliseconds - now.epochMilliseconds) / 1000,
                     ),
                   ),
-                  scope: encodeOAuthScope(session.scopes),
+                  // A device that waits for approval holds none of these until its owner approves it.
+                  scope: encodeOAuthScope(grantedScopes),
                 }) satisfies AuthAccessTokenResult,
             ),
           ),
@@ -1362,7 +1393,8 @@ export const make = Effect.gen(function* () {
     sessions
       .issueWebSocketToken(session.sessionId, {
         ...(input?.use ? { audience: input.use } : {}),
-        ...(input?.use === "rpc" && session.proofKeyThumbprint
+        // A media ticket names the key only so its connection survives the key's hourly renewal.
+        ...(input?.use && session.proofKeyThumbprint
           ? { proofKeyThumbprint: session.proofKeyThumbprint }
           : {}),
       })
@@ -1386,7 +1418,7 @@ export const make = Effect.gen(function* () {
         (session) => session.pendingApproval === undefined,
         (session) =>
           new ServerAuthDeviceApprovalPendingError({
-            notice: pendingNotice(session.client, session.pendingApproval!),
+            notice: pendingNotice(session, session.pendingApproval!),
           }),
       ),
       Effect.withSpan("EnvironmentAuth.authenticateHttpRequest"),
@@ -1409,7 +1441,7 @@ export const make = Effect.gen(function* () {
               diagnostic: `WebSocket ticket was issued for the ${session.audience} route.`,
             });
           }
-          if (session.proofKeyThumbprint) {
+          if (session.proofKeyThumbprint && session.audience !== "media") {
             // WebSocket clients cannot set headers, so the proof travels in the query.
             // The proof hashes the ticket; consuming its jti prevents replay after first use.
             // Only encrypted transport prevents an active interceptor from racing that use.
@@ -1441,7 +1473,7 @@ export const make = Effect.gen(function* () {
               : {}),
             ...(session.expiresAt ? { expiresAt: session.expiresAt } : {}),
             ...(session.pendingApproval
-              ? { pendingApproval: pendingNotice(session.client, session.pendingApproval) }
+              ? { pendingApproval: pendingNotice(session, session.pendingApproval) }
               : {}),
           };
         }
@@ -1474,6 +1506,14 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.authenticateMcpClient"),
     );
   };
+
+  const awaitSessionEnd: EnvironmentAuth["Service"]["awaitSessionEnd"] = (session) =>
+    sessions.awaitInvalidation(session.sessionId, session.proofKeyThumbprint).pipe(
+      // A session that cannot be read again is not kept open.
+      Effect.catch((cause) =>
+        Effect.logWarning("Ended a connection whose session could not be read.", { cause }),
+      ),
+    );
 
   const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) =>
     sessions
@@ -1562,6 +1602,7 @@ export const make = Effect.gen(function* () {
     revokeOtherClientSessions,
     authenticateHttpRequest,
     authenticateWebSocketUpgrade,
+    awaitSessionEnd,
     issueWebSocketTicket,
     issueStartupPairingUrl,
     authenticateMcpClient,

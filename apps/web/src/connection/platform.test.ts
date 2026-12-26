@@ -65,6 +65,7 @@ function makeBridge(
     readonly failDescriptor?: boolean;
     readonly savedTokenRejected?: boolean;
     readonly savedTokenPermissions?: ReadonlyArray<string>;
+    readonly savedTokenPending?: boolean;
   },
 ): HostBridge {
   return {
@@ -90,6 +91,7 @@ function makeBridge(
       return {
         authenticated: options?.savedTokenRejected !== true,
         permissions: options?.savedTokenPermissions ?? AuthStandardClientScopes,
+        ...(options?.savedTokenPending === true ? { approvalPending: {} } : {}),
       };
     },
     fetchSshEnvironmentDescriptor: async () => {
@@ -315,6 +317,24 @@ describe("desktop SSH pairing", () => {
 
       expect(prepared.bearerToken).toBe("bearer-token");
       expect(calls).toEqual(["ensure", "descriptor", "session", "ensure", "descriptor", "token"]);
+    }),
+  );
+
+  it.effect("keeps the saved token while the host has yet to approve this device", () =>
+    Effect.gen(function* () {
+      const calls: string[] = [];
+
+      const prepared = yield* prepareDesktopSshEnvironment(
+        makeBridge(calls, { savedTokenPermissions: [], savedTokenPending: true }),
+        {
+          target: TARGET,
+          expectedEnvironmentId: EnvironmentId.make("environment-ssh"),
+          bearerToken: "saved-token",
+        },
+      );
+
+      expect(prepared.bearerToken).toBe("saved-token");
+      expect(calls).toEqual(["ensure", "descriptor", "session"]);
     }),
   );
 

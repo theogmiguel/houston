@@ -15,6 +15,7 @@ import {
 } from "@houston-app/contracts";
 import { PORT_FORWARD_TUNNEL_PATH } from "@houston-app/contracts/houston/portForwarding";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServer } from "effect/http";
@@ -26,7 +27,10 @@ const platformLayer = NodeHttpPlatform.layer.pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
-const makeAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) => {
+const makeAuth = (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+  sessionEnd: Effect.Effect<void> = Effect.never,
+) => {
   const uses: string[] = [];
   const layer = Layer.mock(EnvironmentAuth.EnvironmentAuth, {
     authenticateWebSocketUpgrade: (_request, use) => {
@@ -38,6 +42,7 @@ const makeAuth = (scopes: ReadonlyArray<AuthEnvironmentScope>) => {
         scopes,
       });
     },
+    awaitSessionEnd: () => sessionEnd,
   });
   return { layer, uses };
 };
@@ -149,6 +154,31 @@ it.live("carries bytes to a service on the environment's loopback", () =>
     const echoed = yield* echoRoundTrip(socket, new Uint8Array([1, 2, 3, 4]));
     expect([...echoed]).toEqual([1, 2, 3, 4]);
     expect(auth.uses).toEqual(["media"]);
+  }).pipe(Effect.scoped, Effect.timeout("10 seconds")),
+);
+
+it.live("closes an open tunnel when its client is removed", () =>
+  Effect.gen(function* () {
+    const removed = yield* Deferred.make<void>();
+    const auth = makeAuth([AuthPreviewOperateScope], Deferred.await(removed));
+    const tunnel = yield* serveTunnel(auth);
+    const service = yield* echoServer();
+    const socket = yield* Effect.acquireRelease(
+      openSocket(tunnel.origin, `${PORT_FORWARD_TUNNEL_PATH}?port=${service.port}`),
+      (socket) => Effect.sync(() => socket.close()),
+    );
+    yield* echoRoundTrip(socket, new Uint8Array([1]));
+    const closed = new Promise<void>((resolve) =>
+      socket.addEventListener("close", () => resolve(), { once: true }),
+    );
+    // The service's side goes too, so nothing keeps writing to it.
+    const serviceClosed = [...service.sockets].map(
+      (serviceSocket) =>
+        new Promise<void>((resolve) => serviceSocket.once("close", () => resolve())),
+    );
+    expect(serviceClosed).toHaveLength(1);
+    yield* Deferred.succeed(removed, undefined);
+    yield* Effect.promise(() => Promise.all([closed, ...serviceClosed]));
   }).pipe(Effect.scoped, Effect.timeout("10 seconds")),
 );
 

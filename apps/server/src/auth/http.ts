@@ -212,6 +212,20 @@ export const authenticateMediaRequest =
     return session;
   });
 
+/** Runs a socket only while its client may stay connected, as `/ws` does. */
+export const endWithSession =
+  /* Request instrumentation already owns the span; keep this helper in that context. */
+  Effect.fnUntraced(function* <E, R>(
+    session: EnvironmentAuth.AuthenticatedSession,
+    socket: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  ) {
+    const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    return yield* Effect.raceFirst(
+      socket,
+      serverAuth.awaitSessionEnd(session).pipe(Effect.as(HttpServerResponse.empty())),
+    );
+  });
+
 export const failEnvironmentInternal =
   /* Request instrumentation already owns the span; keep this helper in that context. */
   Effect.fnUntraced(function* (reason: EnvironmentInternalErrorReason, error?: unknown) {

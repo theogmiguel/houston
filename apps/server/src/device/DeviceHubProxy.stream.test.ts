@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import * as NodeNet from "node:net";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -17,8 +18,9 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as DeviceService from "./DeviceService.ts";
 import * as DeviceHubProxy from "./DeviceHubProxy.ts";
 
-it.effect("preserves binary input and admission frames through the real socket proxy", () =>
+it.live("carries frames through the real socket proxy until its client is removed", () =>
   Effect.gen(function* () {
+    const removed = yield* Deferred.make<void>();
     const hub = yield* Effect.acquireRelease(
       Effect.sync(() => new NodeWS.WebSocketServer({ port: 0 })),
       (server) =>
@@ -50,6 +52,7 @@ it.effect("preserves binary input and admission frames through the real socket p
                 method: "bearer-access-token",
                 scopes: [AuthOrchestrationOperateScope],
               }),
+            awaitSessionEnd: () => Deferred.await(removed),
           } as unknown as EnvironmentAuth.EnvironmentAuth["Service"]),
         ),
         Layer.provide(
@@ -88,7 +91,12 @@ it.effect("preserves binary input and admission frames through the real socket p
     });
     yield* Effect.promise(() => received.promise);
     expect(frames).toEqual([[0x83], [0x03, 1], [0x03, 2]]);
-  }),
+    const closed = new Promise<void>((resolve) =>
+      client.addEventListener("close", () => resolve(), { once: true }),
+    );
+    yield* Deferred.succeed(removed, undefined);
+    yield* Effect.promise(() => closed);
+  }).pipe(Effect.scoped, Effect.timeout("10 seconds")),
 );
 
 it.live("closes an upstream socket that is still connecting without an unhandled error", () =>

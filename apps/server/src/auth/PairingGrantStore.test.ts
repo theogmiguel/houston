@@ -151,6 +151,21 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PairingGrantStor
     ),
   );
 
+  it.effect("refuses a pairing code five minutes after it was issued", () =>
+    Effect.gen(function* () {
+      const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
+      const used = yield* bootstrapCredentials.issueOneTimeToken();
+      const unused = yield* bootstrapCredentials.issueOneTimeToken();
+
+      yield* TestClock.adjust(Duration.minutes(4));
+      yield* bootstrapCredentials.consume(used.credential);
+      yield* TestClock.adjust(Duration.minutes(1));
+      const expired = yield* Effect.flip(bootstrapCredentials.consume(unused.credential));
+
+      expect(expired._tag).toBe("ExpiredBootstrapCredentialError");
+    }).pipe(Effect.provide(layerPairingGrantStore())),
+  );
+
   it.effect("reports seeded desktop bootstrap credentials as expired after their ttl", () =>
     Effect.gen(function* () {
       const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
