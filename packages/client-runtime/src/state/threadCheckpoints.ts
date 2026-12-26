@@ -6,6 +6,7 @@ import type {
   OrchestrationV2CheckpointFileTotals,
   OrchestrationV2ThreadProjection,
   RunId,
+  ThreadId,
 } from "@houston-app/contracts";
 import * as DateTime from "effect/DateTime";
 
@@ -28,8 +29,30 @@ export interface ThreadCheckpointSummary {
   readonly completedAt: string;
 }
 
+/**
+ * The last assistant message of each run in this thread's loaded rows. Older history pages bring
+ * rows without their messages, so these stand in for the runs `messages` does not hold.
+ */
+export function assistantMessageIdsFromRows(
+  threadId: ThreadId,
+  rows: OrchestrationV2ThreadProjection["visibleTurnItems"],
+): ReadonlyMap<RunId, MessageId> {
+  const messageIds = new Map<RunId, MessageId>();
+  const ordinals = new Map<RunId, number>();
+  for (const { sourceThreadId, item } of rows) {
+    if (sourceThreadId === threadId && item.type === "assistant_message" && item.runId !== null) {
+      // A conversation page can leave older rows behind newer ones until the next page.
+      if (item.ordinal < (ordinals.get(item.runId) ?? item.ordinal)) continue;
+      ordinals.set(item.runId, item.ordinal);
+      messageIds.set(item.runId, item.messageId);
+    }
+  }
+  return messageIds;
+}
+
 export function deriveThreadCheckpointSummaries(
   projection: Pick<OrchestrationV2ThreadProjection, "checkpoints" | "messages">,
+  rowMessageIds?: ReadonlyMap<RunId, MessageId>,
 ): ReadonlyArray<ThreadCheckpointSummary> {
   let assistantMessageIdsByRun: Map<RunId, MessageId | null | undefined> | undefined;
   let nextMessageIndex = -1;
@@ -59,7 +82,9 @@ export function deriveThreadCheckpointSummaries(
         assistantMessageIdsByRun.set(runId, message.id ?? null);
       }
     }
-    const assistantMessageId = assistantMessageIdsByRun.get(checkpoint.runId) ?? null;
+    const messageId = assistantMessageIdsByRun.get(checkpoint.runId);
+    const assistantMessageId =
+      (messageId === undefined ? rowMessageIds?.get(checkpoint.runId) : messageId) ?? null;
     return [
       {
         checkpointId: checkpoint.id,

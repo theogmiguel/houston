@@ -1,6 +1,8 @@
 import { ThreadId, type WorktreeSetupSnapshot } from "@houston-app/contracts";
 import {
+  CheckpointId,
   CheckpointRef,
+  CheckpointScopeId,
   NodeId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -8,9 +10,14 @@ import {
   RunAttemptId,
   TurnItemId,
   RuntimeRequestId,
+  type OrchestrationV2Checkpoint,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2TurnItem,
 } from "@houston-app/contracts";
+import {
+  assistantMessageIdsFromRows,
+  deriveThreadCheckpointSummaries,
+} from "@houston-app/client-runtime/state/thread-checkpoints";
 import * as DateTime from "effect/DateTime";
 import {
   deriveTimelineEntriesFromVisibleTurnItems,
@@ -3469,6 +3476,51 @@ describe("streaming v2 row projection", () => {
         : row,
     );
   }
+
+  it("shows an older turn's changed-files card on its own assistant row", () => {
+    const source = makeStreamingTimelineFixture("Working");
+    const checkpoint: OrchestrationV2Checkpoint = {
+      id: CheckpointId.make("history-checkpoint"),
+      threadId: source.threadId,
+      scopeId: CheckpointScopeId.make("history-scope"),
+      runId: source.historyRunId,
+      nodeId: NodeId.make("history-node"),
+      parentCheckpointId: null,
+      ordinalWithinScope: 1,
+      appRunOrdinal: 1,
+      ref: CheckpointRef.make("refs/houston/history"),
+      status: "ready",
+      files: [{ path: "src/index.ts", kind: "modified", additions: 3, deletions: 1 }],
+      capturedAt: DateTime.makeUnsafe("2026-09-04T00:00:04.000Z"),
+    };
+    const summaries = deriveThreadCheckpointSummaries(
+      { checkpoints: [checkpoint], messages: [] },
+      assistantMessageIdsFromRows(source.threadId, source.visibleTurnItems),
+    );
+    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: source.visibleTurnItems,
+      optimisticMessages: [],
+    });
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaries: summaries,
+      supportsConversationRollback: false,
+    });
+    const olderRow = rows.find(
+      (row) => row.kind === "message" && row.message.id === MessageId.make("history-assistant"),
+    );
+    expect(olderRow?.kind === "message" ? olderRow.assistantTurnDiffSummary : undefined).toBe(
+      summaries[0],
+    );
+    const liveRow = rows.find(
+      (row) => row.kind === "message" && row.message.id === MessageId.make("live-assistant"),
+    );
+    expect(
+      liveRow?.kind === "message" ? liveRow.assistantTurnDiffSummary : undefined,
+    ).toBeUndefined();
+  });
 
   it.each([
     ["", "Now visible"],
