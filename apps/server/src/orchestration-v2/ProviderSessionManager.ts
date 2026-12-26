@@ -74,6 +74,7 @@ import type { InferenceServerId } from "@houston-app/contracts/houston/inference
 import * as InferenceGatewayCredentials from "../houston/inference/InferenceGatewayCredentials.ts";
 import * as EventSink from "./EventSink.ts";
 import { writeLostBackgroundWork } from "../houston/lostBackgroundWork.ts";
+import { settleReleasedSessionItems } from "../houston/releasedSessionWork.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@houston-app/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -1353,6 +1354,25 @@ export const layerWithOptions = (
           { discard: true },
         );
 
+      const settleReleasedTurnItems = (input: {
+        readonly entry: LiveSessionEntry;
+        readonly reason: ProviderSessionReleaseReason;
+        readonly releasedAt: DateTime.Utc;
+        readonly detachedThreadId?: ThreadId;
+      }) =>
+        settleReleasedSessionItems(
+          { projectionStore, eventSink, idAllocator },
+          {
+            runtime: input.entry.runtime,
+            reason: input.reason,
+            releasedAt: input.releasedAt,
+            threadIds: [
+              ...input.entry.attachedThreadIds,
+              ...(input.detachedThreadId === undefined ? [] : [input.detachedThreadId]),
+            ],
+          },
+        );
+
       const writeReleaseRecords = (input: {
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
@@ -1360,6 +1380,7 @@ export const layerWithOptions = (
         readonly releasedBackgroundTasks: ReadonlyArray<ReleasedBackgroundTasks>;
         readonly releasedAt: DateTime.Utc;
         readonly replaced: boolean;
+        readonly detachedThreadId?: ThreadId;
       }) =>
         Effect.all(
           [
@@ -1404,6 +1425,7 @@ export const layerWithOptions = (
                 )
               : Effect.succeed(Exit.void),
             Effect.exit(writeReleasedBackgroundWorkEvents(input.releasedBackgroundTasks)),
+            Effect.exit(settleReleasedTurnItems(input)),
           ],
           { concurrency: 1 },
         ).pipe(Effect.flatMap(Exit.asVoidAll));
@@ -1590,6 +1612,9 @@ export const layerWithOptions = (
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
                     releasedBackgroundTasks,
                     releasedAt,
+                    ...(input.detachedThreadId === undefined
+                      ? {}
+                      : { detachedThreadId: input.detachedThreadId }),
                   };
                   const recorded = yield* Effect.exit(
                     writeReleaseRecords({ ...records, replaced: false }),

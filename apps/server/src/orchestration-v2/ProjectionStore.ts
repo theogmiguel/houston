@@ -722,6 +722,10 @@ export interface ProjectionStoreV2Shape {
   readonly getHeldQueuedRuns: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationV2Run>, ProjectionStoreV2Error>;
+  /** The given threads that still have an unfinished command, tool or sub-agent. */
+  readonly getThreadIdsWithUnfinishedWork: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionStoreV2Error>;
   /** The steers of a run that its provider took back unread, oldest first. */
   readonly getDroppedSteers: (
     threadId: ThreadId,
@@ -6342,6 +6346,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         Effect.mapError(controlReadError(threadId)),
       );
 
+    const getThreadIdsWithUnfinishedWork: ProjectionStoreV2Shape["getThreadIdsWithUnfinishedWork"] =
+      (threadIds) => {
+        const [first] = threadIds;
+        if (first === undefined) return Effect.succeed([]);
+        return sql<{ readonly thread_id: ThreadId }>`
+          SELECT DISTINCT thread_id FROM orchestration_v2_projection_turn_items
+          WHERE thread_id IN ${sql.in(threadIds)}
+            AND status IN ('pending', 'running', 'waiting')
+            AND type IN ('command_execution', 'dynamic_tool', 'subagent')
+        `.pipe(
+          Effect.map((rows) => rows.map((row) => row.thread_id)),
+          Effect.mapError(controlReadError(first)),
+        );
+      };
+
     const getDroppedSteers: ProjectionStoreV2Shape["getDroppedSteers"] = (threadId, runId) =>
       sql<PayloadRow>`
         SELECT payload_json FROM orchestration_v2_projection_turn_items
@@ -8389,6 +8408,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getRunMessage: readOnReader(getRunMessage),
       canStartQueuedRun: readOnReader(canStartQueuedRun),
       getHeldQueuedRuns: readOnReader(getHeldQueuedRuns),
+      getThreadIdsWithUnfinishedWork,
       getDroppedSteers: readOnReader(getDroppedSteers),
       getPendingNativeUserInputs: readOnReader(getPendingNativeUserInputs),
       hasUnpairedRunInterruptRequest: readOnReader(hasUnpairedRunInterruptRequest),
