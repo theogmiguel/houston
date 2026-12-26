@@ -75,8 +75,11 @@ waits with the reason. A repository with no commit is skipped when the worktree 
 thread is refused when none can be checked out.
 
 Removing the thread removes every worktree in its task folder. A file that exists only in the task
-folder is kept, and the folder's removal is reported with the path it kept. The project repositories
-and their branches are left as they were.
+folder, at any depth, is kept, and the folder's removal is reported with the path it kept. Automatic
+clean-up leaves a task folder alone while a thread in it is working, or a terminal or agent session is
+open there, and reports a removal Git refuses with Git's reason. While a thread in it can still run, a file that
+exists only there keeps the whole folder, repositories included. The project repositories and their
+branches are left as they were.
 
 Houston discovers repositories inside the project folder:
 
@@ -445,6 +448,14 @@ The agent CLI keeps its own session files (for example Claude Code's or Codex's 
 their own folders), and deleting a thread does not remove them. Confirmation prompts are
 configurable in **Settings ▸ App ▸ Window ▸ Ask before**.
 
+When the thread is the only one using its worktree, Houston then asks whether to delete the
+worktree too. The question lists what would go with it: changed files (including edits to files
+marked `skip-worktree` or `assume-unchanged`), untracked and ignored files such as `.env`, commits
+that are on no branch, filled submodules, and repositories inside untracked or ignored folders. Only counts and a few
+names are read, never file contents. If Houston cannot check, or does not finish in a few seconds,
+the question says so. A closed or archived thread that uses the worktree counts as using it, so
+there is no question and the worktree stays. Deleting an archived thread does not ask either.
+
 Closing on merge, in **Settings ▸ Threads ▸ Cleanup**, is off by default, so a merged pull request leaves its
 thread open. Set **When the pull request merges** to **Close the thread** to close a thread when its pull request
 merges; Houston says so in a notice whose **Reopen** action returns it. A closed thread whose
@@ -615,6 +626,25 @@ in one project can work at once. Worktree location, branch naming, submodule han
 submodules are under
 **Settings ▸ Threads ▸ New threads**, and cleanup under **Settings ▸ Threads ▸ Cleanup**. Worktrees Houston created can be removed after
 their work is merged or closed, depending on those settings.
+
+On Windows, a worktree is not removed while a program has a file open in it or a terminal is
+standing in it. Nothing is deleted, and the message asks you to close the program and try
+again. A program started from inside the worktree may keep its own file from being deleted;
+the worktree is removed and that file stays in a sibling folder ending in `.removing`.
+
+Whatever **Keep worktrees with** says, automatic clean-up keeps a worktree that holds work Git
+does not list: an edit to a file marked `skip-worktree` or `assume-unchanged`, or a repository
+inside an untracked or ignored folder with uncommitted changes or commits on no remote. A clean
+clone whose commits are all on a remote does not keep it, and neither does anything inside
+`node_modules`. The clean-up report says which one it was.
+
+If a thread's worktree folder is gone when it runs again or you rewind it, Houston makes it
+again and says so in the thread, with the branch and commit it started from. Uncommitted work
+from the old folder is not in the new one. If the branch was gone too, the notice says where
+the new one starts from. A branch still checked out in another folder is not checked out
+twice: the error says where. A folder that no longer exists does not count, unless you locked
+it with `git worktree lock`. A rewind does not create a missing branch: it says so and rewinds
+nothing.
 
 ## Agent-to-agent work
 

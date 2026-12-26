@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
 
@@ -11,8 +12,8 @@ const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
  * Git for Windows before 2.54 follows NTFS junctions; newer Git leaves them behind.
- * On Windows, mirror Git's removal checks, then delete with Node's `rm`, which
- * unlinks junctions without following them. Git then removes the worktree metadata.
+ * On Windows, mirror Git's removal checks, rename the folder aside, then delete it
+ * with Node's `rm`, which unlinks junctions without following them. Git then removes the worktree metadata.
  */
 export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorktree")(function* <
   A,
@@ -142,14 +143,37 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
       );
   }
 
-  // A file held open can stop the delete partway. Putting `.git` back, when
-  // that works, leaves a worktree that a retry can remove.
-  const gitFileContents = yield* fileSystem
-    .readFileString(gitFile)
-    .pipe(Effect.mapError(() => notAWorktree));
-  yield* fileSystem.remove(worktreePath, { recursive: true }).pipe(
-    Effect.tapError(() => fileSystem.writeFileString(gitFile, gitFileContents).pipe(Effect.ignore)),
-    Effect.mapError((cause) => refuse(`failed to delete '${worktreePath}'`, cause)),
+  // Deleting in place can stop partway at a held file and leave half a worktree.
+  // Windows refuses to rename a folder that has a file open or a shell standing in
+  // it, so renaming first finds that out while nothing has been touched.
+  // Joined, so a trailing separator cannot put the new name inside the worktree.
+  const aside = path.join(path.dirname(worktreePath), `${path.basename(worktreePath)}.removing`);
+  let doomed = aside;
+  for (
+    let suffix = 2;
+    yield* fileSystem.exists(doomed).pipe(Effect.orElseSucceed(() => false));
+    suffix++
+  )
+    doomed = `${aside}-${suffix}`;
+  yield* fileSystem.rename(worktreePath, doomed).pipe(
+    // Virus scanners and indexers hold files for a moment.
+    Effect.retry({ times: 3, schedule: Schedule.spaced("250 millis") }),
+    Effect.mapError((cause) =>
+      refuse(
+        `could not remove '${worktreePath}': another program is using it, so nothing was removed. Close it and try again`,
+        cause,
+      ),
+    ),
+  );
+  // A running program's own file cannot be deleted even after the rename. The
+  // worktree is gone from its path, so what stays is reported, not put back.
+  yield* fileSystem.remove(doomed, { recursive: true }).pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("WorktreeRemoval: some files are in use and were left behind", {
+        path: doomed,
+        cause,
+      }),
+    ),
   );
   // The folder is gone, so Git only drops the worktree's metadata.
   return yield* input.run(["worktree", "remove", "--force", "--force", "--", worktreePath]);

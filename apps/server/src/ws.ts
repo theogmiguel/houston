@@ -107,6 +107,7 @@ import {
   WS_METHODS,
   WsRpcGroup,
   WorkflowRequestError,
+  type HoustonWorktreeContentsInput,
 } from "@houston-app/contracts";
 import {
   HttpRouter,
@@ -312,6 +313,8 @@ import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as HoustonTaskFolders from "./houston/worktrees/TaskFolders.ts";
+import { contentsError } from "./houston/worktrees/WorktreeContents.ts";
 import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
@@ -1680,6 +1683,7 @@ export const layerWsRpc = (
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
       const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
+      const houstonTaskFolders = yield* HoustonTaskFolders.HoustonTaskFolders;
       const review = yield* ReviewService.ReviewService;
       const houstonReview = yield* HoustonReviewState.HoustonReviewState;
       const houstonResumeSessions = yield* HoustonResumeSessions.HoustonResumeSessions;
@@ -2271,6 +2275,7 @@ export const layerWsRpc = (
           ...(transportSecurity === undefined ? {} : { transportSecurity }),
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
+          worktreeContents: true,
           inferenceServers: true,
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
@@ -2340,6 +2345,34 @@ export const layerWsRpc = (
           );
           return { snapshotSequence, threads: threads.threads };
         },
+      );
+
+      // Archived threads still use their worktree, so they count.
+      const readWorktreeThreadIds = (worktreePath: string) =>
+        loadShellSnapshotParts({
+          sql,
+          readThreads: threadManagement.readShellSnapshot({ worktreePath }),
+          listProjects: Effect.succeed([]),
+          latestSequence: applicationEvents.latestApplicationSequence,
+        }).pipe(
+          Effect.map(({ threads }) =>
+            [...threads.threads, ...threads.archivedThreads].map((thread) => thread.id),
+          ),
+        );
+
+      const readWorktreeContents = Effect.fn("ws.houston.worktrees.contents")(
+        function* (input: HoustonWorktreeContentsInput) {
+          if ((yield* readWorktreeThreadIds(input.path)).length === 0) {
+            return yield* contentsError("No thread uses this folder.");
+          }
+          const taskFolder = yield* houstonTaskFolders.find(input.path);
+          return yield* gitWorkflow.worktreeContents({
+            path: input.path,
+            repositories: taskFolder?.repositories.map((entry) => entry.worktreePath) ?? [],
+          });
+        },
+        Effect.timeout("15 seconds"),
+        Effect.mapError((cause) => contentsError("Could not check the worktree's content.", cause)),
       );
 
       const mutateProject = Effect.fn("ws.projects.mutate")(function* (mutation: ProjectMutation) {
@@ -2495,10 +2528,16 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
-          readOmittableShellRows(
-            { worktreePath: input.worktreePath },
-            "Failed to load the worktree's threads",
-          ).pipe(Effect.map(({ threads }) => ({ threadIds: threads.map((thread) => thread.id) }))),
+          readWorktreeThreadIds(input.worktreePath).pipe(
+            Effect.map((threadIds) => ({ threadIds })),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2GetShellSnapshotError({
+                  message: "Failed to load the worktree's threads",
+                  cause,
+                }),
+            ),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(
@@ -3736,6 +3775,7 @@ export const layerWsRpc = (
         [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
         [WS_METHODS.vcsCreateWorktree]: (input) =>
           gitWorkflow.createWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
+        [WS_METHODS.houstonWorktreeContents]: (input) => readWorktreeContents(input),
         [WS_METHODS.vcsRemoveWorktree]: (input) =>
           gitWorkflow.removeWorktree(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.vcsCreateRef]: (input) =>

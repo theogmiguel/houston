@@ -755,6 +755,8 @@ export const ServerConfig = Schema.Struct({
    * `getThreadFamily` and `getWorktreeThreadIds` serve the rows it leaves out.
    */
   shellThreadFamilies: Schema.optionalKey(Schema.Boolean),
+  /** Houston: serves `houston.worktrees.contents`, asked before a worktree is deleted. */
+  worktreeContents: Schema.optionalKey(Schema.Boolean),
   /** Houston: Settings → Inference and its discovery RPCs are available on this server. */
   inferenceServers: Schema.optionalKey(Schema.Boolean),
   /**

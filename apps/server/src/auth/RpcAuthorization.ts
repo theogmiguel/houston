@@ -241,6 +241,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.reviewGetDiffPreview]: AuthFilesystemReadScope,
   [WS_METHODS.reviewGetDiffFileContents]: AuthFilesystemReadScope,
   [WS_METHODS.houstonReviewFilesViewed]: AuthFilesystemReadScope,
+  [WS_METHODS.houstonWorktreeContents]: AuthFilesystemReadScope,
   [WS_METHODS.houstonResumeSessionsList]: AuthOrchestrationReadScope,
   [WS_METHODS.houstonResumeSessionOpen]: AuthOrchestrationOperateScope,
   [WS_METHODS.houstonReviewMapAnchors]: AuthFilesystemReadScope,

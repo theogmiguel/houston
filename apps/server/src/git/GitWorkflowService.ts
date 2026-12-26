@@ -2,10 +2,13 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import type * as PlatformError from "effect/PlatformError";
+import * as Path from "effect/Path";
 
 import {
   GitManagerError,
   GitCommandError,
+  type HoustonWorktreeContents,
   type VcsSwitchRefInput,
   type VcsSwitchRefResult,
   type VcsCreateRefInput,
@@ -44,8 +47,10 @@ import {
   type VcsStatusResult,
 } from "@houston-app/contracts";
 
+import { inspectWorktreeContents } from "../houston/worktrees/WorktreeContents.ts";
 import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import { branchWorktrees } from "../houston/worktrees/recreatedWorktree.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -164,9 +169,35 @@ export class GitWorkflowService extends Context.Service<
       { readonly commitSha: string; readonly remoteRefName: string } | null,
       GitCommandError
     >;
+    /** What deleting the worktree at `path` would take with it. */
+    readonly worktreeContents: (input: {
+      readonly path: string;
+      readonly repositories: ReadonlyArray<string>;
+    }) => Effect.Effect<HoustonWorktreeContents, GitCommandError | PlatformError.PlatformError>;
     readonly removeWorktree: (
       input: VcsRemoveWorktreeInput,
     ) => Effect.Effect<void, GitCommandError>;
+    /**
+     * Drops the registration of this one worktree when its folder is gone, leaving
+     * every other registration alone. A locked one is kept.
+     */
+    readonly forgetMissingWorktree: (input: {
+      readonly cwd: string;
+      readonly path: string;
+    }) => Effect.Effect<void, GitCommandError>;
+    /**
+     * Whether `branch` can be checked out into a worktree made again. Git keeps a
+     * branch to one folder, and a folder that vanished still holds it. `force` is
+     * set only when every folder named for the branch is plainly gone; `inUseAt`
+     * is one that is there, locked or unreadable.
+     */
+    readonly branchCheckouts: (input: {
+      readonly cwd: string;
+      readonly branch: string;
+    }) => Effect.Effect<
+      { readonly force: boolean; readonly inUseAt: string | undefined },
+      GitCommandError
+    >;
     readonly pruneWorktrees: (input: {
       readonly cwd: string;
     }) => Effect.Effect<void, GitCommandError>;
@@ -234,6 +265,7 @@ export const make = Effect.gen(function* () {
   const gitManager = yield* GitManager.GitManager;
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
@@ -701,6 +733,9 @@ export const make = Effect.gen(function* () {
         );
       },
     ),
+    worktreeContents: Effect.fn("GitWorkflowService.worktreeContents")((input) =>
+      inspectWorktreeContents({ execute: git.execute, ...input }),
+    ),
     removeWorktree: Effect.fn("GitWorkflowService.removeWorktree")(function (input) {
       return ensureKnownWorkspace("GitWorkflowService.removeWorktree", input.cwd).pipe(
         Effect.andThen(
@@ -709,6 +744,41 @@ export const make = Effect.gen(function* () {
           ),
         ),
       );
+    }),
+    forgetMissingWorktree: Effect.fn("GitWorkflowService.forgetMissingWorktree")(function* (input) {
+      yield* ensureGitCommand("GitWorkflowService.forgetMissingWorktree", input.cwd);
+      // `worktree remove` would delete a folder that has come back.
+      if (yield* fileSystem.exists(input.path).pipe(Effect.orElseSucceed(() => true))) return;
+      // Git matches the registration by real path, so a symlinked folder above it
+      // needs the parent to be there.
+      yield* fileSystem
+        .makeDirectory(path.dirname(input.path), { recursive: true })
+        .pipe(Effect.ignore);
+      // Git refuses a path it does not know and a locked one; creating the
+      // worktree then reports what stands in the way.
+      yield* git.execute({
+        operation: "GitWorkflowService.forgetMissingWorktree",
+        cwd: input.cwd,
+        args: ["worktree", "remove", "--", input.path],
+        allowNonZeroExit: true,
+      });
+    }),
+    branchCheckouts: Effect.fn("GitWorkflowService.branchCheckouts")(function* (input) {
+      yield* ensureGitCommand("GitWorkflowService.branchCheckouts", input.cwd);
+      const listed = yield* git.execute({
+        operation: "GitWorkflowService.branchCheckouts",
+        cwd: input.cwd,
+        args: ["worktree", "list", "--porcelain", "-z"],
+      });
+      const folders = branchWorktrees(listed.stdout, input.branch);
+      for (const folder of folders) {
+        const gone = yield* fileSystem.stat(folder.path).pipe(
+          Effect.as(false),
+          Effect.catch((error) => Effect.succeed(error.reason._tag === "NotFound")),
+        );
+        if (folder.locked || !gone) return { force: false, inUseAt: folder.path };
+      }
+      return { force: folders.length > 0, inUseAt: undefined };
     }),
     pruneWorktrees: Effect.fn("GitWorkflowService.pruneWorktrees")(function (input) {
       return ensureGitCommand("GitWorkflowService.pruneWorktrees", input.cwd).pipe(

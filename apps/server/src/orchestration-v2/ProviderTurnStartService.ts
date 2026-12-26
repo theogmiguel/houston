@@ -69,6 +69,10 @@ import {
   restartCancelledBackgroundWorkNote,
 } from "./RestartBackgroundNote.ts";
 import { userFacingDispatchErrorMessage } from "./UserFacingErrors.ts";
+import {
+  recreatedWorktreeNotice,
+  type RecreatedFrom,
+} from "../houston/worktrees/recreatedWorktree.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -77,6 +81,17 @@ export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStart
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}
+
+class WorktreeBranchInUseError extends Schema.TaggedError<WorktreeBranchInUseError>()(
+  "WorktreeBranchInUseError",
+  { inUseAt: Schema.String },
+) {
+  override get message(): string {
+    return `Git has the branch checked out at '${this.inUseAt}'.`;
+  }
+}
+
+const isWorktreeBranchInUseError = Schema.is(WorktreeBranchInUseError);
 
 class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateError>()(
   "WorktreeRecreateError",
@@ -87,7 +102,8 @@ class WorktreeRecreateError extends Schema.TaggedError<WorktreeRecreateError>()(
   },
 ) {
   override get message(): string {
-    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.`;
+    const why = isWorktreeBranchInUseError(this.cause) ? ` ${this.cause.message}` : "";
+    return `Could not recreate the worktree for branch '${this.branch}' at ${this.worktreePath}.${why}`;
   }
 }
 
@@ -213,11 +229,18 @@ export const layer: Layer.Layer<
         readonly branch: string;
       }) {
         const { cwd, worktreePath, branch } = input;
-        yield* gitWorkflow.pruneWorktrees({ cwd });
+        yield* gitWorkflow.forgetMissingWorktree({ cwd, path: worktreePath });
         const localBranchNames = yield* gitWorkflow.listLocalBranchNames(cwd);
         if (localBranchNames.includes(branch)) {
-          yield* gitWorkflow.createWorktree({ cwd, refName: branch, path: worktreePath });
-          return;
+          const held = yield* gitWorkflow.branchCheckouts({ cwd, branch });
+          if (held.inUseAt !== undefined) {
+            return yield* new WorktreeBranchInUseError({ inUseAt: held.inUseAt });
+          }
+          yield* gitWorkflow.createWorktree(
+            { cwd, refName: branch, path: worktreePath },
+            { force: held.force },
+          );
+          return { kind: "branch" } satisfies RecreatedFrom;
         }
         // Push keeps the tracking ref current, so recovery reads it without fetching.
         const pushedRef = `refs/remotes/origin/${branch}`;
@@ -228,7 +251,7 @@ export const layer: Layer.Layer<
             newRefName: branch,
             path: worktreePath,
           });
-          return;
+          return { kind: "pushed" } satisfies RecreatedFrom;
         }
         const base = yield* resolveRecreateBase(cwd);
         if (base === null) {
@@ -241,6 +264,7 @@ export const layer: Layer.Layer<
           ...(base.baseRefName === undefined ? {} : { baseRefName: base.baseRefName }),
           path: worktreePath,
         });
+        return { kind: "base", baseRefName: base.baseRefName } satisfies RecreatedFrom;
       },
     );
 
@@ -731,6 +755,56 @@ export const layer: Layer.Layer<
               });
               return;
             }
+            // Written at once: a retry finds the folder there and would say nothing.
+            const commit = yield* gitWorkflow
+              .resolveCommit({ cwd: worktreePath, revision: "HEAD" })
+              .pipe(Effect.option);
+            const notice = recreatedWorktreeNotice({
+              branch,
+              from: recreateResult.success,
+              commitSha: Option.getOrUndefined(commit)?.commitSha,
+            });
+            const now = yield* DateTime.now;
+            yield* eventSink.write({
+              events: [
+                {
+                  id: yield* idAllocator.allocate.event({ threadId: projection.thread.id }),
+                  type: "turn-item.updated",
+                  threadId: projection.thread.id,
+                  runId: run.id,
+                  nodeId: rootNode.id,
+                  providerInstanceId: run.providerInstanceId,
+                  occurredAt: now,
+                  payload: {
+                    id: idAllocator.derive.runSignalTurnItem({
+                      runId: run.id,
+                      signal: "worktree-recreated",
+                    }),
+                    threadId: projection.thread.id,
+                    runId: run.id,
+                    nodeId: rootNode.id,
+                    providerThreadId: providerThread.id,
+                    providerTurnId: null,
+                    nativeItemRef: null,
+                    parentItemId: null,
+                    ordinal:
+                      Math.max(
+                        0,
+                        ...projection.turnItems
+                          .filter((item) => item.runId === run.id)
+                          .map((item) => item.ordinal),
+                      ) + 1,
+                    type: "system_notice",
+                    status: "completed",
+                    ...notice,
+                    level: "warning",
+                    startedAt: now,
+                    completedAt: now,
+                    updatedAt: now,
+                  },
+                },
+              ],
+            });
           }
         }
       }
