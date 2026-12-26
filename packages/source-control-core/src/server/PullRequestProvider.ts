@@ -489,6 +489,8 @@ export interface PullRequestProviderApi {
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
+      /** A merge is pinned to this commit by hosts whose API takes one. */
+      readonly expectedHeadSha?: string;
     },
   ) => Effect.Effect<ProviderChangeRequestSummary | void, PullRequestProviderError>;
 

@@ -550,7 +550,13 @@ export const make = Effect.gen(function* () {
               ...input,
               path: `${pullPath(input)}/merge`,
               method: "POST",
-              body: { Do: input.mergeMethod ?? "merge", delete_branch_after_merge: deleteBranch },
+              body: {
+                Do: input.mergeMethod ?? "merge",
+                delete_branch_after_merge: deleteBranch,
+                ...(input.expectedHeadSha === undefined
+                  ? {}
+                  : { head_commit_id: input.expectedHeadSha }),
+              },
             }).pipe(
               Effect.catchTags({
                 // Forgejo merges before deleting the branch, so a refused deletion still merged.

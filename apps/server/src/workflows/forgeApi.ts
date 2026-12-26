@@ -145,7 +145,11 @@ export const pullRequests = {
     action: Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[1],
     options?: Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[2],
   ) => {
-    checkOptions("pullRequests.act", options, ["mergeMethod"]);
+    checkOptions("pullRequests.act", options, [
+      "mergeMethod",
+      "expectedHeadSha",
+      "expectedBaseBranch",
+    ]);
     return forge("pull request", (all) => all.pullRequests.act(pullRequest, action, options));
   },
   /**

@@ -551,6 +551,7 @@ export class GitLabPullRequestCli extends Context.Service<
       readonly action: PullRequestAction;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly removeAgentCreditsOnMerge?: boolean;
+      readonly expectedHeadSha?: string;
     }) => Effect.Effect<ProviderChangeRequestSummary | void, GitLabPullRequestCliError>;
 
     readonly updateMergeRequest: (input: {
@@ -2471,7 +2472,11 @@ export const make = Effect.gen(function* () {
             yield* executeMr("rebase");
           }
           const refs = yield* getDiffRefs(input);
-          flags.push("--sha", refs.headSha);
+          // Our own rebase moves the head past the commit the user saw.
+          flags.push(
+            "--sha",
+            input.mergeMethod === "rebase" ? refs.headSha : (input.expectedHeadSha ?? refs.headSha),
+          );
           if (input.removeAgentCreditsOnMerge === true) {
             // Read after the SHA guard, so a push since then fails the merge instead of
             // merging commits whose credits these messages don't cover.
