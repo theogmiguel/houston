@@ -652,7 +652,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void>;
-    readonly interruptTurn?: Effect.Effect<void>;
+    readonly interruptTurn?: (
+      input: ProviderAdapter.ProviderAdapterV2InterruptInput,
+    ) => Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
     readonly spawnBeforeOpen?: boolean;
     readonly scopeCloseReached?: Deferred.Deferred<void>;
@@ -780,11 +782,11 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             })).pipe(Effect.as(threadInput.providerThread)),
           startTurn: () => options.startTurn ?? Effect.void,
           steerTurn: () => Effect.void,
-          interruptTurn: () =>
+          interruptTurn: (input) =>
             Ref.update(state, (current) => ({
               ...current,
               interruptCount: current.interruptCount + 1,
-            })).pipe(Effect.andThen(options.interruptTurn ?? Effect.void)),
+            })).pipe(Effect.andThen(options.interruptTurn?.(input) ?? Effect.void)),
           unloadThread: ({ providerThread }) =>
             (options.beforeUnload ?? Effect.void).pipe(
               Effect.andThen(
@@ -836,7 +838,9 @@ function layerTest(input: {
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void>;
-  readonly interruptTurn?: Effect.Effect<void>;
+  readonly interruptTurn?: (
+    input: ProviderAdapter.ProviderAdapterV2InterruptInput,
+  ) => Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
   readonly spawnBeforeOpen?: boolean;
   readonly scopeCloseReached?: Deferred.Deferred<void>;
@@ -2477,7 +2481,9 @@ it.effect("ProviderSessionManagerV2 gives up on a provider that never confirms a
       yield* TestClock.adjust(ProviderSessionManager.PROVIDER_INTERRUPT_TIMEOUT_MS);
       assert.equal((yield* Fiber.join(stopping))._tag, "ProviderAdapterInterruptTimeoutError");
     }).pipe(
-      Effect.provide(layerTest({ state, idleTimeoutMs: 60_000, interruptTurn: Effect.never })),
+      Effect.provide(
+        layerTest({ state, idleTimeoutMs: 60_000, interruptTurn: () => Effect.never }),
+      ),
     );
   }),
 );
@@ -4152,7 +4158,7 @@ const openRetryBudgetScenario = (state: Ref.Ref<TestProviderRuntimeState>, name:
     const offer = (event: ProviderAdapter.ProviderAdapterV2Event) =>
       Queue.offer(adapterQueue, event).pipe(Effect.andThen(Queue.take(published)));
     const retryItem = (input: {
-      readonly status: "running" | "completed" | "interrupted";
+      readonly status: "running" | "completed" | "failed" | "interrupted";
       readonly attempt: number;
       readonly failure: OrchestrationV2ProviderFailure;
       readonly updatedAt: DateTime.Utc;
@@ -4367,7 +4373,153 @@ it.effect("ProviderSessionManagerV2 fails a turn whose provider retries outlast 
         layerTest({
           state,
           idleTimeoutMs: 60 * 60_000,
-          interruptTurn: Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
+          interruptTurn: () => Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
+        }),
+      ),
+    );
+  }),
+);
+
+// The adapter classifies the failure when the budget stops the turn; its row and terminal stand.
+it.effect(
+  "ProviderSessionManagerV2 keeps the adapter's classified failure when the budget stops the turn",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const interrupted = yield* Deferred.make<void>();
+      const adapterFailure = makeProviderFailure({
+        message: "The provider rate-limited the request and the retry timed out.",
+        code: "responseStreamDisconnected",
+        class: "usage_limit",
+        retryable: false,
+        resetAt: "2033-05-19T07:20:00.000Z",
+      });
+      const effect = Effect.gen(function* () {
+        const scenario = yield* openRetryBudgetScenario(state, "retry-budget-adapter-classified");
+        yield* scenario.offer({
+          type: "turn_item.updated",
+          driver: CODEX_DRIVER,
+          turnItem: scenario.retryItem({
+            status: "running",
+            attempt: 1,
+            failure: transportRetryFailure,
+            updatedAt: scenario.now,
+          }),
+        });
+        yield* TestClock.adjust("9 minutes");
+        yield* TestClock.withLive(Effect.sleep("20 millis"));
+        assert.equal(yield* scenario.interruptCount, 0);
+        // The running row carried no reset, so the budget counts its 10 minutes, not reset + 10.
+        yield* TestClock.adjust("1 minute");
+        yield* TestClock.withLive(Deferred.await(interrupted).pipe(Effect.timeout("5 seconds")));
+        const events = yield* scenario.finish;
+        const retryRow = events.findLast(
+          (event) => event.type === "turn_item.updated" && event.turnItem.type === "error",
+        );
+        assert.deepInclude(retryRow?.type === "turn_item.updated" ? retryRow.turnItem : {}, {
+          status: "failed",
+          failure: adapterFailure,
+        });
+        const terminal = events.find((event) => event.type === "turn.terminal");
+        assert.deepEqual(
+          terminal?.type === "turn.terminal" ? terminal.failure : null,
+          adapterFailure,
+        );
+        assert.equal(yield* scenario.interruptCount, 1);
+      });
+
+      yield* effect.pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60 * 60_000,
+            // The adapter classifies its retry failure and ends the turn failed.
+            interruptTurn: (input) =>
+              Effect.gen(function* () {
+                const threadId = input.providerThread.appThreadId;
+                if (threadId === null) return;
+                yield* Deferred.succeed(interrupted, undefined);
+                const now = yield* DateTime.now;
+                yield* Queue.offer((yield* Ref.get(state)).eventQueues.values().next().value!, {
+                  type: "turn_item.updated",
+                  driver: CODEX_DRIVER,
+                  turnItem: makeProviderRetryTurnItem({
+                    driver: CODEX_DRIVER,
+                    threadId,
+                    runId: null,
+                    nodeId: null,
+                    providerThreadId: input.providerThread.id,
+                    providerTurnId: input.providerTurnId,
+                    itemOrdinal: 3,
+                    failure: adapterFailure,
+                    retry: { attempt: 2, maxAttempts: 10, retryDelayMs: null },
+                    status: "failed",
+                    startedAt: now,
+                    updatedAt: now,
+                  }),
+                });
+                yield* Queue.offer((yield* Ref.get(state)).eventQueues.values().next().value!, {
+                  type: "turn.terminal",
+                  driver: CODEX_DRIVER,
+                  providerThreadId: input.providerThread.id,
+                  providerTurnId: input.providerTurnId,
+                  runOrdinal: 1,
+                  failureItemOrdinal: 3,
+                  status: "failed",
+                  failure: adapterFailure,
+                  threadDisposition: "reusable",
+                });
+              }),
+          }),
+        ),
+      );
+    }),
+);
+
+// A retry row without a retryable flag is still budgeted: only an explicit false ends it.
+it.effect.each([
+  { name: "keeps a non-retryable failure", retryable: false },
+  { name: "budgets a failure with no retryable flag", retryable: null },
+] as const)("ProviderSessionManagerV2 $name when the budget passes", ({ retryable }) =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const interrupted = yield* Deferred.make<void>();
+    const effect = Effect.gen(function* () {
+      const scenario = yield* openRetryBudgetScenario(state, `retry-budget-retryable-${retryable}`);
+      const message = "The provider rate-limited the request and the retry timed out.";
+      const failure = { ...transportRetryFailure, message, retryable };
+      yield* scenario.offer({
+        type: "turn_item.updated",
+        driver: CODEX_DRIVER,
+        turnItem: scenario.retryItem({
+          status: "running",
+          attempt: 1,
+          failure,
+          updatedAt: scenario.now,
+        }),
+      });
+      yield* TestClock.adjust("10 minutes");
+      yield* TestClock.withLive(Deferred.await(interrupted).pipe(Effect.timeout("5 seconds")));
+      yield* scenario.endInterrupted(yield* DateTime.now);
+      const terminal = (yield* scenario.finish).find((event) => event.type === "turn.terminal");
+      assert.equal(
+        terminal?.type === "turn.terminal" && terminal.status === "failed"
+          ? terminal.failure.message
+          : null,
+        retryable === false
+          ? message
+          : `${message} The provider retried for 10 minutes without recovering; the retry limit is 10 minutes, so the turn was stopped.`,
+      );
+    });
+
+    yield* effect.pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerTest({
+          state,
+          idleTimeoutMs: 60 * 60_000,
+          interruptTurn: () => Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
         }),
       ),
     );
@@ -4478,7 +4630,7 @@ it.effect.each([
           layerTest({
             state,
             idleTimeoutMs: 2 * 60 * 60_000,
-            interruptTurn: Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
+            interruptTurn: () => Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
           }),
         ),
       );
@@ -4590,7 +4742,7 @@ it.effect(
           layerTest({
             state,
             idleTimeoutMs: 60 * 60_000,
-            interruptTurn: Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
+            interruptTurn: () => Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
           }),
         ),
       );

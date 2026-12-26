@@ -54,11 +54,12 @@ linking and the Environments map from pull requests 39426, 39445, 43017 and 4314
 30e7a1f84; the workspace icon picker from the project icon picker at d7f5fbed; the
 ownership lock check from pull request 50583 at d1739763; the bounded VCS status
 backlog from pull request 50772 at 190c60a9df; the delegated usage-limit recovery
-protections from pull request 47946 at 71469b0f; the Git status path reuse and empty
-untracked scan from pull requests 38707 and 36870 at d06eaff2f and 3cbc0a4f6; the
-local-status config handoff from pull request 40533 at 6247463bd; the missing pull
-request sync hold from pull request 17800 at 0dda98931; custom frontends from pull
-requests 51214, 51848 and 52471 at 0a3a3976b; their Appearance settings row and
+protections from pull request 47946 at 71469b0f; the stalled-429 classification and
+the Codex reset-text parser from pull request 54416 at 374996a8; the Git status path
+reuse and empty untracked scan from pull requests 38707 and 36870 at d06eaff2f and
+3cbc0a4f6; the local-status config handoff from pull request 40533 at 6247463bd; the
+missing pull request sync hold from pull request 17800 at 0dda98931; custom frontends from
+pull requests 51214, 51848 and 52471 at 0a3a3976b; their Appearance settings row and
 command palette entries from pull requests 51426 and 51722, the latter at 74e789756; the
 non-blocking .deb update install from pull request 46949 at f039a7b9be; the workflow
 engine, its contracts, run store, agent threads, CLI and tool from the workflows feature at
