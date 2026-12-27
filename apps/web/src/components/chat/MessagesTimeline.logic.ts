@@ -622,6 +622,8 @@ type MessagesTimelineRowContent =
       toolIcon?: WorkLogEntry["toolIcon"];
       /** Lines the group's file changes added and removed. */
       diffStat?: { readonly additions: number; readonly deletions: number };
+      /** The group's latest call failed. */
+      hasFailure: boolean;
     }
   | {
       kind: "turn-fold";
@@ -756,30 +758,29 @@ function sameFilePath(a: string, b: string): boolean {
 }
 
 /**
- * A visible read of a file (the last row of an expanded group, or a lone read row) directly
- * followed by that file's edit card: the read row takes the edit as its open-diff action and the
- * card is not drawn. Returns the replacement for the read's row, or null when the card stands on
- * its own.
+ * The rows of an opened group: a read directly followed by that file's edit takes the edit as its
+ * open-diff action, so the file is not drawn twice.
  */
-export function mergeFileChangeIntoRead(
-  previous: MessagesTimelineRow | undefined,
-  fileChange: WorkLogEntry,
-): Extract<MessagesTimelineRow, { kind: "work" }> | null {
-  if (previous?.kind !== "work") return null;
-  if (!previous.isExpandedToolGroup && previous.groupedEntries.length !== 1) return null;
-  const item = fileChange.structuredPayload;
-  if (item?.type !== "file_change") return null;
-  const read = previous.groupedEntries.at(-1);
-  if (read === undefined || toolGroupAction(read) !== "read") return null;
-  const readPaths = workEntryReadRawPaths(read);
-  if (readPaths.length !== 1 || !sameFilePath(readPaths[0]!, item.fileName)) return null;
-  return {
-    ...previous,
-    groupedEntries: [
-      ...previous.groupedEntries.slice(0, -1),
-      { ...read, mergedFileChange: fileChange },
-    ],
-  };
+function mergeEditsIntoReads(entries: ReadonlyArray<WorkLogEntry>): WorkLogEntry[] {
+  const merged: WorkLogEntry[] = [];
+  for (const entry of entries) {
+    const read = merged.at(-1);
+    const item = entry.structuredPayload;
+    if (
+      read !== undefined &&
+      read.mergedFileChange === undefined &&
+      item?.type === "file_change" &&
+      toolGroupAction(read) === "read"
+    ) {
+      const readPaths = workEntryReadRawPaths(read);
+      if (readPaths.length === 1 && sameFilePath(readPaths[0]!, item.fileName)) {
+        merged[merged.length - 1] = { ...read, mergedFileChange: entry };
+        continue;
+      }
+    }
+    merged.push(entry);
+  }
+  return merged;
 }
 
 /**
@@ -794,15 +795,6 @@ export function approvalDecision(entry: WorkLogEntry): "allowed" | "not_granted"
     : item.status === "cancelled"
       ? "not_granted"
       : null;
-}
-
-/** A named command, a failed call or your decision reads as its own step, never as part of a count. */
-function workEntryTakesOwnLine(entry: WorkLogEntry): boolean {
-  return (
-    commandName(entry) !== null ||
-    approvalDecision(entry) !== null ||
-    (workLogEntryIsToolLike(entry) && workEntryDisplayIndicatesToolFailure(entry))
-  );
 }
 
 function groupDiffStat(entries: ReadonlyArray<WorkLogEntry>) {
@@ -1244,24 +1236,6 @@ function failedTimelineRunIds(
     if (runId) failed.add(runId);
   }
   return failed;
-}
-
-/** Usage-limit pauses keep their tool groups; any other failure itemizes the run's work. */
-function itemizedFailedRunIds(
-  entries: ReadonlyArray<TimelineEntry>,
-  failedRunIds: ReadonlySet<RunId>,
-) {
-  const usageLimited = new Set<RunId>();
-  const otherFailures = new Set<RunId>();
-  for (const entry of entries) {
-    const item = timelineEntryFailedItem(entry);
-    if (item?.runId) {
-      (item.failure.class === "usage_limit" ? usageLimited : otherFailures).add(item.runId);
-    }
-  }
-  return new Set(
-    [...failedRunIds].filter((runId) => !usageLimited.has(runId) || otherFailures.has(runId)),
-  );
 }
 
 function deriveTurnFolds(input: {
@@ -1799,7 +1773,6 @@ export function deriveMessagesTimelineRows(input: {
   const nextRows: MessagesTimelineRow[] = [];
   const terminalAssistantMessageIds = deriveTerminalAssistantMessageIds(timelineEntries);
   const failedRunIds = failedTimelineRunIds(timelineEntries, input.latestRun ?? null);
-  const itemizedRunIds = itemizedFailedRunIds(timelineEntries, failedRunIds);
   const liveSubagentEntryIds = liveSubagentCardEntryIds(timelineEntries);
   const completeSupersededReplyIds = completeSupersededReplyEntryIds(timelineEntries);
   const supersededFoldsByAnchorEntryId = deriveSupersededAttemptFolds(
@@ -2193,10 +2166,6 @@ export function deriveMessagesTimelineRows(input: {
       continue;
     }
 
-    if (liveWorkEntryIds.has(timelineEntry.id)) {
-      continue;
-    }
-
     if (
       timelineEntry.kind === "work" &&
       timelineEntry.entry.sourceActivityKind === "context-compaction"
@@ -2249,14 +2218,14 @@ export function deriveMessagesTimelineRows(input: {
     if (timelineEntry.kind === "work") {
       if (
         isPendingApproval(timelineEntry.entry) ||
-        (timelineEntry.entry.runId != null && itemizedRunIds.has(timelineEntry.entry.runId)) ||
         (timelineEntry.entry.itemType === "error" &&
           timelineEntry.entry.toolLifecycleStatus === "failed") ||
         timelineEntry.entry.tone === "error" ||
         timelineEntry.entry.sourceActivityKind === "runtime.error" ||
         timelineEntry.entry.itemType === "system_notice" ||
         timelineEntry.entry.itemType === "notification" ||
-        timelineEntry.entry.questionAnswer !== undefined
+        timelineEntry.entry.questionAnswer !== undefined ||
+        approvalDecision(timelineEntry.entry) !== null
       ) {
         nextRows.push({
           kind: "work",
@@ -2268,14 +2237,9 @@ export function deriveMessagesTimelineRows(input: {
         });
         continue;
       }
-      if (timelineEntry.entry.itemType === "file_change") {
-        const merged = mergeFileChangeIntoRead(nextRows.at(-1), timelineEntry.entry);
-        if (merged !== null) {
-          nextRows[nextRows.length - 1] = merged;
-          continue;
-        }
-      }
-      const groupedEntries = [timelineEntry.entry];
+      // Everything the agent does between two messages is one group. A call still in flight keeps
+      // its place in it and shows on the live line until it settles.
+      const groupedEntries = liveWorkEntryIds.has(timelineEntry.id) ? [] : [timelineEntry.entry];
       let cursor = index + 1;
       while (cursor < timelineEntries.length) {
         const nextEntry = timelineEntries[cursor];
@@ -2291,11 +2255,7 @@ export function deriveMessagesTimelineRows(input: {
           nextEntry.entry.itemType === "notification" ||
           nextEntry.entry.questionAnswer !== undefined ||
           isPendingApproval(nextEntry.entry) ||
-          (nextEntry.entry.itemType === "file_change") !==
-            (timelineEntry.entry.itemType === "file_change") ||
-          workEntryTakesOwnLine(nextEntry.entry) ||
-          workEntryTakesOwnLine(timelineEntry.entry) ||
-          liveWorkEntryIds.has(nextEntry.id) ||
+          approvalDecision(nextEntry.entry) !== null ||
           collapsedEntryIds.has(nextEntry.id) ||
           collapsedSupersededEntryIds.has(nextEntry.id) ||
           foldsByAnchorEntryId.has(nextEntry.id) ||
@@ -2305,7 +2265,7 @@ export function deriveMessagesTimelineRows(input: {
         ) {
           break;
         }
-        groupedEntries.push(nextEntry.entry);
+        if (!liveWorkEntryIds.has(nextEntry.id)) groupedEntries.push(nextEntry.entry);
         cursor += 1;
       }
       const visibleGroupedEntries = groupedEntries.filter((entry) =>
@@ -2352,6 +2312,7 @@ export function deriveMessagesTimelineRows(input: {
           const singleEntry =
             visibleGroupedEntries.length === 1 ? (visibleGroupedEntries[0] ?? null) : null;
           const diffStat = groupDiffStat(visibleGroupedEntries);
+          const latestToolEntry = visibleGroupedEntries.findLast(workLogEntryIsToolLike);
           nextRows.push({
             kind: "work-toggle",
             id: `work-toggle:${timelineEntry.id}`,
@@ -2368,10 +2329,17 @@ export function deriveMessagesTimelineRows(input: {
             ...(groupToolSurface ? { toolSurface: groupToolSurface } : {}),
             ...(groupToolIcon ? { toolIcon: groupToolIcon } : {}),
             ...(diffStat ? { diffStat } : {}),
+            hasFailure:
+              latestToolEntry !== undefined &&
+              workEntryDisplayIndicatesToolFailure(latestToolEntry),
           });
           if (expanded) {
             nextRows.push(
-              expandedWorkGroupRow(groupId, timelineEntry.createdAt, visibleGroupedEntries),
+              expandedWorkGroupRow(
+                groupId,
+                timelineEntry.createdAt,
+                mergeEditsIntoReads(visibleGroupedEntries),
+              ),
             );
           }
         }
@@ -3082,7 +3050,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.toolSurface === bw.toolSurface &&
         Equal.equals(a.toolIcon, bw.toolIcon) &&
         a.diffStat?.additions === bw.diffStat?.additions &&
-        a.diffStat?.deletions === bw.diffStat?.deletions
+        a.diffStat?.deletions === bw.diffStat?.deletions &&
+        a.hasFailure === bw.hasFailure
       );
     }
 

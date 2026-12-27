@@ -1115,6 +1115,7 @@
   "Switched off": "Desativados",
   "Need an update": "Precisam de atualização",
   "{label}, selected": "{label}, selecionado",
+  "{label}, tool call failed": "{label}, chamada de ferramenta falhou",
   "Map of your machines": "Mapa das suas máquinas",
   "Arrow keys move between machines. Enter opens a machine's details, with its routes and links. Space selects a machine for linking several at once. Tab from an environment reaches its link button. Plus and minus zoom, zero fits the map.": "As setas navegam entre as máquinas. Enter abre os detalhes de uma máquina, com suas rotas e vínculos. Espaço seleciona uma máquina para vincular várias de uma vez. Tab a partir de um ambiente chega ao botão de vínculo. Mais e menos ajustam o zoom, zero ajusta o mapa à vista.",
   "Linked machines": "Máquinas vinculadas",

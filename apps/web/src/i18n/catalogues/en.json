@@ -1115,6 +1115,7 @@
   "Switched off": "Switched off",
   "Need an update": "Need an update",
   "{label}, selected": "{label}, selected",
+  "{label}, tool call failed": "{label}, tool call failed",
   "Map of your machines": "Map of your machines",
   "Arrow keys move between machines. Enter opens a machine's details, with its routes and links. Space selects a machine for linking several at once. Tab from an environment reaches its link button. Plus and minus zoom, zero fits the map.": "Arrow keys move between machines. Enter opens a machine's details, with its routes and links. Space selects a machine for linking several at once. Tab from an environment reaches its link button. Plus and minus zoom, zero fits the map.",
   "Linked machines": "Linked machines",
