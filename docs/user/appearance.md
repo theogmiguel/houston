@@ -1,8 +1,8 @@
 # Appearance, typography and chat
 
-**Settings ▸ App** controls how Houston looks, in its **Look** group. **More** under that group
+**Settings ▸ App** controls how Houston looks, in its **Look** section. **More** in that section
 opens the Look screen with the rest of the appearance settings. Composer settings are under
-**Writing** and diff settings under **Diffs**, on the same tab.
+**Writing** and diff settings under **Diffs**, in the same group.
 
 ## Themes
 
@@ -114,7 +114,7 @@ On macOS, **Three-finger swipe** moves one column, or one workspace up or down, 
 
 ## Privacy mode
 
-**Settings ▸ App ▸ Window ▸ More ▸ Privacy mode** hides personal data on screen, for recording or sharing
+**Settings ▸ App ▸ Window ▸ Privacy mode** hides personal data on screen, for recording or sharing
 your screen. While it is on, a **Privacy on** pill with a red dot sits next to the Houston name at
 the top of the sidebar, or next to the sidebar button when the sidebar is closed, and never covers a
 page header; click it to turn privacy mode off. The shortcut `Ctrl+Alt+Shift+P` toggles it too, and the setting

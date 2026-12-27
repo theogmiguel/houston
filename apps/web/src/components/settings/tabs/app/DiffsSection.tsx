@@ -9,7 +9,6 @@ import { SettingResetButton } from "../../settingsLayout";
 import { PullRequestLinksOpenInAppSetting } from "../../IntegrationsSettings";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
-import { MoreRows } from "../../shell/MoreRows";
 
 const DIFF_LAYOUT_LABELS: Record<DiffLayout, string> = {
   stacked: "Stacked",
@@ -217,19 +216,10 @@ export function DiffsSection() {
     <TabSection id="diffs">
       <DiffLayoutRow />
       <HideWhitespaceRow />
-      <MoreRows
-        targetIds={[
-          "diff-color-scheme",
-          "default-diff-file-state",
-          "proactive-panels",
-          "pull-request-links-open-in-app",
-        ]}
-      >
-        <DiffColorsSettingsRow />
-        <DiffFileStateRow />
-        <ProactivePanelsRow />
-        <PullRequestLinksOpenInAppSetting />
-      </MoreRows>
+      <DiffColorsSettingsRow />
+      <DiffFileStateRow />
+      <ProactivePanelsRow />
+      <PullRequestLinksOpenInAppSetting />
     </TabSection>
   );
 }

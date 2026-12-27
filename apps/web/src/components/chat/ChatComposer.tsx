@@ -330,9 +330,7 @@ import { bannerTrayLines } from "./composerTrayLines";
 import { ComposerAddMenu } from "./ComposerAddMenu";
 import { ComposerApprovalContent } from "./ComposerApprovalCard";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
-import {
-  COMPOSER_DROP_TARGET_CLS,
-} from "../ui/composer-anatomy-recipes";
+import { COMPOSER_DROP_TARGET_CLS } from "../ui/composer-anatomy-recipes";
 import { ComposerTray, ComposerTrayRow, type TrayLine } from "../ui/composer-tray";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
 import { composerCommandKeyHandler } from "./composerCommandKey";

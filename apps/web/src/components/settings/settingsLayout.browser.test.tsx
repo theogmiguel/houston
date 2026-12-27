@@ -8,7 +8,7 @@ import { render } from "../../../test/render";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 
 describe("SettingsPageContainer", () => {
-  it("opens an inner screen with a way back to its tab and the screen's title", async () => {
+  it("opens an inner screen with a way back to its section and the screen's title", async () => {
     await page.viewport(1280, 800);
     await using screen = await render(
       <SettingsPageContainer>
@@ -17,7 +17,7 @@ describe("SettingsPageContainer", () => {
       { router: "/settings/keybindings" },
     );
 
-    await expect.element(screen.getByRole("link", { name: "App" })).toBeVisible();
+    await expect.element(screen.getByRole("link", { name: "Shortcuts" })).toBeVisible();
     await expect
       .element(screen.getByRole("heading", { level: 2, name: "Keybindings" }))
       .toBeVisible();

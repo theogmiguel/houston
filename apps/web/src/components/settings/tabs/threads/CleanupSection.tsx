@@ -15,7 +15,6 @@ import { WorktreeCleanupRows } from "../../StorageSettings";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 import { LinkRow } from "../../shell/LinkRow";
-import { MoreRows } from "../../shell/MoreRows";
 import { DaysSelect } from "./DaysSelect";
 import { ToggleValue } from "./ValueSelect";
 
@@ -143,9 +142,7 @@ export function CleanupSection() {
         </>
       ) : null}
       <WorktreeCleanupRows part="keep-when" />
-      <MoreRows targetIds={["storage-worktrees"]}>
-        <WorktreeCleanupRows part="rules" />
-      </MoreRows>
+      <WorktreeCleanupRows part="rules" />
       <LinkRow label="Archived threads" to="/settings/archived" projectVisible />
       <LinkRow label="Storage" to="/settings/storage" />
     </TabSection>

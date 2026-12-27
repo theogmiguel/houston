@@ -1,15 +1,16 @@
 # Settings
 
-Settings has three tabs, **Threads**, **App** and **Connections**. Each tab is one page of
-groups, listed in a sidebar, and some rows open a screen of their own.
+The sidebar in Settings lists every section in three groups, **Threads**, **App** and
+**Connections**. Click a section to open its page; some rows open a screen of their own. In a
+narrow window the list is behind **Sections**.
 
-| Tab         | Groups                                                                               |
+| Group       | Sections                                                                             |
 | ----------- | ------------------------------------------------------------------------------------ |
 | Threads     | New threads, While running, Notifications, Commits and merging, Cleanup, Automations |
 | App         | Window, Look, Shortcuts, Terminal, Writing, Diffs, Browser, Labs                     |
 | Connections | Agents, Tools, Local models, Machines, Devices, Task sources, Access, Secrets        |
 
-The search field at the top finds a group or a single setting by name. `Esc` clears an active
+The search field at the top finds a section or a single setting by name. `Esc` clears an active
 search. Token totals, costs and provider limits are on the separate **Usage** screen; see
 [Usage](usage.md).
 
@@ -23,9 +24,10 @@ search. Token totals, costs and provider limits are on the separate **Usage** sc
   second press.
 - **Ask before** — ask before unpinning, archiving or deleting a thread.
 - **Language** and **Time format**.
+- **Privacy mode** and **Restore device defaults**.
 
-**More** has **Privacy mode** and **Restore device defaults**, and the group links to **About** and
-**Diagnostics**. Project grouping and order are on the Look screen, under **Look ▸ More**.
+It links to **About** and **Diagnostics**. Project grouping and order are on the Look screen,
+under **Look ▸ More**.
 Notifications are under **Settings ▸ Threads ▸ Notifications**; see
 [Notifications](notifications.md).
 
@@ -35,7 +37,7 @@ Notifications are under **Settings ▸ Threads ▸ Notifications**; see
 (default) and Português (Brasil). The change applies at once, is saved on this device and
 survives a restart. **Restore device defaults** returns it to English.
 
-In Settings, the three tabs, the agent screen, the Look screen and the theme gallery are
+In Settings, the sections, the agent screen, the Look screen and the theme gallery are
 translated, as are the titles of every other screen and the whole of Usage. Settings search
 matches either the translated or the English name. The thread view and timeline, the composer
 and its pickers, the sidebar and workspaces, the command palette, thread and workspace context
@@ -68,8 +70,8 @@ imported; VS Code theme files can be imported. See [Appearance](appearance.md).
 
 ## Writing
 
-**Settings ▸ App ▸ Writing** has the send shortcut, **Format text as you type** and, under
-**More**, whether skills appear in the `/` menu and **Comment button on selection**.
+**Settings ▸ App ▸ Writing** has the send shortcut, **Format text as you type**, whether skills
+appear in the `/` menu and **Comment button on selection**.
 
 **Comment button on selection** (on by default) shows the floating comment button when you
 select text in a response. Turn it off to make a selection ordinary: no button appears, and
@@ -110,8 +112,8 @@ when the platform exposes it, and chooses the capture sound, flash and animation
 
 **Settings ▸ Connections ▸ Agents** lists each agent. Press its name to open it. Add and
 configure providers, sign in or out, install updates, set binary paths, config
-directories, environment variables and models, and set the provider health check interval (under
-**more** in the Agents table). Each provider shows its readiness and one action to resolve it. See
+directories, environment variables and models, and set the provider health check interval below
+the agents. Each provider shows its readiness and one action to resolve it. See
 [Install](install.md#providers) and [Agent status](agent-status.md).
 
 When Houston starts and finds Pi or OpenCode on the machine's `PATH` without an instance of
@@ -163,8 +165,11 @@ machine. See [Local models](local-models.md).
 
 **Settings ▸ Threads ▸ New threads** has the default model, the model to use when it cannot run,
 default permissions (**Access**), **Work in** (local checkout or new worktree), **Start worktrees
-from**, and the agent tools. **More** has submodules, the worktree location, branch naming,
-automatic pull, the add-project base directory and host-folder clone layout.
+from**, the agent tools, submodules, the worktree location, branch naming, automatic pull, the
+add-project base directory and host-folder clone layout.
+
+**Applies to**, under the title, chooses the project and machine a page changes. The project is
+offered only in sections a project can change, and is remembered while you visit the others.
 
 **While running** has what a message sent mid-turn does, usage limits, holding sub-agents,
 idle agents, memory, response streaming and restarts. **Commits and merging** has the merge

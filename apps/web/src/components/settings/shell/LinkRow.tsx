@@ -1,5 +1,5 @@
 import { Link, type LinkProps } from "@tanstack/react-router";
-import { ChevronRightIcon, type LucideIcon } from "lucide-react";
+import { ChevronRightIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useT } from "../../../i18n/useT";
@@ -11,7 +11,6 @@ export function LinkRow({
   id,
   label,
   value,
-  icon: Icon,
   to,
   search,
   hash,
@@ -20,7 +19,6 @@ export function LinkRow({
   readonly id?: string;
   readonly label: ReactNode;
   readonly value?: ReactNode;
-  readonly icon?: LucideIcon;
   readonly to: NonNullable<LinkProps["to"]>;
   readonly search?: LinkProps["search"];
   readonly hash?: string;
@@ -42,7 +40,6 @@ export function LinkRow({
       data-slot="settings-row"
       className="flex min-h-11 items-center gap-3 px-4 py-2 text-body outline-none hover:bg-hover/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
     >
-      {Icon ? <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" /> : null}
       <span className="min-w-0 flex-1 truncate">
         {typeof label === "string" ? t(label) : label}
       </span>

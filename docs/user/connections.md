@@ -1,9 +1,9 @@
 # Environments and task sources
 
-## The Connections tab
+## Connections in Settings
 
-**Settings ▸ Connections** shows what Houston is connected to, one column per machine. **Agents**,
-**Tools** and **Local models** each list a row per connection, and each cell says what that
+**Settings ▸ Connections** shows what Houston is connected to. **Agents**, **Tools** and **Local
+models** each list a row per connection with one column per machine, and each cell says what that
 machine answers: **Ready**, or what is left to do (**Sign in**, **Update**, **Install**, **Add**,
 **Copy here**). Pressing a cell does it for that machine, or opens the screen where it is done.
 A cell reads **Off**, **Checking**, **Unsupported** or an error when that is what the server
@@ -11,11 +11,11 @@ reports. An offline machine offers **Reconnect** and its cells read **Unknown**.
 
 **Add connection** adds an agent, MCP server, inference server, source control account, issue
 tracker, machine, device source, task source or secret provider. **Machines**, **Devices**,
-**Task sources**, **Access** and **Secrets** below the tables open their own screens.
+**Task sources**, **Access** and **Secrets** have pages of their own in the same list.
 
 Press an agent's name to open it. The two names in the title switch the agent and the machine,
 and **Add account** adds another instance of the same agent. Update checks, automatic updates,
-the health check interval and usage providers are under **more** in the Agents table.
+the health check interval and usage providers are under the agents on the same page.
 
 Houston runs threads on a **server**. The app attaches to the server for its channel on
 this machine, and can also reach servers on other machines as **environments**.
