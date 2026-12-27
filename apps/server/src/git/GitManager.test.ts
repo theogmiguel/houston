@@ -1512,9 +1512,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       yield* runGit(repoDir, ["push", "-u", "origin", "feature/idle-broadcast"]);
       const gitCommands: string[] = [];
       const { manager } = yield* makeManager({ gitCommands });
-      // The local refresh after the remote read is the tick's last Git read. TestClock does not
-      // wait for real subprocesses, so the tick signals there instead.
-      const localReadSignal = yield* Ref.make(yield* Deferred.make<void>());
+      // TestClock does not wait for real subprocesses, so the remote read signals the tick end.
+      const remoteReadSignal = yield* Ref.make(yield* Deferred.make<void>());
+      const localStatusCalls = yield* Ref.make(0);
       const signalManager = {
         ...manager,
         localStatus: (
@@ -1523,9 +1523,16 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         ) =>
           manager
             .localStatus(input, options)
+            .pipe(Effect.tap(() => Ref.update(localStatusCalls, (count) => count + 1))),
+        remoteStatus: (
+          input: Parameters<typeof manager.remoteStatus>[0],
+          options?: Parameters<typeof manager.remoteStatus>[1],
+        ) =>
+          manager
+            .remoteStatus(input, options)
             .pipe(
               Effect.tap(() =>
-                Ref.get(localReadSignal).pipe(
+                Ref.get(remoteReadSignal).pipe(
                   Effect.flatMap((signal) => Deferred.succeed(signal, undefined)),
                 ),
               ),
@@ -1537,7 +1544,9 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
             GitWorkflowService.layer.pipe(
               Layer.provide(Layer.succeed(GitManager.GitManager, signalManager)),
               Layer.provide(
-                Layer.mock(KnownWorkspaces.KnownWorkspaces)({ assertContains: () => Effect.void }),
+                Layer.mock(KnownWorkspaces.KnownWorkspaces)({
+                  assertContains: () => Effect.void,
+                }),
               ),
               Layer.provide(
                 VcsDriverRegistry.layer.pipe(
@@ -1565,18 +1574,21 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
         Effect.forkScoped({ startImmediately: true }),
       );
       yield* Deferred.await(subscribed);
-      // Let the poller register its first sleep before the clock moves.
+      // Let the poller register its first sleep before the clock moves, then measure only polls.
       yield* TestClock.adjust(Duration.zero);
+      yield* Ref.set(localStatusCalls, 0);
 
       // Each poll runs with the clock moved, so the 1 s and 5 s caches have expired and the
       // retained config listing is not carried over.
       const tick = () =>
         Effect.gen(function* () {
           const signal = yield* Deferred.make<void>();
-          yield* Ref.set(localReadSignal, signal);
+          yield* Ref.set(remoteReadSignal, signal);
           gitCommands.length = 0;
           yield* TestClock.adjust("30 seconds");
           yield* Deferred.await(signal);
+          // An idle poll with unchanged refs must not read local status again.
+          expect(yield* Ref.get(localStatusCalls)).toBe(0);
           return gitCommands.length;
         });
 
@@ -1587,12 +1599,12 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       console.info(`broadcaster idle tick: ${first}: ${gitCommands.join("; ")}`);
       expect(gitCommands.filter((args) => args === "config --list -z")).toHaveLength(1);
       expect(gitCommands.filter((args) => args === "symbolic-ref --quiet HEAD")).toHaveLength(0);
-      expect(first + FETCH_PROCESSES_PER_TICK).toBeLessThanOrEqual(12);
+      expect(first + FETCH_PROCESSES_PER_TICK).toBeLessThanOrEqual(6);
 
       const second = yield* tick();
       const third = yield* tick();
       console.info(`broadcaster idle minute: ${second + third}`);
-      expect(second + third + 2 * FETCH_PROCESSES_PER_TICK).toBeLessThanOrEqual(24);
+      expect(second + third + 2 * FETCH_PROCESSES_PER_TICK).toBeLessThanOrEqual(12);
     }),
   );
 

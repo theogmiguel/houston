@@ -108,6 +108,8 @@ export interface GitRemoteStatusOptions extends GitVcsDriver.GitRemoteStatusOpti
 // branch-switch guard without a second symbolic-ref read. The wire shape does not carry it.
 export interface GitRemoteStatusResult extends VcsStatusRemoteResult {
   readonly branch?: string | null;
+  /** This status read ran a fetch that updated at least one ref. */
+  readonly refsChanged?: boolean;
 }
 
 export type GitBranchPullRequest = NonNullable<VcsStatusResult["pr"]> & {
@@ -1806,6 +1808,7 @@ export const make = Effect.gen(function* () {
       pr,
       // Internal: the broadcaster tags the remote part with it; the wire shape has no branch.
       branch: details.branch,
+      ...(details.refsChanged === true ? { refsChanged: true } : {}),
     } satisfies GitRemoteStatusResult;
   });
   const remoteStatusResultCache = yield* Cache.makeWith((cwd: string) => readRemoteStatus(cwd), {

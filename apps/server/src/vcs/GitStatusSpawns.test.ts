@@ -1,15 +1,27 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import type {
+  GitCommandError,
+  VcsStatusLocalResult,
+  VcsStatusRemoteResult,
+} from "@houston-app/contracts";
 import { assert, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../config.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
+import * as VcsStatusBroadcaster from "./VcsStatusBroadcaster.ts";
 
 // Local status runs after every turn and on every poll; each Windows git process costs about
 // 60 ms. Warm means the repository paths, default branch and remote caches are filled. One
@@ -79,6 +91,72 @@ const localStatus = (cwd: string) =>
     });
   });
 
+const makeBroadcasterLayer = (
+  spawns: Array<ReadonlyArray<string>>,
+  hooks: {
+    readonly localStatus: (input: {
+      readonly cwd: string;
+    }) => Effect.Effect<VcsStatusLocalResult, GitCommandError, GitVcsDriver.GitVcsDriver>;
+    readonly remoteStatus: (cwd: string) => Effect.Effect<VcsStatusRemoteResult | null, never>;
+  },
+) => {
+  const driverLayer = makeLayer(spawns);
+  const workflowLayer = Layer.effect(
+    GitWorkflowService.GitWorkflowService,
+    Effect.gen(function* () {
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const service = {
+        localStatus: (input: { readonly cwd: string }) =>
+          Effect.provideService(hooks.localStatus(input), GitVcsDriver.GitVcsDriver, driver),
+        currentBranch: () => Effect.succeed("feature"),
+        remoteStatus: () => hooks.remoteStatus("feature"),
+        invalidateLocalStatus: () => Effect.void,
+        invalidateRemoteStatus: () => Effect.void,
+        invalidateStatus: () => Effect.void,
+      } as unknown as GitWorkflowService.GitWorkflowService["Service"];
+      return GitWorkflowService.GitWorkflowService.of(service);
+    }),
+  ).pipe(Layer.provide(driverLayer));
+  return VcsStatusBroadcaster.layer.pipe(
+    Layer.provide(workflowLayer),
+    Layer.provide(
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(true),
+      }),
+    ),
+    Layer.provideMerge(driverLayer),
+  );
+};
+
+const readLocalStatusFromDriver = (
+  cwd: string,
+): Effect.Effect<VcsStatusLocalResult, GitCommandError, GitVcsDriver.GitVcsDriver> =>
+  Effect.gen(function* () {
+    const driver = yield* GitVcsDriver.GitVcsDriver;
+    const details = yield* driver.statusDetailsLocal(cwd, {
+      includeDivergence: false,
+      includeBranchChanges: true,
+    });
+    return {
+      isRepo: details.isRepo,
+      hasPrimaryRemote: details.hasOriginRemote,
+      isDefaultRef: details.isDefaultBranch,
+      refName: details.branch,
+      hasWorkingTreeChanges: details.hasWorkingTreeChanges,
+      workingTree: details.workingTree,
+      ...(details.branchChanges ? { branchChanges: details.branchChanges } : {}),
+      ...(details.pausedOperation ? { pausedOperation: details.pausedOperation } : {}),
+    } satisfies VcsStatusLocalResult;
+  });
+
+const featureRemoteStatus = (): VcsStatusRemoteResult & { readonly branch: string } => ({
+  hasUpstream: true,
+  aheadCount: 0,
+  behindCount: 0,
+  pr: null,
+  branch: "feature",
+});
+
 it.effect("refreshes a feature branch's local status within its git budget", () => {
   const spawns: Array<ReadonlyArray<string>> = [];
   return Effect.gen(function* () {
@@ -111,6 +189,116 @@ it.effect("refreshes a feature branch's local status within its git budget", () 
       `local status read config ${spawns.filter((args) => args[0] === "config").length} times`,
     );
   }).pipe(Effect.scoped, Effect.provide(makeLayer(spawns)));
+});
+
+it.effect("an idle remote poll reuses local status without extra git spawns", () => {
+  const spawns: Array<ReadonlyArray<string>> = [];
+  return Effect.gen(function* () {
+    const polled = yield* Deferred.make<void>();
+    let localStatusCalls = 0;
+    let remoteStatusCalls = 0;
+    const layer = makeBroadcasterLayer(spawns, {
+      localStatus: (input) =>
+        Effect.suspend(() => {
+          localStatusCalls += 1;
+          return readLocalStatusFromDriver(input.cwd);
+        }),
+      remoteStatus: () =>
+        Effect.suspend(() => {
+          remoteStatusCalls += 1;
+          return remoteStatusCalls === 2
+            ? Deferred.succeed(polled, undefined).pipe(Effect.as(featureRemoteStatus()))
+            : Effect.succeed(featureRemoteStatus());
+        }),
+    });
+    return yield* Effect.gen(function* () {
+      const cwd = yield* makeFeatureBranch("feature");
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      yield* broadcaster.getStatus({ cwd });
+      assert.equal(localStatusCalls, 1);
+      assert.equal(remoteStatusCalls, 1);
+      const subscribed = yield* Deferred.make<void>();
+      yield* broadcaster.streamStatus({ cwd }).pipe(
+        Stream.runForEach((event) =>
+          event._tag === "snapshot" ? Deferred.succeed(subscribed, undefined) : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(subscribed);
+      spawns.length = 0;
+      yield* TestClock.adjust("30 seconds");
+      yield* Deferred.await(polled);
+
+      assert.equal(localStatusCalls, 1);
+      assert.equal(remoteStatusCalls, 2);
+      assert.deepEqual(spawns, []);
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
+});
+
+it.effect("overlapping wake refreshes share one local read and its git spawns", () => {
+  const spawns: Array<ReadonlyArray<string>> = [];
+  return Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let localStatusCalls = 0;
+    let remoteStatusCalls = 0;
+    const layer = makeBroadcasterLayer(spawns, {
+      localStatus: (input) =>
+        Effect.suspend(() => {
+          localStatusCalls += 1;
+          return readLocalStatusFromDriver(input.cwd);
+        }),
+      remoteStatus: () =>
+        Effect.suspend(() => {
+          remoteStatusCalls += 1;
+          if (remoteStatusCalls !== 2) return Effect.succeed(featureRemoteStatus());
+          return Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.as(featureRemoteStatus()),
+          );
+        }),
+    });
+    return yield* Effect.gen(function* () {
+      const cwd = yield* makeFeatureBranch("feature");
+      const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+      yield* broadcaster.getStatus({ cwd });
+      assert.equal(localStatusCalls, 1);
+      assert.equal(remoteStatusCalls, 1);
+
+      spawns.length = 0;
+      const first = yield* broadcaster
+        .refreshStatus(cwd)
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Deferred.await(started);
+      const second = yield* broadcaster
+        .refreshStatus(cwd)
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      const third = yield* broadcaster
+        .refreshStatus(cwd)
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(release, undefined);
+      yield* Effect.all([Fiber.join(first), Fiber.join(second), Fiber.join(third)]);
+
+      assert.equal(localStatusCalls, 2);
+      assert.equal(remoteStatusCalls, 2);
+      assert.isAtMost(
+        spawns.length,
+        WARM_FEATURE_BRANCH_STATUS_GIT_BUDGET,
+        `wake refresh started ${spawns.length} git processes: ${spawns
+          .map((args) => args.join(" "))
+          .join("; ")}`,
+      );
+      assert.deepEqual(
+        spawns.filter((args) => args[0] === "rev-parse"),
+        [],
+        `wake refresh re-resolved repository paths: ${spawns
+          .map((args) => args.join(" "))
+          .join("; ")}`,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
 });
 
 it.effect.each([

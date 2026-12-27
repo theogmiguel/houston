@@ -1,4 +1,5 @@
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -34,6 +35,9 @@ import * as ServerSettings from "../serverSettings.ts";
 
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
+// Pane reveals and post-action refreshes arrive back to back; a refresh that finished within this
+// window already reflects every request in the burst.
+const VCS_STATUS_REFRESH_REUSE_WINDOW = Duration.millis(500);
 // Eight fetch loops at the 30s interval keep a project's repositories refreshed without opening a
 // remote read more often than once per four seconds on average.
 const VCS_STATUS_MAX_REMOTE_POLLERS = 8;
@@ -229,6 +233,23 @@ interface ActiveRemotePoller {
   readonly demandCwds: Ref.Ref<ReadonlyMap<string, number>>;
 }
 
+type RemoteStatusValue = VcsStatusRemoteResult & {
+  readonly branch?: string | null;
+  readonly refsChanged?: boolean;
+};
+
+interface RemoteStatusRead {
+  readonly remote: CachedRemoteStatus | null;
+  readonly refsChanged: boolean;
+  readonly localRefreshed: boolean;
+}
+
+function stripRemoteReadMetadata(value: RemoteStatusValue): VcsStatusRemoteResult {
+  if (value.refsChanged === undefined) return value;
+  const { refsChanged: _refsChanged, ...rest } = value;
+  return rest;
+}
+
 export class VcsAutomaticFetchInterval extends Context.Reference<Effect.Effect<Duration.Duration>>(
   "houston/vcs/VcsAutomaticFetchInterval",
   { defaultValue: () => Effect.succeed(DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL) },
@@ -307,7 +328,7 @@ export class VcsStatusBroadcaster extends Context.Service<
     ) => Effect.Effect<VcsStatusLocalResult, GitManagerServiceError>;
     readonly refreshStatus: (
       cwd: string,
-      options?: { readonly localOnly?: boolean },
+      options?: { readonly localOnly?: boolean; readonly force?: boolean },
     ) => Effect.Effect<VcsStatusResult, GitManagerServiceError>;
     readonly refreshPullRequestStatus: (
       cwd: string,
@@ -353,6 +374,17 @@ export const make = Effect.gen(function* () {
   const remoteWriteLocks = yield* KeyedLock.make<string>();
   const withRemoteWriteLock = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
     remoteWriteLocks.withLock(cwd, effect);
+  const refreshStatusLocks = yield* KeyedLock.make<string>();
+  const refreshStatusKey = (cwd: string, localOnly: boolean) =>
+    `${cwd}\0${localOnly ? "local" : "full"}`;
+  const recentRefreshResults = new Map<
+    string,
+    { readonly completedAt: number; readonly result: VcsStatusResult }
+  >();
+  const clearRecentRefreshResults = (cwd: string) => {
+    recentRefreshResults.delete(refreshStatusKey(cwd, false));
+    recentRefreshResults.delete(refreshStatusKey(cwd, true));
+  };
   const pollersRef = yield* SynchronizedRef.make(new Map<string, ActiveRemotePoller>());
   const pollerLimit = yield* VcsStatusRemotePollerLimit;
   // Repositories that wanted a remote poller while the limit was reached, with the count at the
@@ -412,6 +444,7 @@ export const make = Effect.gen(function* () {
           event: { _tag: "localUpdated", local },
         });
       }
+      if (localChanged || branchChanged || remoteCleared) clearRecentRefreshResults(cwd);
       return local;
     },
   );
@@ -432,6 +465,7 @@ export const make = Effect.gen(function* () {
           event: { _tag: "remoteUpdated", remote: value },
         });
       }
+      if (changed) clearRecentRefreshResults(cwd);
       return value;
     },
   );
@@ -479,8 +513,13 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const latest = yield* getCachedStatus(cwd);
         const refreshUpstream = !Duration.isZero(yield* automaticFetchInterval);
-        const remote = latest?.remote ?? (yield* readRemoteStatus(cwd, { refreshUpstream }));
-        yield* updateCachedRemoteStatus(cwd, remote);
+        const remoteRead = latest?.remote
+          ? null
+          : yield* readRemoteStatus(cwd, { refreshUpstream });
+        if (remoteRead !== null && remoteRead.refsChanged && !remoteRead.localRefreshed) {
+          yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
+        }
+        yield* updateCachedRemoteStatus(cwd, latest?.remote ?? remoteRead?.remote ?? null);
         const parts = yield* getStatusParts(cwd);
         return mergeGitStatusParts(parts.local, parts.remote);
       }),
@@ -518,29 +557,43 @@ export const make = Effect.gen(function* () {
     "VcsStatusBroadcaster.refreshLocalStatus",
   )(function* (rawCwd) {
     const cwd = yield* withFileSystem(normalizeCwd(rawCwd));
+    clearRecentRefreshResults(cwd);
     return yield* refreshLocalStatusCore(cwd);
   });
 
   const readRemoteStatus = Effect.fn("VcsStatusBroadcaster.readRemoteStatus")(function* (
     cwd: string,
     options?: Parameters<GitWorkflowService.GitWorkflowService["Service"]["remoteStatus"]>[1],
-  ) {
+  ): Effect.fn.Return<RemoteStatusRead, GitManagerServiceError> {
     // GitManager's remote TTL cache is keyed by cwd, not the checked-out branch.
     yield* workflow.invalidateRemoteStatus(cwd);
     const value = yield* workflow.remoteStatus({ cwd }, options);
+    const result = value as RemoteStatusValue | null;
+    const refsChanged = result?.refsChanged === true;
+    const remoteValue = result === null ? null : stripRemoteReadMetadata(result);
     // The remote read reports the branch it saw; tests' workflow fakes may omit it.
-    const branch = value?.branch !== undefined ? value.branch : yield* workflow.currentBranch(cwd);
+    const branch =
+      result?.branch !== undefined ? result.branch : yield* workflow.currentBranch(cwd);
     // Read after the remote read: a concurrent local refresh may have moved the checkout.
     const cached = yield* getCachedStatus(cwd);
+    let localRefreshed = false;
     if (branch !== null && cached?.local != null && cached.local.value.refName !== branch) {
       // The checkout moved outside a turn: publish the new branch's remote part in this tick,
       // not one poll later, once the local read agrees with what the remote read saw. A remote
       // read that already saw the previous branch keeps that branch's own part until the next
       // local refresh; the pair is never mixed, so the display is at most one refresh late.
       const local = yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
-      if (local.refName !== branch) return null;
+      localRefreshed = true;
+      if (local.refName !== branch) return { remote: null, refsChanged, localRefreshed };
     }
-    return branch === null ? null : { branch, value, fingerprint: fingerprintStatusPart(value) };
+    return {
+      remote:
+        branch === null
+          ? null
+          : { branch, value: remoteValue, fingerprint: fingerprintStatusPart(remoteValue) },
+      refsChanged,
+      localRefreshed,
+    };
   });
 
   const maybeAutoPull = Effect.fn("VcsStatusBroadcaster.maybeAutoPull")(function* (
@@ -579,7 +632,7 @@ export const make = Effect.gen(function* () {
       yield* workflow.invalidateStatus(cwd);
       yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
       const refreshedRemote = yield* readRemoteStatus(cwd, { refreshUpstream: false });
-      yield* updateCachedRemoteStatus(cwd, refreshedRemote, { publish: true });
+      yield* updateCachedRemoteStatus(cwd, refreshedRemote.remote, { publish: true });
       return yield* getStatusParts(cwd);
     }).pipe(
       Effect.catch((error) =>
@@ -609,15 +662,23 @@ export const make = Effect.gen(function* () {
     return yield* withRemoteWriteLock(
       cwd,
       Effect.gen(function* () {
-        const remoteRead = yield* readRemoteStatus(cwd, options);
+        const read = yield* readRemoteStatus(cwd, options);
         const pulled =
           options?.refreshUpstream === false
             ? null
-            : yield* maybeAutoPull(cwd, remoteRead, options?.policyCwds ?? [cwd]);
+            : yield* maybeAutoPull(cwd, read.remote, options?.policyCwds ?? [cwd]);
         if (pulled !== null) return pulled.remote;
-        // Base refs and merge bases can move without changing divergence counts.
-        yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
-        return yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
+        // A fetch that changed refs can move the base used for local Changes totals even when
+        // divergence counts stay the same.
+        if (read.refsChanged && !read.localRefreshed) {
+          yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
+        } else if (!read.localRefreshed) {
+          const cached = yield* getCachedStatus(cwd);
+          if (cached?.local == null) {
+            yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
+          }
+        }
+        return yield* updateCachedRemoteStatus(cwd, read.remote, { publish: true });
       }),
     );
   });
@@ -626,40 +687,77 @@ export const make = Effect.gen(function* () {
     "VcsStatusBroadcaster.refreshStatus",
   )(function* (rawCwd, options) {
     const cwd = yield* withFileSystem(normalizeCwd(rawCwd));
-    const previous = options?.localOnly ? yield* getCachedStatus(cwd) : null;
-    const local = yield* refreshLocalStatusCore(cwd);
-    if (options?.localOnly) {
-      return yield* withRemoteWriteLock(
-        cwd,
-        Effect.gen(function* () {
-          if (previous?.local?.value.refName !== local.refName || !previous?.remote) {
-            yield* workflow.invalidateRemoteStatus(cwd);
-            yield* updateCachedRemoteStatus(
-              cwd,
-              { branch: local.refName, fingerprint: fingerprintStatusPart(null), value: null },
-              { publish: true },
-            );
-          }
-          const parts = yield* getStatusParts(cwd);
-          return mergeGitStatusParts(parts.local, parts.remote);
-        }),
-      );
-    }
-    return yield* withRemoteWriteLock(
-      cwd,
+    const key = refreshStatusKey(cwd, options?.localOnly === true);
+    const reuseWindowMs = Duration.toMillis(VCS_STATUS_REFRESH_REUSE_WINDOW);
+    const recentResult = Effect.gen(function* () {
+      if (options?.force === true) return null;
+      const cached = recentRefreshResults.get(key);
+      if (cached === undefined) return null;
+      const now = yield* Clock.currentTimeMillis;
+      return now - cached.completedAt < reuseWindowMs ? cached.result : null;
+    });
+    const shared = yield* recentResult;
+    if (shared !== null) return shared;
+    return yield* refreshStatusLocks.withLock(
+      key,
       Effect.gen(function* () {
-        const refreshUpstream = !Duration.isZero(yield* automaticFetchInterval);
-        // Bump the PR lookup epoch after earlier remote writers have finished.
-        yield* workflow.invalidateStatus(cwd);
-        const remoteRead = yield* readRemoteStatus(cwd, { refreshUpstream });
-        // Fetch can move the base used for local Changes totals.
-        yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
-        // Without a fetch, the cached behind count cannot justify an automatic pull.
-        const pulled = refreshUpstream ? yield* maybeAutoPull(cwd, remoteRead, [rawCwd]) : null;
-        if (pulled !== null) return mergeGitStatusParts(pulled.local, pulled.remote);
-        yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
-        const parts = yield* getStatusParts(cwd);
-        return mergeGitStatusParts(parts.local, parts.remote);
+        const waitingShared = yield* recentResult;
+        if (waitingShared !== null) return waitingShared;
+        const previous = options?.localOnly ? yield* getCachedStatus(cwd) : null;
+        const local = yield* refreshLocalStatusCore(cwd);
+        let result: VcsStatusResult;
+        if (options?.localOnly) {
+          result = yield* withRemoteWriteLock(
+            cwd,
+            Effect.gen(function* () {
+              if (previous?.local?.value.refName !== local.refName || !previous?.remote) {
+                yield* workflow.invalidateRemoteStatus(cwd);
+                yield* updateCachedRemoteStatus(
+                  cwd,
+                  { branch: local.refName, fingerprint: fingerprintStatusPart(null), value: null },
+                  { publish: true },
+                );
+              }
+              const parts = yield* getStatusParts(cwd);
+              return mergeGitStatusParts(parts.local, parts.remote);
+            }),
+          );
+        } else {
+          result = yield* withRemoteWriteLock(
+            cwd,
+            Effect.gen(function* () {
+              const refreshUpstream = !Duration.isZero(yield* automaticFetchInterval);
+              // Bump the PR lookup epoch after earlier remote writers have finished.
+              yield* workflow.invalidateStatus(cwd);
+              const read = yield* readRemoteStatus(cwd, { refreshUpstream });
+              // Fetch can move the base used for local Changes totals, and a checkout can move
+              // while the remote read or its PR lookup runs.
+              let branchMovedDuringRead = false;
+              if (!read.localRefreshed) {
+                const currentBranch = yield* workflow.currentBranch(cwd);
+                const currentCached = yield* getCachedStatus(cwd);
+                branchMovedDuringRead =
+                  currentBranch !== (currentCached?.local?.value.refName ?? local.refName);
+              }
+              if ((read.refsChanged || branchMovedDuringRead) && !read.localRefreshed) {
+                yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
+              }
+              // Without a fetch, the cached behind count cannot justify an automatic pull.
+              const pulled = refreshUpstream
+                ? yield* maybeAutoPull(cwd, read.remote, [rawCwd])
+                : null;
+              if (pulled !== null) return mergeGitStatusParts(pulled.local, pulled.remote);
+              yield* updateCachedRemoteStatus(cwd, read.remote, { publish: true });
+              const parts = yield* getStatusParts(cwd);
+              return mergeGitStatusParts(parts.local, parts.remote);
+            }),
+          );
+        }
+        recentRefreshResults.set(key, {
+          completedAt: yield* Clock.currentTimeMillis,
+          result,
+        });
+        return result;
       }),
     );
   });
@@ -673,11 +771,11 @@ export const make = Effect.gen(function* () {
           const cached = yield* getCachedStatus(cwd);
           if (!cached?.local || cached.remote?.value === null) return null;
           // Turn completion must update divergence even when background polling is paused.
-          const remoteRead = yield* readRemoteStatus(cwd, {
+          const read = yield* readRemoteStatus(cwd, {
             refreshUpstream: false,
             refreshMissingPullRequest: true,
           });
-          return yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
+          return yield* updateCachedRemoteStatus(cwd, read.remote, { publish: true });
         }),
       );
     });
