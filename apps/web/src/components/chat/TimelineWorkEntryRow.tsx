@@ -743,6 +743,7 @@ function QuestionAnswerHistory({
               return (
                 <a
                   key={attachment.id}
+                  data-size-pending={attachment.type === "image" && !url ? "" : undefined}
                   href={url ?? undefined}
                   target="_blank"
                   rel="noreferrer"

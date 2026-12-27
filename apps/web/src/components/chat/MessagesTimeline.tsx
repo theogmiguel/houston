@@ -1414,6 +1414,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
+              // The list shows a thread on the frame after its opening scroll, unless something in it
+              // can still change height. A row whose content loads later sets data-size-pending until
+              // it has its size; see the list's patch.
               initialScrollAtEnd={
                 !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
               }
@@ -1741,7 +1744,12 @@ function useDeferredWorkLoading(
 function WorkHistorySkeleton() {
   const t = useT();
   return (
-    <div role="status" aria-label={t("Loading work history")} className="space-y-2 px-1 pb-1 pt-3">
+    <div
+      role="status"
+      aria-label={t("Loading work history")}
+      data-size-pending=""
+      className="space-y-2 px-1 pb-1 pt-3"
+    >
       {[0, 1, 2].map((index) => (
         <div key={index} className="flex items-center gap-2" aria-hidden="true">
           <Skeleton className="size-3 shrink-0" />

@@ -449,7 +449,8 @@ function StreamedCommandTail({ threadId, itemId }: { threadId: ThreadId; itemId:
           input,
         }),
   );
-  return <TailText text={data?.output.text ?? ""} />;
+  if (data === null) return <span hidden data-size-pending="" />;
+  return <TailText text={data.output.text} />;
 }
 
 function LiveCommandTail({ entry }: { entry: TimelineWorkEntry }) {
