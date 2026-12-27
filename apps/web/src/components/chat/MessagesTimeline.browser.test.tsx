@@ -30,7 +30,6 @@ import "~/index.css";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
-import { ThreadNow } from "./ThreadNow";
 import { TimelineChangesRow } from "./TimelineChangesRow";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { makeStreamingTimelineFixture } from "../../test-fixtures";
@@ -284,14 +283,13 @@ describe("MessagesTimeline opening", () => {
     });
 
   // Thirty replies, the last one ending in `ending`, opened at its end above a composer.
-  async function openThread(ending = "", footer?: ReactElement) {
+  async function openThread(ending = "") {
     const props = baseProps();
     const container = document.createElement("div");
     container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
     const screen = await render(
       <MessagesTimeline
         {...props}
-        footer={footer}
         contentInsetEndAdjustment={120}
         timelineEntries={Array.from({ length: 30 }, (_, index) =>
           message(
@@ -369,22 +367,6 @@ describe("MessagesTimeline opening", () => {
     expect(isShown(lastRow())).toBe(true);
     expect(lastRow()!.querySelector("img")!.getBoundingClientRect().height).toBe(480);
     expect(distanceFromEnd(viewport)).toBeLessThan(1);
-  });
-
-  it("holds a thread while its sync line can still leave", async () => {
-    await using _viewport = await desktopViewport();
-    using _timers = fakeTimers();
-    await using screen = await openThread(
-      "",
-      <ThreadNow attention={null} work={null} syncPhase="syncing" goal={null} />,
-    );
-    const { viewport, lastRow } = screen;
-
-    await advanceToOpeningScroll(viewport);
-    await act(() => vi.advanceTimersByTimeAsync(48));
-    expect(isShown(lastRow())).toBe(false);
-    await act(() => vi.advanceTimersByTimeAsync(80));
-    expect(isShown(lastRow())).toBe(true);
   });
 
   // A lazy image nothing displays never loads, so it stays unfinished for as long as the test runs.

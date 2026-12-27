@@ -189,7 +189,6 @@ export function ImageChipButton({
           key={previewUrl}
           src={previewUrl}
           alt=""
-          data-fixed-box=""
           className="size-[1em] shrink-0 self-center rounded-sm object-cover"
           onError={onPreviewError}
         />

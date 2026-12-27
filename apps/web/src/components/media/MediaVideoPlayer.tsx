@@ -193,7 +193,6 @@ export function MediaVideoPlayer({
         <span
           role="status"
           aria-label={failed ? "Video preview unavailable" : "Loading video"}
-          data-size-pending={failed ? undefined : ""}
           className={cn("block aspect-video w-full rounded-lg bg-muted/60", stateClassName)}
           style={style}
         />

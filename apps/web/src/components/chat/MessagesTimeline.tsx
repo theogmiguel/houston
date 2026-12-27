@@ -1414,6 +1414,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
+              // The list shows a thread on the frame after its opening scroll, unless something in it
+              // can still change height. A row whose content loads later sets data-size-pending until
+              // it has its size; see the list's patch.
               initialScrollAtEnd={
                 !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
               }

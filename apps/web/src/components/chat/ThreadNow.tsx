@@ -89,12 +89,7 @@ function ThreadNowLine({
 
 function ThreadSyncLine({ phase }: { readonly phase: ThreadSyncPhase }) {
   return (
-    <div
-      className={lineClassName}
-      role="status"
-      data-composer-sync-status={phase}
-      data-size-pending=""
-    >
+    <div className={lineClassName} role="status" data-composer-sync-status={phase}>
       <RefreshCwIcon aria-hidden />
       <span className="truncate">{threadSyncLabel(phase)}</span>
     </div>

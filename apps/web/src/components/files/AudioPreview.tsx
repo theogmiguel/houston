@@ -115,7 +115,6 @@ function AudioChip(props: AudioPreviewProps) {
       {...(props.failed ? { state: "invalid" as const } : {})}
       {...(props.variant === "bubble" ? { shape: "bubble" as const } : {})}
       className="relative isolate overflow-hidden"
-      data-size-pending={loading ? "" : undefined}
       title={props.failed ? "Audio unavailable. Open the file or retry playback." : props.name}
     >
       <span
