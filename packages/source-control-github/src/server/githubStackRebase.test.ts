@@ -93,6 +93,61 @@ it.layer(layer)("cascadeRebaseStack", (it) => {
     }).pipe(Effect.scoped),
   );
 
+  /** Runs the rebase with `config` as the user's global git configuration. */
+  const rebaseUnder = (config: (directory: string) => string) =>
+    Effect.gen(function* () {
+      const repo = yield* setup;
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "houston-cascade-config-" });
+      const slashed = directory.replaceAll("\\", "/");
+      yield* fs.writeFileString(`${directory}/gitconfig`, config(slashed));
+      // Runs only if the user's `core.hooksPath` reaches the rebase.
+      yield* fs.writeFileString(
+        `${directory}/post-checkout`,
+        `#!/bin/sh\ntouch "${slashed}/ran"\n`,
+        { mode: 0o755 },
+      );
+      const previous = process.env.GIT_CONFIG_GLOBAL;
+      process.env.GIT_CONFIG_GLOBAL = `${directory}/gitconfig`;
+      const result = yield* cascadeRebaseStack({
+        host: "github.com",
+        repository: "acme/web",
+        base: "main",
+        layers: repo.layers,
+        remote: repo.remote,
+      }).pipe(
+        Effect.result,
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+            else process.env.GIT_CONFIG_GLOBAL = previous;
+          }),
+        ),
+      );
+      return { result, directory };
+    });
+
+  it.effect("runs neither the user's hooks nor their commit signing", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { result, directory } = yield* rebaseUnder(
+        (directory) =>
+          `[core]\n\thooksPath = ${directory}\n[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = false\n`,
+      );
+      expect(result).toMatchObject({ success: 2 });
+      expect(yield* fs.exists(`${directory}/ran`)).toBe(false);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not call a git failure without a conflict a conflict", () =>
+    Effect.gen(function* () {
+      const { result } = yield* rebaseUnder(() => "[rebase]\n\tbackend = nonsense\n");
+      expect(result).toMatchObject({
+        failure: { _tag: "GitHubStackRebaseGitError", step: "rebasing", number: 1 },
+      });
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("drops a squash-merged lower layer's commits from the layer above it", () =>
     Effect.gen(function* () {
       const repo = yield* setup;
