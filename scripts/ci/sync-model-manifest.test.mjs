@@ -320,7 +320,7 @@ NodeTest.test("a Codex model new to Houston without a minimum Codex version is r
   const upstream = manifest({ codex: ["gpt-7", "gpt-6"] }, UPSTREAM_COMPATIBILITY);
   NodeAssert.throws(
     () => translateUpstreamText(JSON.stringify(upstream), houston),
-    /Upstream Codex model "gpt-7" has no adapter\.codex\.minVersion; expected a version string/,
+    /Upstream Codex model "gpt-7" has no adapter\.codex\.minVersion, and Codex's model list gives minimal_client_version undefined/,
   );
 });
 
@@ -330,4 +330,49 @@ NodeTest.test("a Codex model new to Houston with a minimum Codex version is take
   upstream.providers.codex.models[0].adapter = { codex: { minVersion: "0.177.3" } };
   const { manifest: translated } = translateUpstreamText(JSON.stringify(upstream), houston);
   NodeAssert.equal(translated.providers.codex.models[0].adapter.codex.minVersion, "0.177.3");
+});
+
+NodeTest.test("a new Codex model without a version takes it from Codex's model list", () => {
+  const houston = JSON.stringify(manifest({ codex: ["gpt-6"] }, HOUSTON_COMPATIBILITY));
+  const upstream = manifest({ codex: ["gpt-7", "gpt-6"] }, UPSTREAM_COMPATIBILITY);
+  const { manifest: translated, codexMinVersions } = translateUpstreamText(
+    JSON.stringify(upstream, null, 2),
+    houston,
+    { models: [{ slug: "gpt-7", minimal_client_version: "0.166.0" }] },
+  );
+  NodeAssert.deepEqual(translated.providers.codex.models[0].adapter, {
+    codex: { minVersion: "0.166.0" },
+  });
+  // A model Houston already lists without a version is left as it is.
+  NodeAssert.equal(translated.providers.codex.models[1].adapter, undefined);
+  NodeAssert.deepEqual(codexMinVersions, [{ slug: "gpt-7", minVersion: "0.166.0" }]);
+  NodeAssert.match(
+    formatPullRequestBody({ upstreamSha: "a".repeat(40), changes: [], codexMinVersions }),
+    /- `gpt-7`: `0\.166\.0`/,
+  );
+});
+
+NodeTest.test("a later sync keeps the Codex version Houston committed", () => {
+  const committed = manifest({ codex: ["gpt-7"] }, HOUSTON_COMPATIBILITY);
+  committed.providers.codex.models[0].adapter = { codex: { minVersion: "0.166.0" } };
+  const upstream = manifest({ codex: ["gpt-7"] }, UPSTREAM_COMPATIBILITY);
+  const { text, codexMinVersions } = translateUpstreamText(
+    JSON.stringify(upstream, null, 2),
+    JSON.stringify(committed),
+    { models: [] },
+  );
+  NodeAssert.equal(JSON.parse(text).providers.codex.models[0].adapter.codex.minVersion, "0.166.0");
+  NodeAssert.deepEqual(codexMinVersions, []);
+});
+
+NodeTest.test("a malformed version in Codex's model list is refused", () => {
+  const houston = JSON.stringify(manifest({ codex: ["gpt-6"] }, HOUSTON_COMPATIBILITY));
+  const upstream = manifest({ codex: ["gpt-7"] }, UPSTREAM_COMPATIBILITY);
+  NodeAssert.throws(
+    () =>
+      translateUpstreamText(JSON.stringify(upstream, null, 2), houston, {
+        models: [{ slug: "gpt-7", minimal_client_version: "latest" }],
+      }),
+    /minimal_client_version "latest"; expected a version/,
+  );
 });
