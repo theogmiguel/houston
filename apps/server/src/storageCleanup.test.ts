@@ -1513,6 +1513,34 @@ describe("deleted thread worktrees", () => {
     }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
   );
 
+  it.effect.each([
+    { file: null, outcome: "removed" },
+    { file: "notes.md", outcome: "kept" },
+  ] as const)(
+    "judges a task folder that is itself a repository by that repository's status: $outcome",
+    ({ file, outcome }) =>
+      Effect.gen(function* () {
+        const { fixture, fs, path, root } = yield* taskFolderFixture([".", "packages/two"], true);
+        // The project's own repository ignores the one inside it.
+        const common = (yield* fixture.command(root, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-common-dir",
+        ])).stdout.trim();
+        yield* fs.writeFileString(path.join(common, "info", "exclude"), "/packages/\n");
+        if (file !== null) yield* fs.writeFileString(path.join(root, file), "only\n");
+        const report = yield* fixture.service.runNow;
+        expect(report.entries[0]).toMatchObject({
+          outcome,
+          reason: file === null ? "Task folder was idle" : "Has uncommitted changes (1 file)",
+        });
+        expect(yield* fs.exists(path.join(root, "packages", "two", "tracked.txt"))).toBe(
+          file !== null,
+        );
+        expect(yield* fs.exists(root)).toBe(file !== null);
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
   it.effect("keeps a file that sits beside a nested repository of a task folder", () =>
     Effect.gen(function* () {
       const { fixture, fs, path, root } = yield* taskFolderFixture(["group/two"]);

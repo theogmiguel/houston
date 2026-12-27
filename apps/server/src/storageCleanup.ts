@@ -570,8 +570,13 @@ const make = Effect.gen(function* () {
       if (changes !== null) return input.keep(changes);
     }
     const onlyHere = "files that exist only in this task folder";
+    // When the folder is itself a repository, everything beside the others is that repository's,
+    // and its status above has answered for it.
+    const isRepository = folder.repositories.some(
+      (repository) => pathKey(repository.worktreePath) === pathKey(folder.folderPath),
+    );
     // A live thread may run again, so its folder is left whole rather than emptied around them.
-    if (!deleted) {
+    if (!deleted && !isRepository) {
       const extras = yield* listTaskFolderFiles(
         folder.folderPath,
         folder.repositories.map((repository) => repository.worktreePath),
