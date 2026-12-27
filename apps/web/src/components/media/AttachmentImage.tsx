@@ -65,5 +65,12 @@ function DecodedImage({ name, mimeType, src, onError, ...props }: AttachmentImag
     [],
   );
 
-  return <img {...props} src={previewUrl ?? src} onError={decode} />;
+  return (
+    <img
+      {...props}
+      data-size-pending={previewUrl === undefined ? "" : undefined}
+      src={previewUrl ?? src}
+      onError={decode}
+    />
+  );
 }

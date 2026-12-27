@@ -323,7 +323,7 @@ pnpmfileChecksum: sha256-TZKKb3BFVNce7f47R+1Aq5RjFpCdY9NGAaHqwS7Chwg=
 patchedDependencies:
   '@effect/vitest@4.2.0': ad2db0b4df808cf52800fb8320afbf7b7a008b16c9c5e3d19c97c489581b20c0
   '@ff-labs/fff-node@0.11.0': d937169b96162b9361668e59c4b32846c7e112d538d6a65534687db0f6b02223
-  '@legendapp/list@3.3.5': c56f0c33fd2ca12b9ccd12e62ca27e7b7001222c5fb37077061547ce8123fc24
+  '@legendapp/list@3.3.5': 5b1d648734db026c6da2d363deb23a49d58fcbb13cbf2f1247c8f82bf24c5bfc
   '@muse-code/sdk@1.4.6': 7b495b607fc5d76b444c7c4d58821e839726a30e6f3c53564f0d59f2d5b42101
   '@opencode/schema@2.0.28': 538730db1cd032e967024c85a0e6e49d073481f2d8c13a927b4ebacdbc2e9d7a
   '@pierre/diffs@1.6.1': 7b2b675f876de9dd1c17025eb29485b64b0a6ab8d903c2909e64069856f68903
@@ -702,7 +702,7 @@ importers:
         version: link:../../packages/shared
       '@legendapp/list':
         specifier: 3.3.5
-        version: 3.3.5(patch_hash=c56f0c33fd2ca12b9ccd12e62ca27e7b7001222c5fb37077061547ce8123fc24)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7(supports-color@7.2.0))(@react-native/metro-config@0.88.0(@babel/core@7.29.7(supports-color@7.2.0))(bufferutil@4.1.0)(supports-color@7.2.0)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@7.2.0)(utf-8-validate@6.0.6))(react@19.3.0)
+        version: 3.3.5(patch_hash=5b1d648734db026c6da2d363deb23a49d58fcbb13cbf2f1247c8f82bf24c5bfc)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7(supports-color@7.2.0))(@react-native/metro-config@0.88.0(@babel/core@7.29.7(supports-color@7.2.0))(bufferutil@4.1.0)(supports-color@7.2.0)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@7.2.0)(utf-8-validate@6.0.6))(react@19.3.0)
       '@noble/hashes':
         specifier: 'catalog:'
         version: 1.8.0
@@ -10361,7 +10361,7 @@ snapshots:
   '@koromix/koffi-win32-x64@3.3.6':
     optional: true
 
-  '@legendapp/list@3.3.5(patch_hash=c56f0c33fd2ca12b9ccd12e62ca27e7b7001222c5fb37077061547ce8123fc24)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7(supports-color@7.2.0))(@react-native/metro-config@0.88.0(@babel/core@7.29.7(supports-color@7.2.0))(bufferutil@4.1.0)(supports-color@7.2.0)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@7.2.0)(utf-8-validate@6.0.6))(react@19.3.0)':
+  '@legendapp/list@3.3.5(patch_hash=5b1d648734db026c6da2d363deb23a49d58fcbb13cbf2f1247c8f82bf24c5bfc)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.0(@babel/core@7.29.7(supports-color@7.2.0))(@react-native/metro-config@0.88.0(@babel/core@7.29.7(supports-color@7.2.0))(bufferutil@4.1.0)(supports-color@7.2.0)(utf-8-validate@6.0.6))(@types/react@19.3.0)(bufferutil@4.1.0)(react@19.3.0)(supports-color@7.2.0)(utf-8-validate@6.0.6))(react@19.3.0)':
     dependencies:
       react: 19.3.0
       use-sync-external-store: 1.7.0(react@19.3.0)

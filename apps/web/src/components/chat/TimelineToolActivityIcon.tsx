@@ -205,6 +205,7 @@ function ToolActivityImageIcon(props: {
             aria-hidden
             decoding="async"
             referrerPolicy="no-referrer"
+            data-fixed-box=""
             className={cn("block size-full object-contain", props.muted && "light:brightness-70")}
             onError={() => handleLoadError(displayedSrc)}
           />
@@ -217,6 +218,7 @@ function ToolActivityImageIcon(props: {
           aria-hidden
           decoding="async"
           referrerPolicy="no-referrer"
+          data-fixed-box=""
           className="hidden"
           onLoad={() => {
             loadedToolActivityIconSrcs.set(props.cacheKey, props.src);

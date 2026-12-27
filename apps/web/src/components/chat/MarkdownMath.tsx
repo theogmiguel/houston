@@ -68,7 +68,7 @@ export const MarkdownMath = memo(function MarkdownMath(props: {
           className={props.display ? "inline-block w-max min-w-full" : "inline-block w-max"}
         >
           <RenderErrorBoundary resetKeys={[tex]} fallback={fallback}>
-            <Suspense fallback={fallback}>
+            <Suspense fallback={<span data-size-pending="">{fallback}</span>}>
               <MathTypeset tex={tex} display={props.display} fallback={fallback} />
             </Suspense>
           </RenderErrorBoundary>

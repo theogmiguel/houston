@@ -236,6 +236,7 @@ export function ChatMarkdownImage(props: {
         data-markdown-copy={props.copyMarkdown}
         role="status"
         aria-label="Loading image"
+        data-size-pending=""
         className={CHAT_MARKDOWN_MEDIA_LAYOUT_CLASS_NAME}
       />
     );
@@ -253,7 +254,7 @@ export function ChatMarkdownImage(props: {
         style={props.style}
         {...(failed
           ? { role: "alert" as const }
-          : { role: "status" as const, "aria-label": "Loading image" })}
+          : { role: "status" as const, "aria-label": "Loading image", "data-size-pending": "" })}
       >
         {failed ? (
           <span className="flex size-full items-center justify-center p-2 text-center text-xs text-muted-foreground">
