@@ -29,7 +29,7 @@ export function ThreadTimeline({
   syncing,
   detailLoading,
   ...timelineProps
-}: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries"> & {
+}: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries" | "syncing"> & {
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
   threadDetailRef: ScopedThreadRef | null;
   entriesInput: Omit<TimelineEntriesInput, "visibleTurnItems">;
@@ -72,6 +72,6 @@ export function ThreadTimeline({
   }, [activeThreadKey, detailLoading, entries, shown]);
   // The same element again keeps React out of the timeline, so held rows never meet newer props.
   return useValueWhileShown(
-    <MessagesTimeline {...timelineProps} timelineEntries={displayedEntries} />,
+    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />,
   );
 }

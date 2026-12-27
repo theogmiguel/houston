@@ -141,7 +141,11 @@ import {
 } from "./TimelineAssistantRows";
 import { V2EventTimelineRow } from "./TimelineV2EventRow";
 import { WorkflowTimelineRow } from "../workflows/WorkflowTimelineRow";
-import { startTimelinePositionRestore } from "./useTimelinePositionRestore";
+import {
+  measuredEndOffset,
+  settleListScrollToEnd,
+  startTimelinePositionRestore,
+} from "./useTimelinePositionRestore";
 import { useT } from "~/i18n/useT";
 import {
   attachTimelineViewport,
@@ -183,14 +187,18 @@ const TIMELINE_LIST_FADE_HEADER = (
 const TIMELINE_END_GAP_PX = 16;
 function TimelineListFooter({
   composerInset,
+  onCommit,
   onGrow,
   children,
 }: {
   readonly composerInset: number;
+  readonly onCommit: () => void;
   readonly onGrow: (() => void) | undefined;
   readonly children?: ReactNode;
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- a footer that shrank has moved the scroll in this commit, before any event says so
+  useLayoutEffect(() => onCommit());
   // oxlint-disable-next-line houston/no-unreasoned-state-sync -- reports growth of the footer's content, which the list does not follow
   useLayoutEffect(() => {
     const content = contentRef.current;
@@ -331,6 +339,8 @@ interface MessagesTimelineProps {
   onIsAtEndChange: (isAtEnd: boolean) => void;
   /** Disable while reading history to prevent LegendList re-pinning near the bottom. */
   liveFollowEnabled: boolean;
+  /** The thread shows a saved copy and is still catching up with its server. */
+  syncing?: boolean;
   /** Receives the list's viewport when it mounts; the returned cleanup runs when it goes away. */
   onViewportAttach?: (viewport: TimelineViewport) => () => void;
   /** The footer's content grew, such as a new queued turn or status line. */
@@ -446,6 +456,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   contentInsetEndAdjustment,
   onIsAtEndChange,
   liveFollowEnabled,
+  syncing = false,
   onViewportAttach,
   onFooterGrow,
   hideEmptyPlaceholder = false,
@@ -530,6 +541,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [disclosureToggleSettling, setDisclosureToggleSettling] = useState(false);
   const disclosureAnchorKeyRef = useRef<string | null>(null);
   const disclosureSettleFrameRef = useRef<number | null>(null);
+  // The thread whose reader opened or closed a row since the list was last at its end. Follow stays
+  // on, but catching up must not take the row away.
+  const readingDisclosureInRef = useRef<string | null>(null);
   const disclosureSettleSecondFrameRef = useRef<number | null>(null);
   const normalizedFindQuery = findQuery.trim();
   const findActive = findExpanded;
@@ -552,6 +566,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   const suspendEndScrollMaintenanceForDisclosure = (anchorKey: string) => {
+    readingDisclosureInRef.current = listIdentityKey;
     disclosureAnchorKeyRef.current = anchorKey;
     setDisclosureToggleSettling(true);
     scheduleDisclosureSettle();
@@ -903,6 +918,34 @@ const ConversationTimeline = memo(function ConversationTimeline({
         onSizeChanged: handleAnchorSizeChanged,
       }
     : undefined;
+  const followsEnd = !(
+    citationPositioning ||
+    (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
+    anchoredEndSpace ||
+    !liveFollowEnabled ||
+    fullscreenAppRowId !== null ||
+    disclosureToggleSettling
+  );
+  const hasLeftEnd = useStableCallback(
+    () => !followsEnd || readingDisclosureInRef.current === listIdentityKey,
+  );
+  const syncedThreadRef = useRef<string | null>(null);
+  // Z: syncs LegendList's scroll position with rows that arrive in one go as the thread catches up.
+  // Rows taller than the screen make the list drop or interrupt its own scroll to the end, so this
+  // follows them on the DOM until they hold still. The list must have landed its opening scroll,
+  // which another scroll would cut short.
+  // oxlint-disable-next-line houston/no-unreasoned-state-sync -- scrolls the list to its end after the commit that ends the thread's sync
+  useLayoutEffect(() => {
+    if (syncing) syncedThreadRef.current = listIdentityKey;
+    const list = listRef.current;
+    const caughtUp = !syncing && syncedThreadRef.current === listIdentityKey;
+    if (!caughtUp || !findListReady || !list || hasLeftEnd()) return;
+    let cancelled = false;
+    void settleListScrollToEnd(list, () => cancelled || hasLeftEnd());
+    return () => {
+      cancelled = true;
+    };
+  }, [findListReady, hasLeftEnd, listIdentityKey, listRef, syncing]);
   const maintainVisibleContentPosition = {
     data: true,
     size: true,
@@ -1013,6 +1056,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setScrolledFromTop((listRef.current?.getScrollableNode()?.scrollTop ?? 0) > 0);
     if (restoringThreadPosition || listRef.current?.getState?.().data !== rows) return;
     const isAtEnd = rememberPosition(liveFollowEnabled && !anchoredEndSpace);
+    const scrollNode = listRef.current.getScrollableNode();
+    if (scrollNode && measuredEndOffset(scrollNode) - scrollNode.scrollTop <= 1) {
+      readingDisclosureInRef.current = null;
+    }
     if (isAtEnd !== undefined && !citationPositioning) {
       onIsAtEndChange(isAtEnd);
     }
@@ -1335,9 +1382,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? { "--timeline-fade-end": `${contentInsetEndAdjustment + TIMELINE_END_GAP_PX}px` }
       : {}),
   } as CSSProperties;
+  const handleFooterCommit = useStableCallback(() => viewportRef.current?.footerResized());
   const listExtraData = { identity: listIdentityKey, rowCount: rows.length, sharedState };
   const timelineListFooter = (
     <TimelineListFooter
+      onCommit={handleFooterCommit}
       composerInset={anchoredEndSpace ? 0 : contentInsetEndAdjustment}
       onGrow={onFooterGrow}
     >
@@ -1427,12 +1476,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
               {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
               contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
               maintainScrollAtEnd={
-                citationPositioning ||
-                (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
-                anchoredEndSpace ||
-                !liveFollowEnabled ||
-                fullscreenAppRowId !== null ||
-                disclosureToggleSettling
+                !followsEnd
                   ? false
                   : isWorking && !prefersReducedMotion && settlingListIdentity === null
                     ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH

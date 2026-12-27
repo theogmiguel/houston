@@ -17,7 +17,14 @@ import {
   type OrchestrationV2Subagent,
 } from "@houston-app/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { createRef, Profiler, StrictMode, type ComponentProps, type ReactElement } from "react";
+import {
+  createRef,
+  Profiler,
+  StrictMode,
+  type ComponentProps,
+  type ReactElement,
+  useSyncExternalStore,
+} from "react";
 import * as DateTime from "effect/DateTime";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { RegistryContext } from "@effect/atom-react";
@@ -43,7 +50,7 @@ import { collectThreadFindRanges } from "./threadFindHighlights";
 import { toastManager } from "../ui/toast";
 import { ComposerFailureProvider } from "./composerFailure";
 import type { CitedHistory } from "./citationProcedure";
-import type { TimelineNavigation } from "./timelineViewport";
+import type { TimelineNavigation, TimelineViewport } from "./timelineViewport";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
@@ -323,6 +330,122 @@ describe("MessagesTimeline opening", () => {
     );
   });
 
+  // Short replies opened at their end while the thread syncs, one long answer still to arrive. Follow
+  // lets go as ChatView's does, and each update lands before the browser can draw a frame, as on a
+  // busy machine.
+  async function openBeforeLongAnswer() {
+    const props = baseProps();
+    const reply = (id: number, text: string) =>
+      message(text, { role: "assistant" }, `catching-up-${id}`);
+    const cached = Array.from({ length: 12 }, (_, id) => reply(id, "Ready."));
+    const answer = reply(12, "A paragraph of the long answer.\n\n".repeat(80));
+    const navigations: TimelineNavigation[] = [];
+    let state = { inset: 151, entries: cached, following: true, syncing: true };
+    const listeners = new Set<() => void>();
+    const subscribe = (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    };
+    const update = (next: Partial<typeof state>) => {
+      state = { ...state, ...next };
+      flushSync(() => listeners.forEach((listener) => listener()));
+    };
+    const attach = (viewport: TimelineViewport) =>
+      viewport.subscribe((navigation) => {
+        navigations.push(navigation);
+        update({ following: false });
+      });
+    function CatchingUp() {
+      const { inset, entries, following, syncing } = useSyncExternalStore(subscribe, () => state);
+      return (
+        <MessagesTimeline
+          {...props}
+          contentInsetEndAdjustment={inset}
+          timelineEntries={entries}
+          liveFollowEnabled={following}
+          syncing={syncing}
+          onViewportAttach={attach}
+        />
+      );
+    }
+    const container = document.createElement("div");
+    container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
+    const screen = await render(<CatchingUp />, { container });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const row = (id: number) =>
+      screen.container.querySelector(`[data-message-id="catching-up-${id}"]`);
+    await advanceToOpeningScroll(viewport);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(isShown(row(11))).toBe(true);
+    return Object.assign(screen, {
+      viewport,
+      navigations,
+      update,
+      row,
+      withAnswer: [...cached, answer],
+      settle: async () => {
+        // The browser reports its own scrolls in the frame that delivers the sizes.
+        await act(() => sizesObserved(viewport));
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(viewport.scrollHeight).toBeGreaterThan(3 * viewport.clientHeight);
+      },
+    });
+  }
+
+  it("ends at a long answer that arrives as the composer shrinks", async () => {
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openBeforeLongAnswer();
+    const { viewport, update } = screen;
+    const opened = viewport.scrollTop;
+
+    // The browser moves the scroll up with the shrinking composer, and says so only once the
+    // answer has made the content taller.
+    update({ inset: 117, syncing: false });
+    expect(viewport.scrollTop).toBeLessThan(opened);
+    update({ entries: screen.withAnswer });
+
+    await screen.settle();
+    expect(screen.navigations).toEqual([]);
+    expect(distanceFromEnd(viewport)).toBeLessThan(1);
+  });
+
+  it("stays with a reader who scrolls up as a long answer arrives", async () => {
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openBeforeLongAnswer();
+    const { viewport, update, row } = screen;
+
+    update({ syncing: false, entries: screen.withAnswer });
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+    viewport.scrollTop -= 100;
+    const { top } = row(11)!.getBoundingClientRect();
+
+    await screen.settle();
+    expect(screen.navigations[0]).toEqual({ source: "wheel", direction: "up" });
+    expect(Math.abs(row(11)!.getBoundingClientRect().top - top)).toBeLessThan(2);
+  });
+
+  it("lets a reader leave in one jump while the reply grows", async () => {
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openBeforeLongAnswer();
+    const { viewport, update, row } = screen;
+    update({ syncing: false });
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    screen.navigations.length = 0;
+
+    // Moving focus to an earlier link scrolls with no wheel, touch or key event of ours, and rows
+    // can arrive before the browser reports it.
+    viewport.scrollTop -= 300;
+    const { top } = row(5)!.getBoundingClientRect();
+    update({ entries: screen.withAnswer });
+
+    await screen.settle();
+    expect(screen.navigations).toEqual([{ source: "scroll" }]);
+    expect(Math.abs(row(5)!.getBoundingClientRect().top - top)).toBeLessThan(2);
+  });
+
   it("holds a thread ending in an image until the image has its size", async () => {
     onTestFinished(() => void (audioAsset.url = ""));
     audioAsset.url = "resolving";
@@ -460,6 +583,42 @@ describe("MessagesTimeline work rows", () => {
         500,
       );
     });
+  });
+
+  it("keeps an expanded turn in place when a dropped connection comes back", async () => {
+    const props = baseProps();
+    const runId = RunId.make("completed-run");
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    const entries = [
+      ...Array.from({ length: 12 }, (_, index) =>
+        message(`Earlier context ${index}`, {}, `context-${index}`),
+      ),
+      message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+      message("Done", { role: "assistant", runId }, "final"),
+    ];
+    const timeline = (syncing: boolean) => (
+      <MessagesTimeline {...props} timelineEntries={entries} syncing={syncing} />
+    );
+    await using screen = await render(timeline(false), { container });
+    const heading = screen.getByRole("button", { name: /^Worked for/ });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    await vi.waitFor(() => {
+      expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(2);
+      expect(heading.element().checkVisibility({ opacityProperty: true })).toBe(true);
+    });
+    const height = viewport.scrollHeight;
+    await heading.click();
+    await vi.waitFor(() => expect(viewport.scrollHeight).toBeGreaterThan(height + 500));
+    const { top } = heading.element().getBoundingClientRect();
+    using _timers = fakeTimers();
+
+    await screen.rerender(timeline(true));
+    await screen.rerender(timeline(false));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+
+    expect(heading.element().getBoundingClientRect().top).toBeCloseTo(top, 0);
   });
 
   it.each(["delegated", "legacy", "missing"] as const)(
