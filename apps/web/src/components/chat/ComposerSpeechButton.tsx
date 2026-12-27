@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 
 import { useNavigate } from "@tanstack/react-router";
 import type { useEnvironmentSpeechInput } from "~/speech/useEnvironmentSpeechInput";
+import { useT } from "~/i18n/useT";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -110,6 +111,7 @@ function ComposerSpeechCancelButton(props: {
 
 /** A disabled mic whose tooltip says why voice input is off here. */
 export function ComposerSpeechUnavailableMic(props: { reason: string }) {
+  const t = useT();
   return (
     <Tooltip>
       {/* A span trigger keeps the reason reachable on hover while the button is disabled. */}
@@ -119,7 +121,7 @@ export function ComposerSpeechUnavailableMic(props: { reason: string }) {
           size="icon-sm"
           variant="ghost"
           disabled
-          aria-label={`Voice input unavailable: ${props.reason}`}
+          aria-label={t("Voice input unavailable: {reason}", { reason: props.reason })}
           className="shrink-0"
         >
           <MicOffIcon />
@@ -145,20 +147,21 @@ export function ComposerSpeechMicButton(props: {
   onCancel(): void;
   onSkipPostProcessing?(): void;
 }) {
+  const t = useT();
   const navigate = useNavigate();
   const { phase } = props.state;
   const openSettings = phase === "error" && props.state.errorAction === "settings";
   const isRecording = phase === "recording";
   const isBusy = phase === "preparing" || phase === "transcribing" || phase === "post-processing";
   const label = openSettings
-    ? "Open voice settings"
+    ? t("Open voice settings")
     : isRecording
-      ? "Finish voice input"
+      ? t("Finish voice input")
       : phase === "preparing"
-        ? "Cancel voice input"
+        ? t("Cancel voice input")
         : isBusy
-          ? "Transcribing"
-          : "Start voice input";
+          ? t("Transcribing")
+          : t("Start voice input");
   const showShortcut = (phase === "idle" || phase === "error" || isRecording) && !openSettings;
 
   const button = (
@@ -205,7 +208,6 @@ export function ComposerSpeechMicButton(props: {
     </Tooltip>
   );
   if (!props.inline) return button;
-  const status = resolveSpeechPresentation(props.state, null).status;
   return (
     <div className="flex items-center gap-1.5">
       {isRecording ? <RecordingClock /> : null}
@@ -217,12 +219,12 @@ export function ComposerSpeechMicButton(props: {
           onPointerDown={(event) => event.preventDefault()}
           onClick={props.onSkipPostProcessing}
         >
-          Skip cleanup
+          {t("Skip cleanup")}
         </Button>
       ) : null}
       {phase === "transcribing" || phase === "post-processing" ? (
         <Text as="span" variant="caption" tone="muted" aria-hidden className="shrink-0">
-          {status}
+          {phase === "transcribing" ? t("Transcribing") : t("Post-processing")}
         </Text>
       ) : null}
       {button}

@@ -75,7 +75,7 @@ export function EditOnScreenButton() {
 export function LookSection() {
   const t = useT();
   return (
-    <TabSection id="look" headerAction={<EditOnScreenButton />}>
+    <TabSection id="look">
       <ThemeAppearanceTiles />
       <ThemeLinkRow />
       <InterfaceFontRow />

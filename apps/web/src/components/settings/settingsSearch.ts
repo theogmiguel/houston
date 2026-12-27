@@ -13,7 +13,12 @@ import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import { commandLabel } from "./KeybindingsSettings.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
-import { findSettingsSection, type SettingsSectionId } from "./shell/sections";
+import {
+  findSettingsSection,
+  isSettingsSectionId,
+  SETTINGS_SECTION_DOM_ID_PREFIX,
+  type SettingsSectionId,
+} from "./shell/sections";
 
 export type SettingsPath =
   | "/settings/app"
@@ -1647,46 +1652,51 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<
   "/settings/archived": "project-defaults",
 };
 
+interface SettingsDestination {
+  readonly to: SettingsPath | "/usage";
+  readonly section?: SettingsSectionId;
+}
+
 // Where a removed path lands when its anchor names no row of its own.
-const REMOVED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
-  "/settings/general": "/settings/app",
-  "/settings/chat": "/settings/app",
-  "/settings/diffs": "/settings/app",
-  "/settings/worktrees": "/settings/threads",
-  "/settings/labs": "/settings/app",
-  "/settings/beta": "/settings/app",
-  "/settings/maintenance": "/settings/threads",
-  "/settings/integrations": "/settings/app",
-  "/settings/scheduled-tasks": "/settings/automations",
-  "/settings/workflows": "/settings/automations",
+const REMOVED_SETTINGS_PATHS: Readonly<Record<string, SettingsDestination>> = {
+  "/settings/general": { to: "/settings/app", section: "window" },
+  "/settings/chat": { to: "/settings/app", section: "writing" },
+  "/settings/diffs": { to: "/settings/app", section: "diffs" },
+  "/settings/worktrees": { to: "/settings/threads", section: "cleanup" },
+  "/settings/labs": { to: "/settings/app", section: "labs" },
+  "/settings/beta": { to: "/settings/app", section: "labs" },
+  "/settings/maintenance": { to: "/settings/threads", section: "cleanup" },
+  "/settings/integrations": { to: "/settings/app", section: "browser" },
+  "/settings/scheduled-tasks": { to: "/settings/automations" },
+  "/settings/workflows": { to: "/settings/automations" },
 };
 // Section anchors that are not search results themselves.
-const SECTION_ANCHOR_PATHS: Readonly<Record<string, SettingsPath>> = {
-  appearance: "/settings/app",
-  "appearance-interface": "/settings/appearance",
-  "appearance-chat": "/settings/appearance",
-  typography: "/settings/appearance",
-  "authorized-clients": "/settings/access",
-  "legacy-features": "/settings/app",
-  "text-generation": "/settings/threads",
-  "stopped-threads": "/settings/threads",
-  load: "/settings/threads",
-  "usage-limits": "/settings/threads",
-  "auto-settle": "/settings/threads",
-  "source-control-defaults": "/settings/threads",
-  "storage-cleanup": "/settings/storage",
-  "browser-links": "/settings/app",
-  "browser-agent-access": "/settings/threads",
-  "browser-recordings": "/settings/app",
-  "quick-composer": "/settings/app",
-  about: "/settings/about",
+const SECTION_ANCHORS: Readonly<Record<string, SettingsDestination>> = {
+  appearance: { to: "/settings/app", section: "look" },
+  "appearance-interface": { to: "/settings/appearance" },
+  "appearance-chat": { to: "/settings/appearance" },
+  typography: { to: "/settings/appearance" },
+  "authorized-clients": { to: "/settings/access" },
+  "legacy-features": { to: "/settings/app", section: "labs" },
+  "text-generation": { to: "/settings/threads", section: "commits-and-merging" },
+  "stopped-threads": { to: "/settings/threads", section: "while-running" },
+  load: { to: "/settings/threads", section: "while-running" },
+  "usage-limits": { to: "/settings/threads", section: "while-running" },
+  "auto-settle": { to: "/settings/threads", section: "cleanup" },
+  "source-control-defaults": { to: "/settings/threads", section: "commits-and-merging" },
+  "storage-cleanup": { to: "/settings/storage" },
+  "browser-links": { to: "/settings/app", section: "browser" },
+  "browser-agent-access": { to: "/settings/threads", section: "new-threads" },
+  "browser-recordings": { to: "/settings/app", section: "browser" },
+  "quick-composer": { to: "/settings/app", section: "shortcuts" },
+  about: { to: "/settings/about" },
 };
 
 /**
  * Where an old settings link now lives, or null when it still opens its own page. The anchor wins:
  * it finds the page its row moved to.
  */
-export function movedSettingsPath(pathname: string, hash: string): SettingsPath | "/usage" | null {
+export function movedSettingsPath(pathname: string, hash: string): SettingsDestination | null {
   const items: readonly SettingsSearchItem[] = SETTINGS_SEARCH_ITEMS;
   const anchored = hash
     ? [
@@ -1695,9 +1705,27 @@ export function movedSettingsPath(pathname: string, hash: string): SettingsPath 
       ]
     : [];
   if (anchored.some((item) => item.to === pathname)) return null;
-  const to =
-    anchored[0]?.to ?? SECTION_ANCHOR_PATHS[hash] ?? REMOVED_SETTINGS_PATHS[pathname] ?? null;
-  return to === pathname ? null : to;
+  const moved = anchored[0] ?? SECTION_ANCHORS[hash] ?? REMOVED_SETTINGS_PATHS[pathname];
+  if (moved === undefined || moved.to === pathname) return null;
+  return moved.section === undefined ? { to: moved.to } : { to: moved.to, section: moved.section };
+}
+
+/** The section of a tab's page that holds an anchor. */
+export function settingsSectionForAnchor(
+  pathname: string,
+  hash: string,
+): SettingsSectionId | undefined {
+  if (hash.startsWith(SETTINGS_SECTION_DOM_ID_PREFIX)) {
+    const id = hash.slice(SETTINGS_SECTION_DOM_ID_PREFIX.length);
+    return isSettingsSectionId(id) ? id : undefined;
+  }
+  const items = (SETTINGS_SEARCH_ITEMS as readonly SettingsSearchItem[]).filter(
+    (item) => item.to === pathname,
+  );
+  const item =
+    items.find((candidate) => candidate.id === hash) ??
+    items.find((candidate) => candidate.targetId === hash);
+  return item?.section ?? SECTION_ANCHORS[hash]?.section;
 }
 
 export function getSettingsSearchTargetScope(targetId: string) {

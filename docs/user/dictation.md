@@ -83,7 +83,7 @@ page names it and dictation uses the default model.
 
 ## Dictate
 
-Choose **Dictate** in the composer's **+** menu, click the microphone in an editor, or press
+Click the microphone, beside the send button in the composer, or press
 `Ctrl+Alt+V` (`Cmd+Option+V` on macOS). Press again to finish; `Esc` discards the recording and
 leaves the draft unchanged. Recordings last up to five minutes. Text is inserted at the cursor or
 replaces the selection you had when recording started; the editor is read-only while dictation

@@ -54,10 +54,18 @@ export interface SettingsSectionDef {
   readonly id: SettingsSectionId;
   readonly title: string;
   readonly icon: LucideIcon;
-  /** Whether a chosen project can change anything here; other sections are left out under one. */
+  /** Whether a chosen project can change anything here; elsewhere only the machine is chosen. */
   readonly projectScoped?: boolean;
+  /** The screen this section opens instead of a page of its tab. */
+  readonly to?:
+    | "/settings/machines"
+    | "/settings/devices"
+    | "/settings/task-sources"
+    | "/settings/access"
+    | "/settings/secrets";
 }
 
+/** A group of the section list. Its sections share a route, which shows one of them at a time. */
 export interface SettingsTabDef {
   readonly value: SettingsTabId;
   readonly label: string;
@@ -107,18 +115,25 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
       { id: "agents", title: "Agents", icon: BotIcon },
       { id: "tools", title: "Tools", icon: BlocksIcon },
       { id: "local-models", title: "Local models", icon: CpuIcon },
-      { id: "machines", title: "Machines", icon: ServerIcon },
-      { id: "devices", title: "Devices", icon: TabletSmartphoneIcon },
-      { id: "task-sources", title: "Task sources", icon: ListChecksIcon },
-      { id: "access", title: "Access", icon: ShieldCheckIcon },
-      { id: "secrets", title: "Secrets", icon: KeyRoundIcon },
+      { id: "machines", title: "Machines", icon: ServerIcon, to: "/settings/machines" },
+      { id: "devices", title: "Devices", icon: TabletSmartphoneIcon, to: "/settings/devices" },
+      {
+        id: "task-sources",
+        title: "Task sources",
+        icon: ListChecksIcon,
+        to: "/settings/task-sources",
+      },
+      { id: "access", title: "Access", icon: ShieldCheckIcon, to: "/settings/access" },
+      { id: "secrets", title: "Secrets", icon: KeyRoundIcon, to: "/settings/secrets" },
     ],
   },
 ];
 
+export const SETTINGS_SECTION_DOM_ID_PREFIX = "settings-section-";
+
 /** The element a section renders, kept apart from the anchor ids its rows own. */
 export function settingsSectionDomId(id: SettingsSectionId): string {
-  return `settings-section-${id}`;
+  return `${SETTINGS_SECTION_DOM_ID_PREFIX}${id}`;
 }
 
 export function findSettingsSection(id: SettingsSectionId) {
@@ -129,13 +144,17 @@ export function findSettingsSection(id: SettingsSectionId) {
   return undefined;
 }
 
+export function isSettingsSectionId(value: unknown): value is SettingsSectionId {
+  return SETTINGS_TABS.some((tab) => tab.sections.some((section) => section.id === value));
+}
+
 export interface InnerScreenDef {
   readonly tab: SettingsTabId;
   readonly section: SettingsSectionId;
   readonly title: string;
 }
 
-/** Every page one level below a tab; its back row returns to that tab's section. */
+/** Every page with a route of its own, and the section it is listed or opened under. */
 export const SETTINGS_INNER_SCREENS: Readonly<Record<string, InnerScreenDef>> = {
   "/settings/projects": { tab: "threads", section: "new-threads", title: "Project details" },
   "/settings/archived": { tab: "threads", section: "cleanup", title: "Archived threads" },
@@ -169,13 +188,4 @@ const TRAILING_SLASHES = /\/+$/;
 
 export function normalizeSettingsPathname(pathname: string): string {
   return pathname.replace(TRAILING_SLASHES, "") || "/";
-}
-
-export function settingsTabForPathname(pathname: string): SettingsTabId {
-  const path = normalizeSettingsPathname(pathname);
-  return (
-    SETTINGS_TABS.find((tab) => tab.to === path)?.value ??
-    SETTINGS_INNER_SCREENS[path]?.tab ??
-    "threads"
-  );
 }

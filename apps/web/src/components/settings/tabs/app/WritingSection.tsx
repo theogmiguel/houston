@@ -9,7 +9,6 @@ import { Switch } from "../../../ui/switch";
 import { SettingResetButton } from "../../settingsLayout";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
-import { MoreRows } from "../../shell/MoreRows";
 import { LinkRow } from "../../shell/LinkRow";
 
 function SendShortcutRow() {
@@ -171,10 +170,8 @@ export function WritingSection() {
       <SendShortcutRow />
       <RichTextRow />
       <LinkRow label="Dictation" to="/settings/voice" />
-      <MoreRows targetIds={["skills-in-slash-menu", "comment-button-selection"]}>
-        <SkillsInSlashMenuRow />
-        <CommentButtonRow />
-      </MoreRows>
+      <SkillsInSlashMenuRow />
+      <CommentButtonRow />
     </TabSection>
   );
 }

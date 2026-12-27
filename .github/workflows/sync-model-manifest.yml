@@ -20,7 +20,7 @@ jobs:
   sync:
     if: github.repository == 'theogmiguel/houston'
     runs-on: ubuntu-24.04
-    # Checkout, a cached install and two API calls; the setup step dominates.
+    # Checkout, a cached install and a few API calls; the setup step dominates.
     timeout-minutes: 15
     permissions:
       contents: write
@@ -47,9 +47,17 @@ jobs:
           gh api "repos/$UPSTREAM/contents/$MANIFEST?ref=$sha" \
             -H "Accept: application/vnd.github.raw+json" > "$RUNNER_TEMP/upstream.json"
           echo "UPSTREAM_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Fetch Codex's model list
+        # Names the oldest Codex that serves a model when the upstream manifest does not.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/openai/codex/contents/codex-rs/models-manager/models.json" \
+            -H "Accept: application/vnd.github.raw+json" > "$RUNNER_TEMP/codex-models.json"
       - name: Translate it into Houston's manifest
         run: |
           node scripts/ci/sync-model-manifest.mjs --upstream "$RUNNER_TEMP/upstream.json" \
+            --codex-models "$RUNNER_TEMP/codex-models.json" \
             --target "$MANIFEST" --upstream-sha "$UPSTREAM_SHA" --body "$RUNNER_TEMP/body.md"
           pnpm exec vp fmt "$MANIFEST"
       - name: Open or refresh the pull request

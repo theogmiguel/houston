@@ -33,8 +33,8 @@ import { SecretProviderDialog } from "../../SecretProviderDialog";
 import { SettingsPageContainer, SettingsRow, SettingsSearchTarget } from "../../settingsLayout";
 import { searchableSetting } from "../../settingsSearch";
 import { LinkRow } from "../../shell/LinkRow";
-import { MoreRows } from "../../shell/MoreRows";
 import { TabSection } from "../../shell/TabSection";
+import { useSettingsSection } from "../../shell/useSettingsSection";
 import { AddConnectionMenu, type AddKind } from "./AddConnectionMenu";
 import { AgentMachineRows, AgentSuggestions } from "./AgentMachineRows";
 import { ProviderAutoUpdateRow, ProviderUpdateChecksRow } from "./AgentUpdateRows";
@@ -54,7 +54,6 @@ import {
   type Cell,
   type MachineSnapshot,
 } from "./connectionsModel";
-import { ScreenRows } from "./ScreenRows";
 import { useMachines, type Machine } from "./useMachines";
 
 type Dialog =
@@ -189,8 +188,10 @@ function AddDialogs({
   );
 }
 
+/** The page of one Connections section: its rows, with a column per machine. */
 export function ConnectionsTab() {
   const t = useT();
+  const section = useSettingsSection()?.id ?? "agents";
   const navigate = useNavigate();
   const machines = useMachines();
   const snapshots = machines.flatMap((machine): MachineSnapshot[] =>
@@ -314,10 +315,27 @@ export function ConnectionsTab() {
     setIsRefreshing(false);
   };
 
+  const refreshAction = (
+    <span className="flex items-center gap-2">
+      <ProviderUpdatesAction />
+      <Button
+        size="xs"
+        variant="ghost-muted"
+        inset="end-icon"
+        disabled={isRefreshing || refreshable.size === 0}
+        aria-busy={isRefreshing}
+        aria-label={t("Refresh provider status")}
+        onClick={() => void refresh()}
+      >
+        <RefreshIcon refreshing={isRefreshing} />
+      </Button>
+    </span>
+  );
+
   const emptyRow = (title: string) => <SettingsRow title={loading ? t("Loading") : t(title)} />;
 
   return (
-    <SettingsPageContainer>
+    <SettingsPageContainer headerAction={section === "agents" ? refreshAction : undefined}>
       <div className="-mx-1 overflow-x-auto px-1 pb-1">
         {/* A clipping card, unlike a hidden-overflow one, lets the name column stick. */}
         <div
@@ -337,101 +355,75 @@ export function ConnectionsTab() {
             ))}
           </div>
 
-          <TabSection
-            id="agents"
-            headerAction={
-              <span className="flex items-center gap-2">
-                <ProviderUpdatesAction />
-                <Button
-                  size="xs"
-                  variant="ghost-muted"
-                  inset="end-icon"
-                  disabled={isRefreshing || refreshable.size === 0}
-                  aria-busy={isRefreshing}
-                  aria-label={t("Refresh provider status")}
-                  onClick={() => void refresh()}
-                >
-                  <RefreshIcon refreshing={isRefreshing} />
-                </Button>
-              </span>
-            }
-          >
-            <SettingsSearchTarget id={searchableSetting("providers").id}>
-              <div className="divide-y divide-border">
-                {reachable.map((machine) => (
-                  <AgentSuggestions key={machine.environmentId} machine={machine} />
-                ))}
-                {rows.length === 0 ? emptyRow("No agents yet") : null}
-                <div className="divide-y divide-border px-4">
-                  {rows.map((row) => (
-                    <ConnectionRow
-                      key={row.instanceId}
-                      name={row.name}
-                      nested={row.nested}
-                      machines={machines}
-                      mark={
-                        <ProviderInstanceIcon
-                          driverKind={row.driver}
-                          displayName={row.name}
-                          accentColor={row.accentColor}
-                          acpRegistryAgentId={row.acpRegistryAgentId}
-                          acpRegistryIconUrl={row.acpRegistryIconUrl}
-                          showBadge={Boolean(row.accentColor)}
-                          className="size-4"
-                          iconClassName="size-4"
-                        />
-                      }
-                      cell={(machine) =>
-                        withOutcome(
-                          machine,
-                          `agent:${row.instanceId}`,
-                          agentCell(machine.snapshot!, row),
-                        )
-                      }
-                      onOpen={() => {
-                        const machine =
-                          reachable.find(
-                            (candidate) => agentCell(candidate.snapshot!, row).action !== "add",
-                          ) ?? reachable[0];
-                        if (machine) openAgent(machine, row.instanceId);
-                      }}
-                      onPress={(machine, cell) => {
-                        if (cell.action === "add") {
-                          setDialog({ kind: "agent", machine, driver: row.driver });
-                          return;
-                        }
-                        if (cell.action !== "update") {
-                          openAgent(machine, row.instanceId);
-                          return;
-                        }
-                        const key = cellKey(machine, `agent:${row.instanceId}`);
-                        setUpdating((current) => new Set(current).add(key));
-                        void updateProvider({
-                          environmentId: machine.environmentId,
-                          input: { provider: row.driver, instanceId: row.instanceId },
-                        }).then((result) => {
-                          setUpdating((current) => {
-                            const next = new Set(current);
-                            next.delete(key);
-                            return next;
-                          });
-                          settle(key, result);
-                        });
-                      }}
-                    />
+          {section === "agents" ? (
+            <TabSection id="agents">
+              <SettingsSearchTarget id={searchableSetting("providers").id}>
+                <div className="divide-y divide-border">
+                  {reachable.map((machine) => (
+                    <AgentSuggestions key={machine.environmentId} machine={machine} />
                   ))}
+                  {rows.length === 0 ? emptyRow("No agents yet") : null}
+                  <div className="divide-y divide-border px-4">
+                    {rows.map((row) => (
+                      <ConnectionRow
+                        key={row.instanceId}
+                        name={row.name}
+                        nested={row.nested}
+                        machines={machines}
+                        mark={
+                          <ProviderInstanceIcon
+                            driverKind={row.driver}
+                            displayName={row.name}
+                            accentColor={row.accentColor}
+                            acpRegistryAgentId={row.acpRegistryAgentId}
+                            acpRegistryIconUrl={row.acpRegistryIconUrl}
+                            showBadge={Boolean(row.accentColor)}
+                            className="size-4"
+                            iconClassName="size-4"
+                          />
+                        }
+                        cell={(machine) =>
+                          withOutcome(
+                            machine,
+                            `agent:${row.instanceId}`,
+                            agentCell(machine.snapshot!, row),
+                          )
+                        }
+                        onOpen={() => {
+                          const machine =
+                            reachable.find(
+                              (candidate) => agentCell(candidate.snapshot!, row).action !== "add",
+                            ) ?? reachable[0];
+                          if (machine) openAgent(machine, row.instanceId);
+                        }}
+                        onPress={(machine, cell) => {
+                          if (cell.action === "add") {
+                            setDialog({ kind: "agent", machine, driver: row.driver });
+                            return;
+                          }
+                          if (cell.action !== "update") {
+                            openAgent(machine, row.instanceId);
+                            return;
+                          }
+                          const key = cellKey(machine, `agent:${row.instanceId}`);
+                          setUpdating((current) => new Set(current).add(key));
+                          void updateProvider({
+                            environmentId: machine.environmentId,
+                            input: { provider: row.driver, instanceId: row.instanceId },
+                          }).then((result) => {
+                            setUpdating((current) => {
+                              const next = new Set(current);
+                              next.delete(key);
+                              return next;
+                            });
+                            settle(key, result);
+                          });
+                        }}
+                      />
+                    ))}
+                  </div>
                 </div>
-              </div>
-            </SettingsSearchTarget>
-            <MoreRows
-              targetIds={[
-                "provider-update-checks",
-                "provider-auto-update",
-                searchableSetting("provider-health-check-interval").id,
-                searchableSetting("usage-providers").id,
-                searchableSetting("cursor-keychain-usage").id,
-              ]}
-            >
+              </SettingsSearchTarget>
               <ProviderUpdateChecksRow />
               <ProviderAutoUpdateRow />
               {reachable.map((machine, index) => (
@@ -442,108 +434,114 @@ export function ConnectionsTab() {
                   anchor={index === 0}
                 />
               ))}
-            </MoreRows>
-          </TabSection>
+            </TabSection>
+          ) : null}
 
-          <TabSection id="tools">
-            {hosts.length + trackers.length + mcpNames.length === 0 ? null : (
-              <div className="divide-y divide-border px-4">
-                {hosts.map((host) => {
-                  const definition = sourceControlClients.find(host.kind);
-                  const Icon = definition ? sourceControlIcon(definition) : BlocksIcon;
-                  return (
+          {section === "tools" ? (
+            <TabSection id="tools">
+              {hosts.length + trackers.length + mcpNames.length === 0 ? null : (
+                <div className="divide-y divide-border px-4">
+                  {hosts.map((host) => {
+                    const definition = sourceControlClients.find(host.kind);
+                    const Icon = definition ? sourceControlIcon(definition) : BlocksIcon;
+                    return (
+                      <ConnectionRow
+                        key={host.kind}
+                        name={host.label}
+                        machines={machines}
+                        mark={<Icon className="size-4" aria-hidden />}
+                        cell={(machine) => hostCell(machine.snapshot!, host.kind)}
+                        onPress={(machine) =>
+                          openScreen(
+                            machine,
+                            "/settings/source-control",
+                            searchableSetting("source-control").id,
+                          )
+                        }
+                      />
+                    );
+                  })}
+                  {trackers.map((tracker) => {
+                    const Icon = TRACKER_ICONS[tracker.tracker] ?? BlocksIcon;
+                    return (
+                      <ConnectionRow
+                        key={tracker.tracker}
+                        name={tracker.displayName}
+                        machines={machines}
+                        mark={<Icon className="size-4" aria-hidden />}
+                        cell={(machine) => trackerCell(machine.snapshot!, tracker.tracker)}
+                        onPress={(machine) =>
+                          openScreen(
+                            machine,
+                            "/settings/source-control",
+                            searchableSetting("issue-trackers").id,
+                          )
+                        }
+                      />
+                    );
+                  })}
+                  {mcpNames.map((name) => (
                     <ConnectionRow
-                      key={host.kind}
-                      name={host.label}
+                      key={name}
+                      name={name}
                       machines={machines}
-                      mark={<Icon className="size-4" aria-hidden />}
-                      cell={(machine) => hostCell(machine.snapshot!, host.kind)}
-                      onPress={(machine) =>
-                        openScreen(
+                      mark={<BlocksIcon className="size-4" aria-hidden />}
+                      cell={(machine) =>
+                        withOutcome(machine, `mcp:${name}`, mcpCell(machine.snapshot!, name))
+                      }
+                      onPress={(machine, cell) => {
+                        if (cell.action !== "copy") {
+                          openScreen(
+                            machine,
+                            "/settings/tools",
+                            searchableSetting("mcp-servers").id,
+                          );
+                          return;
+                        }
+                        const source = snapshots.find(
+                          (snapshot) => snapshot.settings.mcpServers[name] !== undefined,
+                        )?.settings.mcpServers[name];
+                        if (source === undefined) return;
+                        // Another machine's command runs here only after the person has read it.
+                        setDialog({
+                          kind: "mcp",
                           machine,
-                          "/settings/source-control",
-                          searchableSetting("source-control").id,
-                        )
-                      }
+                          initial: { name, config: copyableMcpServer(source) },
+                        });
+                      }}
                     />
-                  );
-                })}
-                {trackers.map((tracker) => {
-                  const Icon = TRACKER_ICONS[tracker.tracker] ?? BlocksIcon;
-                  return (
-                    <ConnectionRow
-                      key={tracker.tracker}
-                      name={tracker.displayName}
-                      machines={machines}
-                      mark={<Icon className="size-4" aria-hidden />}
-                      cell={(machine) => trackerCell(machine.snapshot!, tracker.tracker)}
-                      onPress={(machine) =>
-                        openScreen(
-                          machine,
-                          "/settings/source-control",
-                          searchableSetting("issue-trackers").id,
-                        )
-                      }
-                    />
-                  );
-                })}
-                {mcpNames.map((name) => (
-                  <ConnectionRow
-                    key={name}
-                    name={name}
-                    machines={machines}
-                    mark={<BlocksIcon className="size-4" aria-hidden />}
-                    cell={(machine) =>
-                      withOutcome(machine, `mcp:${name}`, mcpCell(machine.snapshot!, name))
-                    }
-                    onPress={(machine, cell) => {
-                      if (cell.action !== "copy") {
-                        openScreen(machine, "/settings/tools", searchableSetting("mcp-servers").id);
-                        return;
-                      }
-                      const source = snapshots.find(
-                        (snapshot) => snapshot.settings.mcpServers[name] !== undefined,
-                      )?.settings.mcpServers[name];
-                      if (source === undefined) return;
-                      // Another machine's command runs here only after the person has read it.
-                      setDialog({
-                        kind: "mcp",
-                        machine,
-                        initial: { name, config: copyableMcpServer(source) },
-                      });
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-            <LinkRow label="MCP servers, skills, rules and plugins" to="/settings/tools" />
-            <LinkRow label="Source control and issue trackers" to="/settings/source-control" />
-          </TabSection>
+                  ))}
+                </div>
+              )}
+              <LinkRow label="MCP servers, skills, rules and plugins" to="/settings/tools" />
+              <LinkRow label="Source control and issue trackers" to="/settings/source-control" />
+            </TabSection>
+          ) : null}
 
-          <TabSection id="local-models">
-            {servers.length === 0 ? null : (
-              <div className="divide-y divide-border px-4">
-                {servers.map((server) => (
-                  <ConnectionRow
-                    key={server.id}
-                    name={server.displayName}
-                    machines={machines}
-                    mark={<CpuIcon className="size-4" aria-hidden />}
-                    cell={(machine) => inferenceCell(machine.snapshot!, server.id)}
-                    onPress={(machine, cell) => {
-                      if (cell.action === "add") setDialog({ kind: "inference", machine });
-                      else openScreen(machine, "/settings/inference");
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-            <LinkRow label="Inference servers" to="/settings/inference" />
-          </TabSection>
+          {section === "local-models" ? (
+            <TabSection id="local-models">
+              {servers.length === 0 ? null : (
+                <div className="divide-y divide-border px-4">
+                  {servers.map((server) => (
+                    <ConnectionRow
+                      key={server.id}
+                      name={server.displayName}
+                      machines={machines}
+                      mark={<CpuIcon className="size-4" aria-hidden />}
+                      cell={(machine) => inferenceCell(machine.snapshot!, server.id)}
+                      onPress={(machine, cell) => {
+                        if (cell.action === "add") setDialog({ kind: "inference", machine });
+                        else openScreen(machine, "/settings/inference");
+                      }}
+                    />
+                  ))}
+                </div>
+              )}
+              <LinkRow label="Inference servers" to="/settings/inference" />
+            </TabSection>
+          ) : null}
         </div>
       </div>
-
-      <ScreenRows machines={machines} />
 
       {dialog === null ? null : (
         <AddDialogs
