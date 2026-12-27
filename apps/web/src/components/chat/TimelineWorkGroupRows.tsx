@@ -521,11 +521,12 @@ export function WorkGroupToggleTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
+  const t = useT();
   const ctx = use(TimelineRowCtx);
   const label = row.summary;
   return (
     <WorkLogButton
-      aria-label={label}
+      aria-label={row.hasFailure ? t("{label}, tool call failed", { label }) : label}
       aria-expanded={row.expanded}
       onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
       icon={

@@ -369,7 +369,6 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
   onSubmitWithMode?: ((mode: "queue" | "steer" | "restart") => void) | undefined;
-  onFinishVoice?: (() => void) | undefined;
   compactBeforeSendTokens: number | null;
   keepFullHistory: boolean;
 }) {
@@ -390,7 +389,6 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         showPlanFollowUpPrompt={props.showPlanFollowUpPrompt}
         promptHasText={props.promptHasText}
         voiceInputActive={props.voiceInputActive ?? false}
-        onFinishVoice={props.onFinishVoice}
         isSendBusy={props.isSendBusy}
         sendDisabledReason={props.sendDisabledReason}
         isEnvironmentUnavailable={props.isEnvironmentUnavailable}

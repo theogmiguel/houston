@@ -46,8 +46,6 @@ interface ComposerPrimaryActionsProps {
   promptHasText: boolean;
   /** Dictation is running; Send finishes it and submits once the transcript lands. */
   voiceInputActive?: boolean;
-  /** Set while the microphone is listening; the corner ends the recording. */
-  onFinishVoice?: (() => void) | undefined;
   isSendBusy: boolean;
   sendDisabledReason: string | null;
   isEnvironmentUnavailable: boolean;
@@ -193,7 +191,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   showPlanFollowUpPrompt,
   promptHasText,
   voiceInputActive = false,
-  onFinishVoice,
   isSendBusy,
   sendDisabledReason,
   isEnvironmentUnavailable,
@@ -239,14 +236,6 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
       {...pointerFocusProps}
     />
   );
-
-  if (onFinishVoice) {
-    return (
-      <ComposerActionPill {...pointerFocusProps} onClick={onFinishVoice}>
-        {t("Done")}
-      </ComposerActionPill>
-    );
-  }
 
   if (pendingAction) {
     return (

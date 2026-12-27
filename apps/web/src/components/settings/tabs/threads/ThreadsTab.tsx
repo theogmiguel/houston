@@ -1,6 +1,10 @@
+import type { ComponentType } from "react";
+
 import { SaveFailuresContext, useSaveFailureStore } from "../../saveFailures";
 import { SettingsPageContainer } from "../../settingsLayout";
 import { useSettingsScope } from "../../SettingsScopeContext";
+import type { SettingsSectionId } from "../../shell/sections";
+import { useSettingsSection } from "../../shell/useSettingsSection";
 import { useScopedSettings } from "../../useScopedSettings";
 import { AutomationsSection } from "./AutomationsSection";
 import { CleanupSection } from "./CleanupSection";
@@ -9,7 +13,18 @@ import { NewThreadsSection } from "./NewThreadsSection";
 import { NotificationsSection } from "./NotificationsSection";
 import { WhileRunningSection } from "./WhileRunningSection";
 
+const SECTIONS: Partial<Record<SettingsSectionId, ComponentType>> = {
+  "new-threads": NewThreadsSection,
+  "while-running": WhileRunningSection,
+  notifications: NotificationsSection,
+  "commits-and-merging": CommitsSection,
+  cleanup: CleanupSection,
+  automations: AutomationsSection,
+};
+
+/** The page of one Threads section. */
 export function ThreadsTab() {
+  const Section = SECTIONS[useSettingsSection()?.id ?? "new-threads"] ?? NewThreadsSection;
   const { search, target } = useSettingsScope();
   const failures = useSaveFailureStore(JSON.stringify(search));
   const envMode = useScopedSettings((settings) => settings.defaultThreadEnvMode);
@@ -29,12 +44,7 @@ export function ThreadsTab() {
       }}
     >
       <SaveFailuresContext value={failures}>
-        <NewThreadsSection />
-        <WhileRunningSection />
-        <NotificationsSection />
-        <CommitsSection />
-        <CleanupSection />
-        <AutomationsSection />
+        <Section />
       </SaveFailuresContext>
     </SettingsPageContainer>
   );

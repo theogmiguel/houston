@@ -1,4 +1,11 @@
-import { Navigate, Outlet, createFileRoute, redirect, useLocation } from "@tanstack/react-router";
+import {
+  Navigate,
+  Outlet,
+  createFileRoute,
+  redirect,
+  useChildMatches,
+  useLocation,
+} from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import { Swap } from "../components/ui/swap";
@@ -9,10 +16,17 @@ import {
 import { useEnvironments } from "../state/environments";
 import { SettingsScopeNotice } from "../components/settings/SettingsScopeNotice";
 import {
+  hasProjectAxis,
   SETTINGS_DEVICE_ONLY_PATHS,
   SETTINGS_MACHINE_ONLY_PATHS,
 } from "../components/settings/shell/AppliesTo";
+import { normalizeSettingsPathname } from "../components/settings/shell/sections";
 import { SettingsShell } from "../components/settings/shell/SettingsShell";
+import {
+  DrawnSettingsSectionContext,
+  useSettingsSection,
+} from "../components/settings/shell/useSettingsSection";
+import { validateSettingsScopeSearch } from "../components/settings/settingsScope";
 import { SettingsPageContainer } from "../components/settings/settingsLayout";
 import {
   retainSettingsScope,
@@ -112,9 +126,22 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
   return children;
 }
 
+/**
+ * The routed page, only while it is the one this layer was drawn for. The location changes before
+ * the next page has loaded, and until then the outlet still renders the last one.
+ */
+function SettingsOutlet({ pathname }: { readonly pathname: string }) {
+  const routed = useChildMatches({ select: (matches) => matches.at(-1)?.pathname });
+  const isDrawnPage =
+    routed === undefined ||
+    normalizeSettingsPathname(routed) === normalizeSettingsPathname(pathname);
+  return isDrawnPage ? <Outlet /> : null;
+}
+
 function SettingsContent() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { search, environment } = useSettingsScope();
+  const section = useSettingsSection();
   const contentScopeKey =
     pathname === "/settings/diagnostics" || pathname === "/settings/providers"
       ? environment?.environmentId
@@ -123,31 +150,34 @@ function SettingsContent() {
   return (
     <SettingsShell>
       <Swap
-        swapKey={`${pathname}:${contentScopeKey}`}
+        swapKey={`${pathname}:${section?.id ?? ""}:${contentScopeKey}`}
         className="min-h-0 flex flex-1 flex-col"
         contentClassName="min-h-0 flex flex-1 flex-col"
         innerClassName="min-h-0 flex flex-1 flex-col"
       >
-        <SettingsScopeBoundary pathname={pathname}>
-          <Outlet />
-        </SettingsScopeBoundary>
+        <DrawnSettingsSectionContext value={section}>
+          <SettingsScopeBoundary pathname={pathname}>
+            <SettingsOutlet pathname={pathname} />
+          </SettingsScopeBoundary>
+        </DrawnSettingsSectionContext>
       </Swap>
     </SettingsShell>
   );
 }
 
 function SettingsRouteLayout() {
-  const rawSearch = Route.useSearch();
+  const rawSearch = validateSettingsScopeSearch({ ...Route.useSearch() });
+  const section = useSettingsSection();
   const navigate = Route.useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
-  // The App and Connections tabs have no project axis; the URL keeps the choice for Threads.
+  // Most sections have no project axis; the URL keeps the choice for those that do.
   // The Connections tab has a column per machine, so a chosen one narrows nothing there.
   const scopeSearch =
     pathname === "/settings/connections"
       ? {}
-      : SETTINGS_MACHINE_ONLY_PATHS.has(pathname)
-        ? { ...rawSearch, project: undefined, checkout: undefined }
-        : rawSearch;
+      : hasProjectAxis(pathname, section)
+        ? rawSearch
+        : { ...rawSearch, project: undefined, checkout: undefined };
   return (
     <SettingsScopeProvider
       search={scopeSearch}
@@ -161,6 +191,7 @@ function SettingsRouteLayout() {
             project: next.project,
             machine: next.machine,
             checkout: next.checkout,
+            ...(section === undefined ? {} : { section: section.id }),
           }),
           hash: "",
           resetScroll: false,
@@ -184,7 +215,14 @@ export const Route = createFileRoute("/_chat/settings")({
     // Imported here because a static import would load the whole search index at boot.
     const { movedSettingsPath } = await import("../components/settings/settingsSearch");
     const moved = movedSettingsPath(location.pathname, location.hash);
-    if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });
+    if (moved) {
+      throw redirect({
+        to: moved.to,
+        search: { ...search, section: moved.section },
+        hash: true,
+        replace: true,
+      });
+    }
     // Agents are listed on the Connections tab; this route is one agent's screen.
     const { instanceId } = search as { readonly instanceId?: string };
     if (location.pathname === "/settings/providers" && !instanceId) {

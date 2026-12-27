@@ -2652,10 +2652,10 @@ describe("deriveMessagesTimelineRows", () => {
   });
 
   it.each([
-    ["an early failure", ["failed", "completed", "completed"], ["work", "work-toggle"]],
-    ["a middle failure", ["completed", "failed", "completed"], ["work", "work", "work"]],
-    ["a final failure", ["completed", "completed", "failed"], ["work-toggle", "work"]],
-  ] as const)("never counts %s inside a group of calls", (_, statuses, kinds) => {
+    ["an early failure", ["failed", "completed", "completed"], false],
+    ["a middle failure", ["completed", "failed", "completed"], false],
+    ["a final failure", ["completed", "completed", "failed"], true],
+  ] as const)("keeps %s in its group and says when it is the latest", (_, statuses, hasFailure) => {
     const rows = deriveMessagesTimelineRows({
       timelineEntries: statuses.map((status, index) => ({
         id: `work-entry-${index}`,
@@ -2675,9 +2675,113 @@ describe("deriveMessagesTimelineRows", () => {
       supportsConversationRollback: false,
     });
 
-    expect(rows.map((row) => row.kind)).toEqual(kinds);
-    expect(rows.flatMap((row) => (row.kind === "work" ? row.groupedEntries : []))).toContainEqual(
-      expect.objectContaining({ toolLifecycleStatus: "failed" }),
+    expect(rows).toMatchObject([{ kind: "work-toggle", hiddenCount: 3, hasFailure }]);
+  });
+});
+
+describe("the steps between two messages", () => {
+  const runId = RunId.make("turn-1");
+  const at = (second: number) => `2026-01-01T00:00:0${second}Z`;
+  const step = (id: string, second: number, fields: Record<string, unknown>): TimelineEntry =>
+    ({
+      kind: "work",
+      id,
+      createdAt: at(second),
+      entry: {
+        id,
+        createdAt: at(second),
+        runId,
+        label: id,
+        tone: "tool",
+        toolLifecycleStatus: "completed",
+        ...fields,
+      },
+    }) as TimelineEntry;
+  // Claude names every command it runs.
+  const command = (id: string, second: number, toolLifecycleStatus = "completed") =>
+    step(id, second, {
+      itemType: "command_execution",
+      command: `cat ${id}`,
+      toolLifecycleStatus,
+      projectedItem: {
+        item: { type: "command_execution", title: `Read the ${id}`, input: `cat ${id}` },
+      },
+    });
+  const thought = step("thought", 2, {
+    itemType: "reasoning",
+    tone: "thinking",
+    detail: "The two disagree.",
+  });
+  const edit = step("edit", 4, {
+    itemType: "file_change",
+    structuredPayload: { type: "file_change", fileName: "a.ts", additions: 3, deletions: 1 },
+  });
+  const rows = (
+    timelineEntries: ReadonlyArray<TimelineEntry>,
+    fields: Partial<Parameters<typeof deriveMessagesTimelineRows>[0]> = {},
+  ) =>
+    deriveMessagesTimelineRows({
+      timelineEntries,
+      latestRun: { runId, status: "running", startedAt: at(0), completedAt: null },
+      isWorking: true,
+      runningRunId: runId,
+      activeTurnStartedAt: at(0),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      ...fields,
+    });
+
+  it("are one line, whatever the agent named, thought, edited or failed at", () => {
+    expect(
+      rows([command("rules", 1), thought, command("drops", 3, "failed"), edit, command("map", 5)]),
+    ).toMatchObject([
+      {
+        kind: "work-toggle",
+        hiddenCount: 5,
+        summary: "Ran 3 commands and edited 1 file",
+        diffStat: { additions: 3, deletions: 1 },
+        hasFailure: false,
+      },
+      { kind: "working" },
+    ]);
+  });
+
+  it("stay one line, with the same id, around calls still in flight", () => {
+    const parallel = (first: string, second: string) =>
+      rows([
+        command("rules", 1, first),
+        command("drops", 2),
+        command("map", 3, second),
+        command("quests", 4),
+      ]);
+    const running = parallel("inProgress", "inProgress");
+    expect(running).toMatchObject([
+      { kind: "work-toggle", hiddenCount: 2 },
+      { kind: "working", live: { entries: [{ id: "rules" }, { id: "map" }] } },
+    ]);
+    const settled = parallel("completed", "completed");
+    expect(settled).toMatchObject([{ kind: "work-toggle", hiddenCount: 4 }, { kind: "working" }]);
+    expect(settled[0]!.id).toBe(running[0]!.id);
+  });
+
+  it("stay one line in a failed turn", () => {
+    const failed = rows([command("rules", 1), command("drops", 2), command("map", 3)], {
+      latestRun: { runId, status: "failed", startedAt: at(0), completedAt: at(5) },
+      isWorking: false,
+      runningRunId: null,
+      expandedRunIds: new Set([runId]),
+    });
+    expect(failed.filter((row) => row.kind === "work-toggle")).toMatchObject([{ hiddenCount: 3 }]);
+    expect(failed.some((row) => row.kind === "work")).toBe(false);
+  });
+
+  it("split where you answered an approval", () => {
+    const decision = step("decision", 2, {
+      itemType: "approval_request",
+      projectedItem: { item: { type: "approval_request", status: "completed" } },
+    });
+    expect(rows([command("rules", 1), decision, command("map", 3)]).map((row) => row.kind)).toEqual(
+      ["work", "work", "work", "working"],
     );
   });
 });
@@ -4955,7 +5059,7 @@ describe("expanded turn fold", () => {
     expect(groupRows.slice(0, -1).some((row) => row.endsFoldGroup === true)).toBe(false);
   });
 
-  it("hands the edit to a lone read of the same file and carries the fold header's time to its rows", () => {
+  it("carries the fold header's time to its rows", () => {
     const read = {
       id: "entry-read",
       kind: "work" as const,
@@ -4971,33 +5075,14 @@ describe("expanded turn fold", () => {
         toolLifecycleStatus: "completed" as const,
       },
     };
-    const edit = {
-      id: "entry-edit",
-      kind: "work" as const,
-      createdAt: at(3),
-      entry: {
-        id: "edit",
-        createdAt: at(3),
-        runId,
-        label: "Edited",
-        tone: "tool" as const,
-        itemType: "file_change" as const,
-        structuredPayload: {
-          type: "file_change" as const,
-          fileName: "/repo/atlas-api/CHANGELOG.md",
-        },
-      },
-    };
     const result = rows([
       message("user-1", "user", "Go", 0),
       read,
-      edit,
       message("assistant-1", "assistant", "Done", 20),
     ] as never);
 
     const work = result.filter((row) => row.kind === "work");
     expect(work.flatMap((row) => row.groupedEntries.map((entry) => entry.id))).toEqual(["read"]);
-    expect(work[0]?.groupedEntries[0]?.mergedFileChange?.id).toBe("edit");
     const fold = result.find((row) => row.kind === "turn-fold")!;
     expect(work[0]?.headerCreatedAt).toBe(fold.createdAt);
   });
@@ -5032,25 +5117,22 @@ describe("a read followed by that file's edit", () => {
       supportsConversationRollback: false,
       ...(expanded ? { expandedWorkGroupIds: new Set(["work-group:ran"]) } : {}),
     });
-  const cards = (derived: ReturnType<typeof rows>) =>
-    derived.filter(
-      (row) => row.kind === "work" && row.groupedEntries[0]?.itemType === "file_change",
-    );
+  const opened = (derived: ReturnType<typeof rows>) =>
+    derived.flatMap((row) => (row.kind === "work" ? row.groupedEntries : []));
 
   it("hands the edit to the read row instead of drawing a second card for the file", () => {
-    const derived = rows([command, read, edit("/repo/atlas-api/CHANGELOG.md")], true);
-    expect(cards(derived)).toHaveLength(0);
-    const group = derived.find((row) => row.kind === "work" && row.isExpandedToolGroup);
-    expect(group?.kind === "work" && group.groupedEntries.map((e) => e.id)).toEqual([
-      "ran",
-      "read",
-    ]);
-    expect(group?.kind === "work" && group.groupedEntries[1]?.mergedFileChange?.id).toBe("edit");
+    const entries = opened(rows([command, read, edit("/repo/atlas-api/CHANGELOG.md")], true));
+    expect(entries.map((e) => e.id)).toEqual(["ran", "read"]);
+    expect(entries[1]?.mergedFileChange?.id).toBe("edit");
   });
 
-  it("keeps the card for another file and while the group is collapsed", () => {
-    expect(cards(rows([command, read, edit("atlas-api/README.md")], true))).toHaveLength(1);
-    expect(cards(rows([command, read, edit("atlas-api/CHANGELOG.md")], false))).toHaveLength(1);
+  it("keeps the card for another file, and none while the group is closed", () => {
+    expect(
+      opened(rows([command, read, edit("atlas-api/README.md")], true)).map((e) => e.id),
+    ).toEqual(["ran", "read", "edit"]);
+    expect(rows([command, read, edit("atlas-api/CHANGELOG.md")], false)).toMatchObject([
+      { kind: "work-toggle", hiddenCount: 3 },
+    ]);
   });
 });
 

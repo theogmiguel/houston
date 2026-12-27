@@ -15,6 +15,7 @@ import {
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
   searchSettings,
+  settingsSectionForAnchor,
   SETTINGS_SECTION_LABELS,
   SETTINGS_SEARCH_ITEMS,
   sourceControlHostSearchItems,
@@ -453,8 +454,16 @@ describe("movedSettingsPath", () => {
       ["/settings/scheduled-tasks", "", "/settings/automations"],
       ["/settings/workflows", "", "/settings/automations"],
     ] as const) {
-      expect(movedSettingsPath(from, hash), `${from}#${hash}`).toBe(to);
+      expect(movedSettingsPath(from, hash)?.to, `${from}#${hash}`).toBe(to);
     }
+  });
+
+  it("names the section an old page became", () => {
+    expect(movedSettingsPath("/settings/diffs", "")).toEqual({
+      to: "/settings/app",
+      section: "diffs",
+    });
+    expect(movedSettingsPath("/settings/workflows", "")).toEqual({ to: "/settings/automations" });
   });
 
   it("leaves current pages alone", () => {
@@ -462,6 +471,21 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/voice", "transcription-environment")).toBeNull();
     expect(movedSettingsPath("/settings/app", "time-format")).toBeNull();
     expect(movedSettingsPath("/settings/storage", "")).toBeNull();
+  });
+});
+
+describe("settingsSectionForAnchor", () => {
+  it("finds the section that holds a row, an old anchor or a section itself", () => {
+    for (const [path, hash, section] of [
+      ["/settings/threads", "git-fetch-interval", "commits-and-merging"],
+      ["/settings/threads", "text-generation", "commits-and-merging"],
+      ["/settings/app", "quick-composer", "shortcuts"],
+      ["/settings/app", "settings-section-look", "look"],
+      ["/settings/connections", "providers", "agents"],
+    ] as const) {
+      expect(settingsSectionForAnchor(path, hash), hash).toBe(section);
+    }
+    expect(settingsSectionForAnchor("/settings/app", "no-such-row")).toBeUndefined();
   });
 });
 

@@ -47,6 +47,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 }));
 
 const WIDE = { width: 1400, height: 900 } as const;
+const FULL_HD = { width: 1920, height: 1080 } as const;
 const NARROW = { width: 820, height: 900 } as const;
 const PHONE = { width: 390, height: 844 } as const;
 
@@ -78,21 +79,24 @@ async function open(path: string, size: { width: number; height: number } = WIDE
   };
 }
 
-const sectionHeadings = () =>
-  [
-    ...document.querySelectorAll(
-      "[data-settings-page-scroll] section[data-settings-section] > [data-settings-scroll-target] h2",
-    ),
-  ].map((node) => node.textContent?.trim());
+const shownTitle = () =>
+  document.querySelector("[data-settings-page-scroll] h2")?.textContent?.trim();
+const shownSections = () =>
+  [...document.querySelectorAll<HTMLElement>("[data-settings-section]")].map(
+    (node) => node.dataset.settingsSection,
+  );
+const sectionList = () => page.getByRole("navigation", { name: "Settings sections" });
 const listedSections = () =>
   [...document.querySelectorAll('nav[aria-label="Settings sections"] button')].map((node) =>
     node.textContent?.trim(),
   );
 const currentSection = () =>
   document
-    .querySelector('nav[aria-label="Settings sections"] [aria-current="true"]')
+    .querySelector('nav[aria-label="Settings sections"] [aria-current="page"]')
     ?.textContent?.trim();
-const sectionTitles = (tab: number) => SETTINGS_TABS[tab]!.sections.map((section) => section.title);
+const openSection = (name: string) =>
+  sectionList().getByRole("button", { name, exact: true }).click();
+const ALL_SECTIONS = SETTINGS_TABS.flatMap((tab) => tab.sections);
 const scroller = () => document.querySelector<HTMLElement>("[data-settings-page-scroll]")!;
 const search = () => page.getByRole("combobox", { name: "Search settings" });
 
@@ -149,63 +153,90 @@ const searchablePaths = () => [
 ];
 
 describe("the Settings page", () => {
-  it("opens on Threads with its sections listed and no thread sidebar", async () => {
+  it("opens on the first section with every section listed and no thread sidebar", async () => {
     await using app = await open("/settings");
     expect(app.router.state.location.pathname).toBe("/settings/threads");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(0));
-    expect(listedSections()).toEqual(sectionTitles(0));
+    await expect.poll(shownSections).toEqual(["new-threads"]);
+    expect(shownTitle()).toBe("New threads");
+    expect(listedSections()).toEqual(ALL_SECTIONS.map((section) => section.title));
     expect(currentSection()).toBe("New threads");
     const box = scroller().closest("[data-app-modal]")!.getBoundingClientRect();
     expect([box.left, box.width]).toEqual([0, WIDE.width]);
   });
 
-  it("has every section of the App and Connections tabs", async () => {
-    await using app = await open("/settings/app");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(1));
-    await page.getByRole("button", { name: "Connections", exact: true }).click();
-    await expect.poll(() => app.router.state.location.pathname).toBe("/settings/connections");
-    await expect.poll(listedSections).toEqual(sectionTitles(2));
-  });
-
-  it("shows no row twice on a tab", async () => {
-    await using app = await open("/settings/threads");
+  it("shows the section that is clicked, and only that one, on a tall window", async () => {
+    await using app = await open("/settings", FULL_HD);
     for (const tab of SETTINGS_TABS) {
-      await app.router.navigate({ to: tab.to });
-      await expect.poll(listedSections).toEqual(tab.sections.map((section) => section.title));
-      const ids = [...scroller().querySelectorAll("[id]")]
-        .map((node) => node.id)
-        .filter((id) => !id.startsWith("base-ui") && !id.startsWith("_"));
-      expect(
-        ids.filter((id, index) => ids.indexOf(id) !== index),
-        tab.to,
-      ).toEqual([]);
+      for (const section of tab.sections) {
+        await openSection(section.title);
+        await expect.poll(currentSection).toBe(section.title);
+        await expect.poll(shownTitle, { message: section.id }).toBe(section.title);
+        if (section.to) {
+          expect(app.router.state.location.pathname).toBe(section.to);
+          continue;
+        }
+        expect(app.router.state.location.pathname).toBe(tab.to);
+        await expect.poll(shownSections).toEqual([section.id]);
+        const ids = [...scroller().querySelectorAll("[id]")]
+          .map((node) => node.id)
+          .filter((id) => !id.startsWith("base-ui") && !id.startsWith("_"));
+        expect(
+          ids.filter((id, index) => ids.indexOf(id) !== index),
+          section.id,
+        ).toEqual([]);
+      }
     }
   });
 
-  it("scrolls to a clicked section and follows the scroll", async () => {
-    await using _app = await open("/settings/threads");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(0));
-    await page.getByRole("button", { name: "Cleanup", exact: true }).click();
-    await expect.poll(() => scroller().scrollTop).toBeGreaterThan(0);
-    expect(currentSection()).toBe("Cleanup");
-
-    scroller().dispatchEvent(new WheelEvent("wheel", { bubbles: true }));
-    scroller().scrollTop = 0;
-    await expect.poll(currentSection).toBe("New threads");
-    scroller().scrollTop = scroller().scrollHeight;
-    await expect.poll(currentSection).toBe("Automations");
+  it("never shows the last page's section under the new title while the next one loads", async () => {
+    await using app = await open("/settings/threads?section=automations");
+    await expect.poll(shownSections).toEqual(["automations"]);
+    const route = app.router.routesById["/_chat/settings/app"];
+    const loaded = Promise.withResolvers<void>();
+    route.options.loader = () => loaded.promise;
+    try {
+      await openSection("Window");
+      await expect.poll(currentSection).toBe("Window");
+      // Long enough for the old page's layer to finish fading out.
+      await expect.poll(shownSections).toEqual([]);
+      loaded.resolve();
+      await expect.poll(shownSections).toEqual(["window"]);
+      expect(shownTitle()).toBe("Window");
+    } finally {
+      loaded.resolve();
+      delete route.options.loader;
+    }
   });
 
-  it("leaves out what a project cannot change, and drops the project for a shared result", async () => {
+  it("starts a section at its top and keeps it after a row's link is followed", async () => {
+    await using app = await open("/settings/threads?section=while-running", {
+      width: 1400,
+      height: 420,
+    });
+    await expect.poll(shownSections).toEqual(["while-running"]);
+    scroller().scrollTop = scroller().scrollHeight;
+    expect(scroller().scrollTop).toBeGreaterThan(0);
+    await openSection("Commits and merging");
+    await expect.poll(shownSections).toEqual(["commits-and-merging"]);
+    expect(scroller().scrollTop).toBe(0);
+
+    await app.router.navigate({ to: "/settings/threads", hash: "auto-settle-merged-threads" });
+    await expect.poll(() => app.router.state.location.hash).toBe("");
+    expect(app.router.state.location.search).toMatchObject({ section: "cleanup" });
+    // The layer fading out keeps its own section, so the new one is never mounted twice.
+    expect(shownSections().filter((id) => id === "cleanup")).toHaveLength(1);
+  });
+
+  it("offers a project only where one can change something, and remembers it", async () => {
     await using app = await open("/settings/threads");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(0));
     await chooseProject();
-    const projectSections = SETTINGS_TABS[0]!.sections
-      .filter((section) => section.projectScoped)
-      .map((section) => section.title);
-    await expect.poll(sectionHeadings).toEqual(projectSections);
-    expect(listedSections()).toEqual(projectSections);
-    expect(document.getElementById("snooze-limited-threads")).toBeNull();
+    await openSection("Notifications");
+    await expect.poll(shownSections).toEqual(["notifications"]);
+    expect(page.getByRole("button", { name: /^Project scope:/ }).elements()).toHaveLength(0);
+    await openSection("Cleanup");
+    await expect
+      .element(page.getByRole("button", { name: "Project scope: houston" }))
+      .toBeVisible();
 
     await search().fill("at a usage limit");
     await page
@@ -214,11 +245,12 @@ describe("the Settings page", () => {
       .click();
     await expect.poll(() => app.router.state.location.search).not.toHaveProperty("project");
     await expect.poll(() => document.getElementById("snooze-limited-threads")).not.toBeNull();
+    expect(currentSection()).toBe("While running");
   });
 
   it('focuses search on "/" and names each result\'s tab and section', async () => {
     await using app = await open("/settings/app");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(1));
+    await expect.poll(shownSections).toEqual(["window"]);
     await userEvent.keyboard("/");
     await expect.element(search()).toHaveFocus();
     await search().fill("merge method");
@@ -227,11 +259,12 @@ describe("the Settings page", () => {
       .toBeVisible();
     await userEvent.keyboard("{Enter}");
     await expect.poll(() => app.router.state.location.pathname).toBe("/settings/threads");
+    await expect.poll(shownSections).toEqual(["commits-and-merging"]);
   });
 
   it("searches by the translated title", async () => {
     await using app = await open("/settings/threads");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(0));
+    await expect.poll(shownSections).toEqual(["new-threads"]);
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
       onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -249,21 +282,20 @@ describe("the Settings page", () => {
 
   it("offers the sections in a menu when the window is narrow", async () => {
     await using app = await open("/settings/app", NARROW);
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(1));
+    await expect.poll(shownSections).toEqual(["window"]);
     expect(document.querySelector('nav[aria-label="Settings sections"]')?.checkVisibility()).toBe(
       false,
     );
     await page.getByRole("button", { name: "Sections" }).click();
     await page.getByRole("menuitem", { name: "Labs" }).click();
-    await expect.poll(() => scroller().scrollTop).toBeGreaterThan(0);
+    await expect.poll(shownSections).toEqual(["labs"]);
     expect(app.router.state.location.pathname).toBe("/settings/app");
   });
 
   it("keeps the header inside a phone screen", async () => {
     await using _app = await open("/settings/threads", PHONE);
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(0));
+    await expect.poll(shownSections).toEqual(["new-threads"]);
     for (const element of [
-      page.getByRole("button", { name: "Connections", exact: true }).element(),
       search().element(),
       page.getByRole("button", { name: "Sections" }).element(),
     ]) {
@@ -273,11 +305,19 @@ describe("the Settings page", () => {
     }
   });
 
-  it("returns from an inner screen to its tab's section", async () => {
+  it("returns from an inner screen to its section", async () => {
     await using app = await open("/settings/storage");
-    await page.getByRole("link", { name: "Threads" }).click();
+    await page.getByRole("link", { name: "Cleanup" }).click();
     await expect.poll(() => app.router.state.location.pathname).toBe("/settings/threads");
-    await expect.poll(currentSection).toBe("Cleanup");
+    await expect.poll(shownSections).toEqual(["cleanup"]);
+    expect(currentSection()).toBe("Cleanup");
+  });
+
+  it("opens an old page's link on the section its settings moved to", async () => {
+    await using app = await open("/settings/diffs");
+    await expect.poll(shownSections).toEqual(["diffs"]);
+    await app.router.navigate({ to: "/settings/threads", hash: "text-generation" });
+    await expect.poll(shownSections).toEqual(["commits-and-merging"]);
   });
 
   it.each([
@@ -347,30 +387,29 @@ async function capturing() {
 }
 
 describe("Settings captures", () => {
-  it("photographs the Threads tab, its search results and both scopes", async () => {
+  it("photographs every section", async () => {
     if (!(await capturing())) return;
     setAppearanceMode("dark");
-    await using _app = await open("/settings/threads");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(0));
-    await photograph("threads");
+    await using _app = await open("/settings/threads", FULL_HD);
+    for (const section of ALL_SECTIONS) {
+      await openSection(section.title);
+      await expect.poll(shownTitle).toBe(section.title);
+      await photograph(section.id);
+    }
+  });
+
+  it("photographs a project, the search results, light and an inner screen", async () => {
+    if (!(await capturing())) return;
+    setAppearanceMode("dark");
+    await using app = await open("/settings/threads");
     await chooseProject();
-    await photograph("threads-project");
+    await photograph("project");
     await search().fill("worktree");
     await photograph("search");
     await search().fill("");
     setAppearanceMode("light");
     await photograph("light");
-  });
-
-  it("photographs the other tabs and an inner screen", async () => {
-    if (!(await capturing())) return;
     setAppearanceMode("dark");
-    await using app = await open("/settings/app");
-    await expect.poll(sectionHeadings).toEqual(sectionTitles(1));
-    await photograph("app");
-    await app.router.navigate({ to: "/settings/connections" });
-    await expect.poll(listedSections).toEqual(sectionTitles(2));
-    await photograph("connections");
     await app.router.navigate({ to: "/settings/storage" });
     await photograph("inner-storage");
   });
@@ -383,5 +422,7 @@ describe("Settings captures", () => {
     setAppearanceMode("dark");
     await using _app = await open("/settings/threads", size);
     await photograph(name);
+    await page.getByRole("button", { name: "Sections" }).click();
+    await photograph(`${name}-sections`);
   });
 });
