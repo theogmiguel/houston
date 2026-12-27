@@ -12,7 +12,6 @@ import {
 } from "../../IntegrationsSettings";
 import { TabSection } from "../../shell/TabSection";
 import { LinkRow } from "../../shell/LinkRow";
-import { MoreRows } from "../../shell/MoreRows";
 import { previewBridge } from "../../../preview/previewBridge";
 
 export function BrowserSection() {
@@ -22,30 +21,17 @@ export function BrowserSection() {
       <BrowserLinkTargetSetting disabled={desktopOnly} />
       {/* Not desktop-only: web clients search from server-run browser tabs too. */}
       <BrowserSearchEngineSetting />
-      <MoreRows
-        targetIds={[
-          "browser-auto-show-floating-preview",
-          "browser-default-profile",
-          "browser-default-viewport",
-          "browser-default-zoom",
-          "browser-default-appearance",
-          "browser-recording-frame-rate",
-          "browser-recording-key-presses",
-          "browser-recording-mouse-presses",
-        ]}
-      >
-        <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
-        <BrowserDefaultProfileSetting disabled={desktopOnly} />
-        <BrowserViewportSetting disabled={desktopOnly} />
-        <BrowserZoomSetting disabled={desktopOnly} />
-        <BrowserAppearanceSetting disabled={desktopOnly} />
-        {previewBridge ? (
-          <>
-            <BrowserRecordingFrameRateSetting disabled={desktopOnly} />
-            <BrowserRecordingInputSettings disabled={desktopOnly} />
-          </>
-        ) : null}
-      </MoreRows>
+      <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
+      <BrowserDefaultProfileSetting disabled={desktopOnly} />
+      <BrowserViewportSetting disabled={desktopOnly} />
+      <BrowserZoomSetting disabled={desktopOnly} />
+      <BrowserAppearanceSetting disabled={desktopOnly} />
+      {previewBridge ? (
+        <>
+          <BrowserRecordingFrameRateSetting disabled={desktopOnly} />
+          <BrowserRecordingInputSettings disabled={desktopOnly} />
+        </>
+      ) : null}
       <LinkRow id="browser" label="Browser profiles" to="/settings/browser" />
     </TabSection>
   );

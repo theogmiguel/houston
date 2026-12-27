@@ -21,6 +21,7 @@ import {
 } from "../../../../../test/fakeEnvironment";
 import { loadEmptyLayout } from "../../../../../test/loadedLayout";
 import { render } from "../../../../../test/render";
+import { findSettingsSection, type SettingsSectionId } from "../../shell/sections";
 
 vi.mock(
   "../../../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -43,13 +44,13 @@ const NARROW = { width: 820, height: 900 } as const;
 const PHONE = { width: 390, height: 844 } as const;
 
 async function open({
-  path = "/settings/threads",
+  section = "new-threads",
   size = WIDE,
   settings = {},
   managed,
   projectTitle = "houston",
 }: {
-  path?: string;
+  section?: SettingsSectionId;
   size?: { width: number; height: number };
   settings?: Parameters<typeof advertiseServerSettings>[0];
   managed?: NonNullable<Parameters<typeof advertiseServerSettings>[1]>["managedPolicy"];
@@ -65,13 +66,17 @@ async function open({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  const router = getRouter(createMemoryHistory({ initialEntries: [path] }));
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/settings/threads?section=${section}`] }),
+  );
   await router.load();
   const container = document.createElement("div");
   container.style.cssText = `height: ${size.height}px; width: ${size.width}px;`;
   const screen = await render(<AppRoot router={router} />, { container, router: false });
   await expect
-    .element(page.getByRole("heading", { name: "Notifications", level: 2 }), { timeout: 8_000 })
+    .element(page.getByRole("region", { name: findSettingsSection(section)!.section.title }), {
+      timeout: 8_000,
+    })
     .toBeInTheDocument();
   await document.fonts.ready;
   return {
@@ -95,6 +100,7 @@ describe("the Threads tab", () => {
   // Stays first: the cold app load counts against the first test, and this one only reads.
   it("reads a resume without a hold as resuming, and leaves it stored", async () => {
     await using app = await open({
+      section: "while-running",
       settings: { snoozeLimitedThreads: false, autoResumeLimitedThreads: true },
     });
     await expect.element(value("At a usage limit")).toHaveTextContent("Hold, then resume");
@@ -102,7 +108,7 @@ describe("the Threads tab", () => {
   });
 
   it("writes both keys of a usage limit choice in one update", async () => {
-    await using app = await open();
+    await using app = await open({ section: "while-running" });
     await expect.element(value("At a usage limit")).toHaveTextContent("Stop");
 
     await choose("At a usage limit", "Hold, then resume");
@@ -125,7 +131,10 @@ describe("the Threads tab", () => {
   });
 
   it("says what was not saved where the row is, and tries again", async () => {
-    await using app = await open({ settings: { pullRequestMergeMethod: "squash" } });
+    await using app = await open({
+      section: "commits-and-merging",
+      settings: { pullRequestMergeMethod: "squash" },
+    });
     app.server.fail("/workspace/.houston/settings.json");
 
     await choose("Merge method", "Rebase");
@@ -150,7 +159,10 @@ describe("the Threads tab", () => {
   });
 
   it("keeps a number of days that is not a preset", async () => {
-    await using app = await open({ settings: { sidebarAutoSettleAfterDays: 11 } });
+    await using app = await open({
+      section: "cleanup",
+      settings: { sidebarAutoSettleAfterDays: 11 },
+    });
     await expect.element(value("Close inactive threads after")).toHaveTextContent("11 days");
     expect(app.server.writes).toEqual([]);
   });
@@ -166,9 +178,6 @@ async function photograph(name: string) {
   await commands.writeCapture(name, base64);
 }
 const capturing = async () => (await commands.captureDirectory()) !== null;
-const scroller = () => document.querySelector<HTMLElement>("[data-settings-page-scroll]")!;
-const scrollToSection = (id: string) =>
-  document.getElementById(`settings-section-${id}`)!.scrollIntoView({ block: "start" });
 
 async function chooseProject(name: string) {
   await page.getByRole("button", { name: /^Project scope:/ }).click();
@@ -178,28 +187,6 @@ async function chooseProject(name: string) {
 const WORKTREE = { defaultThreadEnvMode: "worktree", defaultRuntimeMode: "full-access" } as const;
 
 describe("Threads captures", () => {
-  it("photographs every section, then light", async () => {
-    if (!(await capturing())) return;
-    setAppearanceMode("dark");
-    await using _app = await open({ settings: WORKTREE, size: { width: 1400, height: 1000 } });
-    await photograph("threads");
-    for (const id of ["notifications", "commits-and-merging", "cleanup"]) {
-      scrollToSection(id);
-      await photograph(`threads-${id}`);
-    }
-    for (const more of page.getByRole("button", { name: /more$/ }).elements()) {
-      (more as HTMLElement).click();
-    }
-    let index = 0;
-    for (const id of ["new-threads", "while-running", "commits-and-merging", "cleanup"]) {
-      scrollToSection(id);
-      await photograph(`more-${(index += 1)}-${id}`);
-    }
-    scroller().scrollTop = 0;
-    setAppearanceMode("light");
-    await photograph("light");
-  });
-
   it("photographs a project with its own values", async () => {
     if (!(await capturing())) return;
     setAppearanceMode("dark");
@@ -225,15 +212,15 @@ describe("Threads captures", () => {
     if (!(await capturing())) return;
     setAppearanceMode("dark");
     await using app = await open({
+      section: "commits-and-merging",
       settings: { pullRequestMergeMethod: "squash" },
       managed: { organization: "Acme", lockedSettings: ["defaultRuntimeMode"] },
     });
     app.server.fail("/workspace/.houston/settings.json");
-    scrollToSection("commits-and-merging");
     await choose("Merge method", "Rebase");
     await expect.element(page.getByRole("alert")).toBeVisible();
     await photograph("save-failed");
-    scroller().scrollTop = 0;
+    await page.getByRole("button", { name: "New threads", exact: true }).click();
     await value("Work in").hover();
     await page.getByText("Full access").hover({ force: true });
     await photograph("managed");
@@ -256,7 +243,5 @@ describe("Threads captures", () => {
     setAppearanceMode("dark");
     await using _app = await open({ size, settings: WORKTREE });
     await photograph(name);
-    scrollToSection("notifications");
-    await photograph(`${name}-notifications`);
   });
 });

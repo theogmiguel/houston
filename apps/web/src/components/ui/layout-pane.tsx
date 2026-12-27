@@ -102,7 +102,7 @@ export function LayoutPaneBody({
       <div aria-hidden className={cn("shrink-0", BAR_HEIGHT_CLS[placement])} />
       <div
         data-layout-pane-content=""
-        className="pointer-events-auto relative flex min-h-0 flex-1 flex-col overflow-clip rounded-b-(--r-group)"
+        className="pointer-events-auto relative flex min-h-0 flex-1 flex-col overflow-clip rounded-(--r-group)"
       >
         {children}
       </div>

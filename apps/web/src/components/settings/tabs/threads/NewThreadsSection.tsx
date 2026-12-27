@@ -28,7 +28,6 @@ import { BranchNamingAdvancedSettings, WorktreeBranchNamingRow } from "../../Bra
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 import { LinkRow } from "../../shell/LinkRow";
-import { MoreRows } from "../../shell/MoreRows";
 
 function AddProjectDirectoryRow() {
   const t = useT();
@@ -244,24 +243,13 @@ export function NewThreadsSection() {
       <StartFromRemoteRow />
       <DefaultPermissionsRow />
       <AgentToolsRow />
-      <MoreRows
-        targetIds={[
-          "worktree-submodules",
-          "storage-worktrees-location",
-          "worktree-branch-naming",
-          "automatic-pull",
-          "add-project-starts-in",
-          "host-folder-clone-layout",
-        ]}
-      >
-        <WorktreeSubmodulesRow />
-        {isProjectScope ? null : <WorktreesDirectoryRow />}
-        <WorktreeBranchNamingRow />
-        <BranchNamingAdvancedSettings />
-        <AutoPullRow />
-        <AddProjectDirectoryRow />
-        <HostFolderCloneRow />
-      </MoreRows>
+      <WorktreeSubmodulesRow />
+      {isProjectScope ? null : <WorktreesDirectoryRow />}
+      <WorktreeBranchNamingRow />
+      <BranchNamingAdvancedSettings />
+      <AutoPullRow />
+      <AddProjectDirectoryRow />
+      <HostFolderCloneRow />
       <ProjectDetailsRow />
     </TabSection>
   );

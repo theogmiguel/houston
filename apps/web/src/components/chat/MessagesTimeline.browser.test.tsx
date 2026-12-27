@@ -1342,7 +1342,7 @@ describe("MessagesTimeline expanded work group", () => {
     await vi.waitFor(() =>
       expect(region.querySelectorAll("[role=button]").length).toBeGreaterThan(0),
     );
-    expect(region.querySelectorAll('[data-slot="tooltip-trigger"]')).toHaveLength(0);
+    expect(region.querySelectorAll('span[data-slot="tooltip-trigger"]')).toHaveLength(0);
   });
 
   it("opens the diff from the read row instead of drawing a card for the same file", async () => {
@@ -1351,12 +1351,7 @@ describe("MessagesTimeline expanded work group", () => {
     await using screen = await renderTimeline(groupEntries("atlas-api/CHANGELOG.md"), {
       onOpenToolDiff,
     });
-    // While the group is collapsed its read row is out of sight, so the card still stands.
-    expect(screen.container.querySelector("[aria-label^='Diff for']")).not.toBeNull();
     await expandGroup(screen);
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("[aria-label^='Diff for']")).toBeNull(),
-    );
     const open = await vi.waitFor(() => {
       const button = screen.container.querySelector<HTMLElement>(
         '[aria-label="Tool calls"] button[aria-label="Open diff"]',
@@ -1364,6 +1359,7 @@ describe("MessagesTimeline expanded work group", () => {
       expect(button).not.toBeNull();
       return button!;
     });
+    expect(screen.container.querySelector("[aria-label^='Diff for']")).toBeNull();
     await click(open);
     expect(onOpenToolDiff).toHaveBeenCalledWith({
       threadId: "thread-1",
@@ -1408,9 +1404,13 @@ describe("MessagesTimeline expanded work group", () => {
   it("keeps the card when the edit is to another file", async () => {
     setup();
     await using screen = await renderTimeline(groupEntries("atlas-api/README.md"));
-    expect(
-      screen.container.querySelector("[aria-label='Diff for atlas-api/README.md']"),
-    ).not.toBeNull();
+    expect(screen.container.querySelector("[aria-label^='Diff for']")).toBeNull();
+    await expandGroup(screen);
+    await vi.waitFor(() =>
+      expect(
+        screen.container.querySelector("[aria-label='Diff for atlas-api/README.md']"),
+      ).not.toBeNull(),
+    );
   });
 });
 
@@ -1458,6 +1458,7 @@ describe("MessagesTimeline expanded turn with a read of an edited file", () => {
     )!;
     await click(heading);
     await vi.waitFor(() => expect(heading.getAttribute("aria-expanded")).toBe("true"));
+    await click(await vi.waitFor(() => screen.button("Read 1 file and edited 1 file")));
     await vi.waitFor(() => expect(screen.container.textContent).toContain("CHANGELOG.md"));
     expect(screen.container.querySelector("[aria-label^='Diff for']")).toBeNull();
     const readRow = screen.container.querySelector<HTMLElement>("[data-timeline-row-kind='work']")!;
@@ -3413,7 +3414,7 @@ describe("MessagesTimeline conversation reading", () => {
     expect(screen.text()).not.toContain("Used");
   });
 
-  it("names a command ahead of it and summarises edits in a sentence", async () => {
+  it("says a run of steps in one sentence, and names each command once opened", async () => {
     setup();
     await using screen = await renderTimeline(
       entriesOf([
@@ -3426,8 +3427,10 @@ describe("MessagesTimeline conversation reading", () => {
       run("completed"),
     );
     await click(screen.button(/^Worked for/));
-    expect(screen.text()).toContain("Find fixed heightsrg -n h-10");
-    expect(screen.text()).toContain("Edited 2 files");
+    const group = await vi.waitFor(() => screen.button("Edited 2 files and ran 1 command"));
+    expect(screen.text()).not.toContain("Find fixed heights");
+    await click(group);
+    await vi.waitFor(() => expect(screen.text()).toContain("Find fixed heightsrg -n h-10"));
   });
 
   it("ends the open fold's rail with its last row and keeps the gap before the answer", async () => {

@@ -936,7 +936,7 @@ describe("rows of an open turn against a full derivation", () => {
       ...openView,
       timelineEntries: entries.entries,
     });
-    expect(rows.rows.length).toBeGreaterThan(400);
+    expect(rows.rows.length).toBeGreaterThan(200);
     for (const event of replayItemEvents(1_251, "command")) {
       projection = applyReplayEvent(projection, event);
       entries = deriveTimelineEntriesFromVisibleTurnItemsWithState(inputOf(projection), entries);

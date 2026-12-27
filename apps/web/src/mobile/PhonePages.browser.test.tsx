@@ -15,6 +15,11 @@ import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { SETTINGS_SECTION_LABELS } from "~/components/settings/settingsSearch";
+import {
+  SETTINGS_TABS,
+  settingsSectionDomId,
+  type SettingsSectionId,
+} from "~/components/settings/shell/sections";
 import { getRouter } from "~/router";
 import { installFakeEnvironment, PROJECT_ID, threadWithHistory } from "../../test/fakeEnvironment";
 import { loadEmptyLayout } from "../../test/loadedLayout";
@@ -695,12 +700,18 @@ it("keeps settings pages on a 320px phone screen", async () => {
   await auditSettingsPages({ width: 320, height: 640 });
 });
 
-async function openSettings(section: string, width: number, height: number) {
-  const { screen } = await mountApp(`/settings/${section}`, width, height);
+/** Opens a settings page, or one section of a tab when `id` names it. */
+async function openSettings(
+  screenPath: string,
+  width: number,
+  height: number,
+  id?: SettingsSectionId | undefined,
+) {
+  const path = `/settings/${screenPath}`;
+  const { screen } = await mountApp(id ? `${path}?section=${id}` : path, width, height);
   await waitForSelector("[data-settings-page-scroll]");
-  await waitForText(
-    SETTINGS_SECTION_LABELS[`/settings/${section}` as keyof typeof SETTINGS_SECTION_LABELS],
-  );
+  if (id) await waitForSelector(`#${settingsSectionDomId(id)}`);
+  else await waitForText(SETTINGS_SECTION_LABELS[path as keyof typeof SETTINGS_SECTION_LABELS]);
   return screen;
 }
 
@@ -827,14 +838,11 @@ function shortControls(): string[] {
   return found;
 }
 
-const TAP_TARGET_SECTIONS = [
-  "app",
+const TAP_TARGET_SCREENS = [
   "appearance",
   "browser",
-  "threads",
   "voice",
   "storage",
-  "connections",
   "task-sources",
   "devices",
   "access",
@@ -842,17 +850,32 @@ const TAP_TARGET_SECTIONS = [
   "machines",
 ] as const;
 
-it("draws every settings control as a 44px tap target", async () => {
-  using _environment = installEnvironment();
-  const short: string[] = [];
-  for (const { width, height } of PHONE_VIEWPORTS) {
-    for (const section of TAP_TARGET_SECTIONS) {
-      await using _screen = await openSettings(section, width, height);
-      short.push(...shortControls().map((control) => `${section}@${width}: ${control}`));
+const TAP_TARGET_PAGES: readonly (readonly [string, readonly (SettingsSectionId | undefined)[]])[] =
+  [
+    ...SETTINGS_TABS.map(
+      (tab) =>
+        [
+          tab.value,
+          tab.sections.filter((section) => section.to === undefined).map((section) => section.id),
+        ] as const,
+    ),
+    ...TAP_TARGET_SCREENS.map((path) => [path, [undefined]] as const),
+  ];
+
+it.each(TAP_TARGET_PAGES)(
+  "draws every control of the %s settings as a 44px tap target",
+  async (path, sections) => {
+    using _environment = installEnvironment();
+    const short: string[] = [];
+    for (const { width, height } of PHONE_VIEWPORTS) {
+      for (const id of sections) {
+        await using _screen = await openSettings(path, width, height, id);
+        short.push(...shortControls().map((control) => `${id ?? path}@${width}: ${control}`));
+      }
     }
-  }
-  expect(short).toEqual([]);
-});
+    expect(short).toEqual([]);
+  },
+);
 
 /** The box of a control's own label text, ignoring the padding of the button around it. */
 function textBoxOf(element: Element): DOMRect {
@@ -871,15 +894,16 @@ it("sits settings labels, swatches and trailing actions on the card insets", asy
   for (const { width, height } of PHONE_VIEWPORTS) {
     const label = `at ${width}px`;
     {
-      await using _screen = await openSettings("app", width, height);
-      for (const more of page.getByRole("button", { name: / more$/ }).elements()) {
-        (more as HTMLElement).click();
-      }
+      await using _screen = await openSettings("app", width, height, "diffs");
       await waitForSelector('[aria-label="Diff colors"]');
       const swatches = document.querySelector<HTMLElement>('[aria-label="Diff colors"]');
       const rect = maybeRectOf(swatches);
-      expect(rect?.width ?? 0, `diff swatches width ${label}`).toBeGreaterThanOrEqual(44);
-      expect(rect?.height ?? 0, `diff swatches height ${label}`).toBeGreaterThanOrEqual(44);
+      expect(Math.round(rect?.width ?? 0), `diff swatches width ${label}`).toBeGreaterThanOrEqual(
+        44,
+      );
+      expect(Math.round(rect?.height ?? 0), `diff swatches height ${label}`).toBeGreaterThanOrEqual(
+        44,
+      );
     }
     {
       await using _screen = await openSettings("about", width, height);

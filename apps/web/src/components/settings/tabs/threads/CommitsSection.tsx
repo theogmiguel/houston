@@ -33,7 +33,6 @@ import { SettingResetButton } from "../../settingsLayout";
 import { GitFetchIntervalRow } from "../../BackgroundActivitySettings";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
-import { MoreRows } from "../../shell/MoreRows";
 import { SourceControlWritingRows } from "../../SourceControlWritingSettings";
 import { QUIET_PICKER_TRIGGER_CLASSNAME, ValueSelect } from "./ValueSelect";
 
@@ -242,24 +241,11 @@ export function CommitsSection() {
       <MergeMethodRow />
       <AgentCreditsRow />
       <SourceControlWritingRows part="primary" />
-      <MoreRows
-        targetIds={[
-          "follow-change-request-templates",
-          "text-generation-model",
-          "text-generation-fallback",
-          "thread-title-instructions",
-          "git-fetch-interval",
-          "review-guides",
-          "review-guide-model",
-          "review-guide-instructions",
-        ]}
-      >
-        <TextGenerationModelRow />
-        <TextGenerationFallbackRow />
-        <ThreadTitleInstructionsSettings />
-        <GitFetchIntervalRow />
-        <SourceControlWritingRows part="more" />
-      </MoreRows>
+      <TextGenerationModelRow />
+      <TextGenerationFallbackRow />
+      <ThreadTitleInstructionsSettings />
+      <GitFetchIntervalRow />
+      <SourceControlWritingRows part="more" />
     </TabSection>
   );
 }

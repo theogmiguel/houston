@@ -1,6 +1,5 @@
 import {
   AtSignIcon,
-  MicIcon,
   PaperclipIcon,
   PlusIcon,
   SparklesIcon,
@@ -11,18 +10,10 @@ import { useRef } from "react";
 
 import { useT } from "~/i18n/useT";
 import { Button } from "../ui/button";
-import { ADD_MENU_REASON_CLS } from "../ui/composer-anatomy-recipes";
 import { Kbd } from "../ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { composerFloatingLayerProps } from "./composerEventScope";
-
-export interface ComposerDictateItem {
-  readonly shortcutLabel: string | null;
-  /** Why voice input is off here; null while it can start. */
-  readonly unavailableReason: string | null;
-  readonly onStart: () => void;
-}
 
 /**
  * The composer's `+`: everything that can go into a message. The character entries type their
@@ -36,7 +27,6 @@ export function ComposerAddMenu({
   canMention,
   canUseSkills,
   canRunTerminalCommand,
-  dictate,
 }: {
   readonly addComposerAttachments: (files: File[]) => Promise<boolean>;
   readonly focusComposer: () => void;
@@ -46,7 +36,6 @@ export function ComposerAddMenu({
   readonly canMention: boolean;
   readonly canUseSkills: boolean;
   readonly canRunTerminalCommand: boolean;
-  readonly dictate: ComposerDictateItem | null;
 }) {
   const t = useT();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -67,7 +56,7 @@ export function ComposerAddMenu({
       shown: canRunTerminalCommand,
     },
   ] as const;
-  if (!canAttach && !dictate && !triggers.some((entry) => entry.shown)) return null;
+  if (!canAttach && !triggers.some((entry) => entry.shown)) return null;
   return (
     <>
       {canAttach ? (
@@ -134,18 +123,6 @@ export function ComposerAddMenu({
               </MenuItem>
             ) : null,
           )}
-          {dictate ? (
-            <MenuItem disabled={dictate.unavailableReason !== null} onClick={pick(dictate.onStart)}>
-              <MicIcon />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span>{t("Dictate")}</span>
-                {dictate.unavailableReason ? (
-                  <span className={ADD_MENU_REASON_CLS}>{dictate.unavailableReason}</span>
-                ) : null}
-              </span>
-              {dictate.shortcutLabel ? <Kbd>{dictate.shortcutLabel}</Kbd> : null}
-            </MenuItem>
-          ) : null}
         </MenuPopup>
       </Menu>
     </>
