@@ -293,6 +293,8 @@ export const prepareDesktopSshEnvironment = Effect.fn("web.connectionPlatform.ss
         try: () => bridge.fetchSshSessionState(bootstrap.httpBaseUrl, bearerToken),
         catch: sshPreparationError,
       });
+      // Pairing again would leave the host a second device to approve.
+      if (session.approvalPending !== undefined) return { bootstrap, bearerToken };
       // Stored grants never widen; re-pair tokens missing newer standard scopes.
       const granted = session.permissions ?? session.scopes ?? [];
       if (

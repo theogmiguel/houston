@@ -272,6 +272,7 @@ export const layer: Layer.Layer<
     const scope = yield* Effect.scope;
     const readinessLedger = yield* Effect.serviceOption(ReadinessLedger);
     const deliveries = yield* Effect.serviceOption(MessageDeliveryWriter);
+    const limitWindowRegistry = yield* Effect.serviceOption(LimitWindowRegistry);
     // One usage refresh per instance shared by the failures that land while it runs.
     const refreshingGoUsage = yield* Ref.make<
       ReadonlyMap<ProviderInstanceId, Deferred.Deferred<string | null>>
@@ -938,13 +939,12 @@ export const layer: Layer.Layer<
                   const storedFailure = storedUsageFailure(storedEvents);
                   // Remember the account window so other threads on the instance wait too. A limit
                   // on some models holds no account window; the refreshed usage reports its scope.
-                  const registry = yield* Effect.serviceOption(LimitWindowRegistry);
                   const code = storedFailure?.code ?? input.event.failure.code;
                   if (
-                    Option.isSome(registry) &&
+                    Option.isSome(limitWindowRegistry) &&
                     (code === null || !MODEL_SCOPED_USAGE_LIMIT_CODES.has(code))
                   ) {
-                    yield* registry.value
+                    yield* limitWindowRegistry.value
                       .recordFailure({
                         providerInstanceId: input.providerInstanceId,
                         model: null,

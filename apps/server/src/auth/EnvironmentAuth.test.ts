@@ -11,9 +11,12 @@ import {
 } from "@houston-app/shared/dpop";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -714,6 +717,56 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
             bearer.sessionId,
           );
         }).pipe(Effect.provide(layerEnvironmentAuth({ mode: "web", host: "192.168.1.50" }))),
+    );
+
+    it.effect("a session ends for its open connections when its client is removed", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const removed = yield* serverAuth.issueSession();
+        const kept = yield* serverAuth.issueSession();
+        const removedEnds = yield* serverAuth.awaitSessionEnd(removed).pipe(Effect.forkChild);
+        const keptEnds = yield* serverAuth.awaitSessionEnd(kept).pipe(Effect.forkChild);
+        for (let tick = 0; tick < 20; tick += 1) yield* Effect.yieldNow;
+
+        yield* serverAuth.revokeSession(removed.sessionId);
+
+        yield* Fiber.join(removedEnds).pipe(Effect.timeout("10 seconds"), TestClock.withLive);
+        expect(keptEnds.pollUnsafe()).toBeUndefined();
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("a key-bound client's media connection outlives the token it was opened with", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const issue = () =>
+          sessions.issue({
+            subject: "key-bound",
+            method: "dpop-access-token",
+            scopes: ["orchestration:read"],
+            proofKeyThumbprint: "made-up-thumbprint",
+            ttl: Duration.hours(1),
+          });
+        const media = yield* serverAuth.issueWebSocketTicket(yield* issue(), { use: "media" });
+        const opened = yield* serverAuth.authenticateWebSocketUpgrade(
+          {
+            method: "GET",
+            url: `/api/preview-stream/ws?wsTicket=${Redacted.value(media.ticket)}`,
+            cookies: {},
+            headers: { host: "192.168.1.50:3773" },
+          } as never,
+          "media",
+        );
+        const ends = yield* serverAuth.awaitSessionEnd(opened).pipe(Effect.forkChild);
+        yield* TestClock.adjust("59 minutes");
+        yield* issue();
+        yield* TestClock.adjust("2 minutes");
+        for (let tick = 0; tick < 20; tick += 1) yield* Effect.yieldNow;
+        expect(ends.pollUnsafe()).toBeUndefined();
+
+        yield* TestClock.adjust("1 hour");
+        yield* Fiber.join(ends).pipe(Effect.timeout("10 seconds"), TestClock.withLive);
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 
     it.effect("binds a DPoP session's RPC socket ticket to its proof key", () =>

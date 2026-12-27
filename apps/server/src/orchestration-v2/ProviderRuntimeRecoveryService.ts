@@ -222,6 +222,27 @@ export const make = Effect.gen(function* () {
   const ids = yield* IdAllocator.IdAllocatorV2;
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   type RecoverySession = ProjectionStore.ProjectionRuntimeRecoveryState["providerSessions"][number];
+  /** The run a restart should continue. The recovery projection omits settled turns, so a running
+   * run without a turn is looked up in full: one whose turn already ended is not continued. */
+  const continuationToRestart = Effect.fnUntraced(function* (
+    projection: Parameters<typeof restartContinuationRun>[0],
+    now: DateTime.Utc,
+  ) {
+    const run = restartContinuationRun(projection, now);
+    if (
+      run?.status !== "running" ||
+      run.activeAttemptId === null ||
+      projection.providerTurns.some((turn) => turn.runAttemptId === run.activeAttemptId)
+    )
+      return run;
+    const { providerTurns } = yield* projections.getThreadRecords(
+      projection.thread.id,
+      ["providerTurns"],
+      { providerTurnAttemptIds: [run.activeAttemptId] },
+    );
+    return providerTurns.length === 0 ? run : undefined;
+  });
+
   /** Shared sessions stop on their first recovered thread; later threads still decide wakes from pre-recovery liveness. */
   const sessionsLiveAtStart = (
     projection: ProjectionStore.ProjectionRuntimeRecoveryState,
@@ -959,9 +980,18 @@ export const make = Effect.gen(function* () {
       }
       const continuationRun =
         continueAfterRestart && trigger === "startup"
-          ? restartContinuationRun(
+          ? yield* continuationToRestart(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
               now,
+            ).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderRuntimeRecoveryError({
+                    operation: "read-projections",
+                    threadId: projection.thread.id,
+                    cause,
+                  }),
+              ),
             )
           : undefined;
       const effects: Array<EffectOutbox.PendingOrchestrationEffectV2> = continuationRun
@@ -1137,7 +1167,7 @@ export const make = Effect.gen(function* () {
               .continueThreadsAfterServerUpdate
           )
             return;
-          const run = restartContinuationRun(projection, yield* DateTime.now);
+          const run = yield* continuationToRestart(projection, yield* DateTime.now);
           if (!run) return;
           const commandId = CommandId.make(`command:restart-prepare:${run.id}`);
           yield* eventSink.writeWithEffects({

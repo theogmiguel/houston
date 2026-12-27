@@ -4,6 +4,7 @@ import {
   CheckpointScopeId,
   EnvironmentId,
   EventId,
+  MessageId,
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
@@ -13,6 +14,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadDetailSnapshot,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
 } from "@houston-app/contracts";
 import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -494,6 +496,91 @@ describe("createEnvironmentThreadStateAtoms", () => {
       const summaries = h.registry.get(h.details.checkpointSummariesAtom(h.ref));
       expect(summaries.map((summary) => [summary.runId, summary.checkpointTurnCount])).toEqual([
         [olderRunId, 3],
+      ]);
+
+      unmount();
+      yield* Deferred.await(subscription.closed);
+    }),
+  );
+
+  it.effect("places an older page's card on its assistant message through the summaries atom", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness({ snapshotUnavailable: true });
+      const unmount = h.registry.mount(h.stateAtom);
+      const subscription = yield* Queue.take(h.subscriptions);
+      yield* Queue.offer(subscription.events, {
+        kind: "snapshot",
+        snapshotSequence: 12,
+        projection: THREAD,
+        historyCursor: "older-card",
+        hasMoreHistory: true,
+        latestLocalTurnOrdinal: 4,
+      });
+      yield* Queue.offer(subscription.events, { kind: "synchronized" });
+      yield* observeState(
+        h.registry,
+        h.stateAtom,
+        (state) => state.status === "live" && state.history.historyCursor === "older-card",
+      );
+
+      const olderRunId = RunId.make("run-older-card");
+      const olderCheckpoint: OrchestrationV2Checkpoint = {
+        id: CheckpointId.make("checkpoint-older-card"),
+        threadId: THREAD_ID,
+        scopeId: CheckpointScopeId.make("scope-older-card"),
+        runId: olderRunId,
+        nodeId: NodeId.make("node-older-card"),
+        parentCheckpointId: null,
+        ordinalWithinScope: 1,
+        appRunOrdinal: 3,
+        ref: CheckpointRef.make("refs/houston/older-card"),
+        status: "ready",
+        files: [{ path: "src/older.ts", kind: "modified", additions: 2, deletions: 1 }],
+        capturedAt: THREAD.thread.createdAt,
+      };
+      const assistantItem: OrchestrationV2TurnItem = {
+        id: TurnItemId.make("older-card-assistant-item"),
+        type: "assistant_message",
+        threadId: THREAD_ID,
+        runId: olderRunId,
+        nodeId: NodeId.make("node-older-card"),
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 2,
+        status: "completed",
+        title: null,
+        startedAt: THREAD.thread.createdAt,
+        completedAt: THREAD.thread.createdAt,
+        updatedAt: THREAD.thread.createdAt,
+        messageId: MessageId.make("older-card-assistant"),
+        text: "Earlier answer",
+        streaming: false,
+      };
+
+      const loading = yield* h.loadEarlier().pipe(Effect.forkScoped);
+      const request = yield* Queue.take(h.olderLoads);
+      yield* Deferred.succeed(request.response, {
+        snapshotSequence: 12,
+        items: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: THREAD_ID,
+            sourceItemId: assistantItem.id,
+            item: assistantItem,
+          },
+        ],
+        checkpoints: [olderCheckpoint],
+        nextCursor: null,
+        hasMoreHistory: false,
+      });
+      expect(yield* Fiber.join(loading)).toEqual({ _tag: "loaded" });
+
+      const summaries = h.registry.get(h.details.checkpointSummariesAtom(h.ref));
+      expect(summaries.map((summary) => [summary.runId, summary.assistantMessageId])).toEqual([
+        [olderRunId, MessageId.make("older-card-assistant")],
       ]);
 
       unmount();

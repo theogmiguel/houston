@@ -164,7 +164,168 @@ it("recovers an admitted continuation after another crash before provider start"
     providerTurns: [],
   };
   assert.equal(restartContinuationRun(starting, now)?.id, runId);
+
+  const runningWithoutTurn = {
+    ...projection,
+    runs: [
+      {
+        ...projection.runs[0]!,
+        status: "running" as const,
+        restartContinuationOfRunId: RunId.make("run:previous-crash"),
+      },
+    ],
+    providerTurns: [],
+  };
+  assert.equal(restartContinuationRun(runningWithoutTurn, now)?.id, runId);
+  assert.equal(
+    restartContinuationRun(
+      {
+        ...runningWithoutTurn,
+        providerThreads: [{ ...projection.providerThreads[0]!, status: "idle" as const }],
+        providerSessions: [{ ...projection.providerSessions[0]!, status: "stopped" as const }],
+      },
+      now,
+    )?.id,
+    runId,
+  );
+  // Still blocked when archived, settled, snoozed, or when the turn already ended.
+  for (const blocked of [
+    { ...runningWithoutTurn, thread: { ...projection.thread, archivedAt: now } },
+    {
+      ...runningWithoutTurn,
+      thread: { ...projection.thread, settledOverride: "settled" as const },
+    },
+    {
+      ...runningWithoutTurn,
+      thread: { ...projection.thread, snoozedUntil: DateTime.add(now, { hours: 1 }) },
+    },
+    {
+      ...runningWithoutTurn,
+      providerTurns: [{ ...projection.providerTurns[0]!, status: "completed" as const }],
+    },
+  ])
+    assert.isUndefined(restartContinuationRun(blocked as OrchestrationV2ThreadProjection, now));
 });
+
+it.effect(
+  "continues a turnless running continuation for a delegated child and respects the loop limit",
+  () =>
+    Effect.gen(function* () {
+      const parentThreadId = ThreadId.make("thread:parent");
+      const taskId = NodeId.make("node:task");
+      const base = makeProjection();
+      const firstId = RunId.make("run:first");
+      const secondId = RunId.make("run:second");
+      const thirdId = RunId.make("run:third");
+      const fourthId = RunId.make("run:fourth");
+      const childRunning = {
+        ...base,
+        thread: {
+          ...base.thread,
+          lineage: { parentThreadId, relationshipToParent: "subagent" as const },
+          forkedFrom: { type: "node" as const, nodeId: taskId },
+        },
+        runs: [
+          {
+            ...base.runs[0]!,
+            id: firstId,
+            ordinal: 1,
+            activeAttemptId: RunAttemptId.make("attempt:first"),
+            status: "cancelled" as const,
+            delegatedTaskId: taskId,
+          },
+          {
+            ...base.runs[0]!,
+            id: secondId,
+            ordinal: 2,
+            activeAttemptId: attemptId,
+            status: "running" as const,
+            delegatedTaskId: taskId,
+            restartContinuationOfRunId: firstId,
+          },
+        ],
+        providerTurns: [],
+      } as unknown as OrchestrationV2ThreadProjection;
+      let committed: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | undefined;
+      const recovery = yield* ProviderRuntimeRecovery.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getRecoveryThreadIds: () => Effect.succeed([threadId]),
+              getRuntimeRecoveryProjection: () => Effect.succeed(childRunning),
+              getThreadRecords: () => Effect.succeed(childRunning),
+              getMessagesById: () =>
+                Effect.succeed(
+                  new Map([
+                    [
+                      MessageId.make(`message:restart-continuation:${firstId}`),
+                      {
+                        id: MessageId.make(`message:restart-continuation:${firstId}`),
+                        createdBy: "agent",
+                        notification: { source: { kind: "system" }, outcome: "updated" },
+                      } as never,
+                    ],
+                  ]),
+                ),
+            }),
+            Layer.mock(EventSink.EventSinkV2)({
+              commitCommand: (input) => {
+                committed = input;
+                return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+              },
+            }),
+            IdAllocator.layer,
+            Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+              runRecoveryOnce: Effect.succeed(false),
+            }),
+            Layer.mock(EffectOutbox.EffectOutboxV2)({
+              reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+            }),
+          ),
+        ),
+      );
+      yield* recovery.reconcile("startup");
+      assert.deepEqual(
+        committed?.effects.map((effect) => effect.request),
+        [{ type: "provider-runtime.continue", sourceRunId: secondId }],
+      );
+
+      // Continuing at chain length 3 (three continuations inside the loop window) stops.
+      const atLimit = {
+        ...base,
+        runs: [
+          { ...base.runs[0]!, id: firstId, ordinal: 1, status: "cancelled", completedAt: now },
+          {
+            ...base.runs[0]!,
+            id: secondId,
+            ordinal: 2,
+            status: "cancelled",
+            completedAt: now,
+            restartContinuationOfRunId: firstId,
+          },
+          {
+            ...base.runs[0]!,
+            id: thirdId,
+            ordinal: 3,
+            status: "cancelled",
+            completedAt: now,
+            restartContinuationOfRunId: secondId,
+          },
+          {
+            ...base.runs[0]!,
+            id: fourthId,
+            ordinal: 4,
+            status: "cancelled",
+            completedAt: now,
+            restartContinuationOfRunId: thirdId,
+          },
+        ],
+        providerTurns: [],
+      } as unknown as OrchestrationV2ThreadProjection;
+      assert.deepEqual(yield* continuationDispatches(atLimit, fourthId), []);
+    }),
+);
 
 it("does not continue settled root runs with restart-cancelled background work", () => {
   const projection = makeProjection();

@@ -5,9 +5,16 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { SpeechStreamEvent, DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS } from "@houston-app/contracts";
-import type { SpeechService, SpeechStream } from "./SpeechService.ts";
-import { runSpeechSocket } from "./stream.ts";
+import {
+  AuthOrchestrationOperateScope,
+  AuthSessionId,
+  DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+  SPEECH_STREAM_PATH,
+  SpeechStreamEvent,
+} from "@houston-app/contracts";
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import { SpeechService, type SpeechStream } from "./SpeechService.ts";
+import { runSpeechSocket, speechStreamRouteLayer } from "./stream.ts";
 import type * as NetAddress from "effect/net/NetAddress";
 
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(SpeechStreamEvent));
@@ -122,6 +129,49 @@ it.live("releases in-flight inference after disconnect", () => {
       }
     },
   ).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
+});
+
+it.live("stops dictation when its client is removed", () => {
+  const removed = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  const routes = speechStreamRouteLayer.pipe(
+    Layer.provide(
+      Layer.mock(EnvironmentAuth.EnvironmentAuth, {
+        authenticateWebSocketUpgrade: () =>
+          Effect.succeed({
+            sessionId: AuthSessionId.make("speech-test"),
+            subject: "speech-test",
+            method: "bearer-access-token",
+            scopes: [AuthOrchestrationOperateScope],
+          }),
+        awaitSessionEnd: () => Effect.promise(() => removed.promise),
+      }),
+    ),
+    Layer.provide(
+      Layer.mock(SpeechService, {
+        startStream: () =>
+          Effect.acquireRelease(
+            Effect.succeed({ feed: () => Effect.never, finish: Effect.succeed("unexpected") }),
+            () => Effect.sync(() => released.resolve()),
+          ),
+      }),
+    ),
+  );
+  return Effect.gen(function* () {
+    yield* Layer.build(HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }));
+    const address = (yield* HttpServer.HttpServer).address as NetAddress.InetAddress;
+    const host = address._tag === "InetAddressV6" ? "[::1]" : "127.0.0.1";
+    const connection = yield* Effect.acquireRelease(
+      Effect.sync(() => client(`ws://${host}:${address.port}${SPEECH_STREAM_PATH}`)),
+      ({ socket }) => Effect.sync(() => socket.close()),
+    );
+    yield* Effect.promise(() => connection.next());
+    const closed = new Promise<void>((resolve) =>
+      connection.socket.addEventListener("close", () => resolve(), { once: true }),
+    );
+    removed.resolve();
+    yield* Effect.promise(() => Promise.all([closed, released.promise]));
+  }).pipe(Effect.scoped, Effect.timeout("10 seconds"), Effect.provide(NodeHttpServer.layerTest));
 });
 
 it.live("processes pipelined audio before the finish command", () => {

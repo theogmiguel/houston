@@ -255,6 +255,7 @@ export const AuthAccessTokenResult = Schema.Struct({
   issued_token_type: Schema.Literal(AuthAccessTokenType),
   token_type: Schema.Literals(["Bearer", "DPoP"]),
   expires_in: Schema.Number,
+  /** What the token may do; a device that waits for approval holds it only once approved. */
   scope: TrimmedNonEmptyString,
 });
 export type AuthAccessTokenResult = typeof AuthAccessTokenResult.Type;

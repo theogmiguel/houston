@@ -1584,6 +1584,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // Absent where nothing installs provider CLIs, such as a harness without a maintenance runner.
   const providerUpdateGate = yield* Effect.serviceOption(ProviderUpdateGate);
+  const limitWindowRegistry = yield* Effect.serviceOption(LimitWindowRegistry);
   // The single admission step every run start passes under the thread lock. Only automatic
   // work may be held by a limit or by load; a typed send and provider output always start those.
   // A provider update holds every origin, because a half-replaced CLI cannot run any of them.
@@ -1606,9 +1607,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (stoppedThreadHold !== null) return stoppedThreadHold;
       // A released limits hold starts, but a Stop still holds it.
       if (input.releasedUsageLimitHold === true) return { type: "start" as const };
-      const registry = yield* Effect.serviceOption(LimitWindowRegistry);
-      const windows = Option.isSome(registry)
-        ? yield* registry.value.read(input.providerInstanceId)
+      const windows = Option.isSome(limitWindowRegistry)
+        ? yield* limitWindowRegistry.value.read(input.providerInstanceId)
         : [];
       const limitHold = limitsAdmission({
         origin: input.origin,
@@ -2715,8 +2715,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 providerInstanceId: queuedRun.providerInstanceId,
               }
             : failedRunHoldReason(queuedRun, String(failureClass));
+        // After a failed turn a limit hold keeps its reason, so its reset still releases it. A
+        // missing worktree or a disabled provider takes it over: the reset would start it there.
+        const keepsLimitHolds = !worktreeMissing && !instanceDisabledForProject;
         yield* writeSystemEvents(
-          holdQueueEvents({ threadId, projection, reason, occurredAt: now }),
+          holdQueueEvents({
+            threadId,
+            projection: {
+              ...projection,
+              runs: projection.runs.filter(
+                (run) => !keepsLimitHolds || run.queueHeldReason?.kind !== "usage_limit",
+              ),
+            },
+            reason,
+            occurredAt: now,
+          }),
         );
         return;
       }
@@ -7987,6 +8000,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const queueIsHeld = projection.runs.some(
         (candidate) => candidate.status === "queued" && candidate.queueHeld === true,
       );
+      // A usage-limit hold ends at its reset, so it does not hold a message queued after it.
+      const holdsNewRun = projection.runs.some(
+        (candidate) =>
+          candidate.status === "queued" &&
+          candidate.queueHeld === true &&
+          candidate.queueHeldReason?.kind !== "usage_limit",
+      );
       // Buffered wakes need a Houston run for output the CLI already started producing.
       // Stop still holds wakes that arrive before the active run settles.
       const wakeSkipsHold =
@@ -8040,7 +8060,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(backgroundWaitReason !== undefined
           ? { queueHeld: true, queueHeldReason: backgroundWaitReason }
           : worktreeMissingRun !== undefined ||
-              (heldRunsToRelease.length === 0 && queueIsHeld && !wakeSkipsHold)
+              (heldRunsToRelease.length === 0 && holdsNewRun && !wakeSkipsHold)
             ? { queueHeld: true }
             : {}),
         queuePosition:
@@ -9871,9 +9891,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // The compaction is automatic work: never start one on a limited account, even when the
     // waking turn is a typed send that admission does not hold.
     if (input.trigger.origin !== "automatic") {
-      const registry = yield* Effect.serviceOption(LimitWindowRegistry);
-      const windows = Option.isSome(registry)
-        ? yield* registry.value.read(input.modelSelection.instanceId)
+      const windows = Option.isSome(limitWindowRegistry)
+        ? yield* limitWindowRegistry.value.read(input.modelSelection.instanceId)
         : [];
       const limit = limitsAdmission({
         origin: "automatic",
@@ -13330,7 +13349,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* markStoppedRun({ ...input, thread, run });
       }
       if (run.status !== "queued") continue;
-      if (bufferedMessageIds.has(run.userMessageId)) {
+      if (
+        bufferedMessageIds.has(run.userMessageId) ||
+        (run.queueHeld === true && run.queueHeldReason?.kind === "load")
+      ) {
         yield* dispatchQueuedRunCancel(
           {
             type: "queued-run.cancel",
