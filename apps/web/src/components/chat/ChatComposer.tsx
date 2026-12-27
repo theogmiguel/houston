@@ -328,17 +328,13 @@ import { COMPACT_CHIP_MAX_TIER, useCompactChipTier } from "./useCompactChipTier"
 import { ChangedFilesBar, ChangedFilesList, type ChangedFilesBarProps } from "./ChangedFilesBar";
 import { bannerTrayLines } from "./composerTrayLines";
 import { ComposerAddMenu } from "./ComposerAddMenu";
-import { Spinner } from "../ui/spinner";
 import { ComposerApprovalContent } from "./ComposerApprovalCard";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import {
   COMPOSER_DROP_TARGET_CLS,
-  COMPOSER_RECORDING_CLS,
-  COMPOSER_RECORDING_NOTE_CLS,
 } from "../ui/composer-anatomy-recipes";
 import { ComposerTray, ComposerTrayRow, type TrayLine } from "../ui/composer-tray";
 import { formatContextWindowTokens } from "~/lib/contextWindow";
-import { DictationBars, RecordingClock } from "../ui/voice-waveform";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -3937,10 +3933,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }}
     />
   ) : null;
-  const dictating = !isPhone && speechInput.state.phase === "recording";
-  const transcribing =
-    !isPhone &&
-    (speechInput.state.phase === "transcribing" || speechInput.state.phase === "post-processing");
   const questionOpen = pendingUserInputs.length > 0;
   // A request's card answers with its own actions; the pickers stay away until one is opened.
   const showPickers = (!questionOpen && !approvalShownInComposer) || isComposerModelPickerOpen;
@@ -3961,21 +3953,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       canUseSkills={!isLiteralPendingAnswer && selectedProviderSkills.length > 0}
       canRunTerminalCommand={
         onRunShellCommand !== undefined && activePendingProgress === null && promptIsEmpty
-      }
-      dictate={
-        speechInput.available
-          ? {
-              shortcutLabel: dictationShortcutLabel,
-              unavailableReason: null,
-              onStart: () => void speechInput.start(),
-            }
-          : speechInput.unavailableReason
-            ? {
-                shortcutLabel: null,
-                unavailableReason: speechInput.unavailableReason,
-                onStart: () => {},
-              }
-            : null
       }
     />
   );
@@ -4524,42 +4501,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {phoneAddSheet ? (
                   <div className={isPhone ? "" : "me-0.5"}>{phoneAddSheet}</div>
                 ) : null}
-                {dictating || transcribing ? (
-                  <div
-                    role="status"
-                    aria-label={dictating ? t("Recording") : t("Transcribing")}
-                    className={COMPOSER_RECORDING_CLS}
-                  >
-                    {dictating ? (
-                      <>
-                        <DictationBars />
-                        <RecordingClock />
-                      </>
-                    ) : (
-                      <>
-                        <Spinner size="sm" />
-                        <span className={COMPOSER_RECORDING_NOTE_CLS}>
-                          {speechInput.state.phase === "post-processing"
-                            ? t("Post-processing")
-                            : t("Transcribing")}
-                        </span>
-                        {speechInput.state.phase === "post-processing" ? (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onPointerDown={(event) => event.preventDefault()}
-                            onClick={() => speechInput.skipPostProcessing()}
-                          >
-                            {t("Skip cleanup")}
-                          </Button>
-                        ) : null}
-                      </>
-                    )}
-                  </div>
-                ) : (
-                  addMenu
-                )}
+                {addMenu}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"
@@ -4614,7 +4556,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       compactDisabledReason={resolvedCompactDisabledReason}
                     />
                   ) : null}
-                  {isPhone && speechMicAction ? (
+                  {speechMicAction ? (
                     <div className="me-0.5 flex shrink-0 items-center">{speechMicAction}</div>
                   ) : null}
                   {approval && !composerSendState.hasSendableContent ? (
@@ -4682,7 +4624,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       onSubmitWithMode={handleSubmitWithModeStable}
                       compactBeforeSendTokens={props.resumeCompactionTokens}
                       keepFullHistory={props.keepFullHistory}
-                      onFinishVoice={dictating ? () => void speechInput.stop() : undefined}
                     />
                   )}
                 </div>

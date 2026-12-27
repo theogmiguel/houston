@@ -483,7 +483,8 @@ The composer sends a message to the thread's provider. It accepts pasted images 
 shortcut and skill visibility are in **Settings ▸ App ▸ Writing**.
 
 The **+** button lists what can go into a message: **Files and images**, **Mention** (`@`),
-**Skill** (`$`), **Command** (`/`), **Terminal command** (`!`) and **Dictate**.
+**Skill** (`$`), **Command** (`/`) and **Terminal command** (`!`). The microphone beside the send
+button starts [dictation](dictation.md).
 
 Lines above the box say what the thread is holding: a usage limit or an error, queued messages,
 the agent's current task and the changes to review. Click the queue or the task line to open it in
