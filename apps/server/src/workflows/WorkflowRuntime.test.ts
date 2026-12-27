@@ -17,6 +17,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Path from "effect/Path";
@@ -145,7 +146,10 @@ const setup = Effect.fn("setup")(function* (
     ),
   );
   const approvals = Context.get(approvalContext, Approvals.WorkflowApprovals);
-  // Most tests are about what a file does once it runs, so a file is approved as it is found.
+  // Most tests are about what a file does once it runs, so a file is approved as it is found. One at
+  // a time: a load and the folder watch can find it at once, and the second request would replace
+  // the first while that one is being confirmed.
+  const oneApproval = yield* Semaphore.make(1);
   const trusting = Approvals.WorkflowApprovals.of({
     ...approvals,
     inspect: Effect.fn("trusting.inspect")(function* (where, name) {
@@ -158,7 +162,7 @@ const setup = Effect.fn("setup")(function* (
       const { request } = yield* Effect.orDie(approvals.request(where, name, found.hash));
       yield* Effect.orDie(approvals.approve(where, name, found.hash, request.code));
       return seenAs(yield* approvals.inspect(where, name));
-    }),
+    }, oneApproval.withPermit),
   });
   const made = WorkflowRuntime.make(
     Effect.succeed(
@@ -187,6 +191,7 @@ const setup = Effect.fn("setup")(function* (
     database,
     made,
     approvals,
+    trusting,
     runtime: Layer.effectContext(made),
   };
 });
@@ -365,6 +370,18 @@ const toldOfProblem = (workflows: Workflows.Workflows["Service"], wanted: boolea
     Stream.filter((snapshot) => (snapshot.definition?.problem != null) === wanted),
     Stream.runHead,
   );
+
+it.effect("a file found twice at the same time is approved, not refused", () =>
+  Effect.gen(function* () {
+    const { trusting, directory } = yield* setup();
+    const find = trusting.inspect(directory, "hold.ts");
+    const found = yield* Effect.all([find, find, find], { concurrency: "unbounded" });
+    assert.deepStrictEqual(
+      found.map((inspection) => inspection.state),
+      ["approved", "approved", "approved"],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
 
 it.effect("a change made outside the app is held back as a whole until it is put back", () =>
   folderCase(({ writeOutside, workflows, definitions }) =>

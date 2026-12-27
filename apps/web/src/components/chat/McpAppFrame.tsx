@@ -94,7 +94,8 @@ export function McpAppFrame(props: {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  const [height, setHeight] = useState(MCP_APP_DEFAULT_HEIGHT);
+  const [reportedHeight, setHeight] = useState<number>();
+  const height = reportedHeight ?? MCP_APP_DEFAULT_HEIGHT;
   const [navigatedAway, setNavigatedAway] = useState(false);
   const [displayMode, setDisplayMode] = useState<McpAppDisplayMode>("inline");
   const [closed, setClosed] = useState(false);
@@ -430,7 +431,7 @@ export function McpAppFrame(props: {
   const fullscreen = displayMode === "fullscreen";
   return (
     // Preserve inline row height during fullscreen to prevent timeline jumps.
-    <div style={{ height }}>
+    <div style={{ height }} data-size-pending={reportedHeight === undefined ? "" : undefined}>
       <div
         ref={attachBox}
         // Preserve the frame's parent to avoid reloads; the top layer escapes timeline containment.

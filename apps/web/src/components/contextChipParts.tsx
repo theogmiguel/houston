@@ -355,7 +355,13 @@ function FileChipContent(props: {
   );
 }
 
-export function UnresolvedChip(props: { label: string; tooltip: string; copyMarkdown?: string }) {
+export function UnresolvedChip(props: {
+  label: string;
+  tooltip: string;
+  copyMarkdown?: string;
+  /** The label is still being looked up, so the chip's width will change. */
+  pending?: boolean;
+}) {
   return (
     <ContextChipShell
       icon={<CircleDashedIcon />}
@@ -363,6 +369,7 @@ export function UnresolvedChip(props: { label: string; tooltip: string; copyMark
       state="unresolved"
       aria-label={`Unavailable context, ${props.label}`}
       data-markdown-copy={props.copyMarkdown}
+      data-size-pending={props.pending ? "" : undefined}
       tooltip={props.tooltip}
     />
   );

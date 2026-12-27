@@ -65,5 +65,11 @@ export function MarkdownThreadLink(props: {
       />
     );
   }
-  return <UnresolvedChip label={resolved.label} tooltip={resolved.tooltip} />;
+  return (
+    <UnresolvedChip
+      label={resolved.label}
+      tooltip={resolved.tooltip}
+      pending={resolved.kind === "pending"}
+    />
+  );
 }

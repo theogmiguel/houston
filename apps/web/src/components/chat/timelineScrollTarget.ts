@@ -31,7 +31,7 @@ export function isTimelineScrollTarget(
 // Sandboxed iframe gestures are invisible to the parent; only their chained scroll arrives.
 export function createUpwardScrollDetector(initial: { top: number; height: number }) {
   let baseline = initial;
-  return (next: { top: number; height: number; programmatic?: boolean }) => {
+  const scrolledUp = (next: { top: number; height: number; programmatic?: boolean }) => {
     if (next.programmatic || next.height < baseline.height || next.top > baseline.top) {
       baseline = next;
       return false;
@@ -44,4 +44,11 @@ export function createUpwardScrollDetector(initial: { top: number; height: numbe
     baseline = { top: baseline.top, height: next.height };
     return false;
   };
+  // Content that shrinks at the end moves the scroll up at once, but the browser reports it a frame
+  // later, when new rows may have made the content taller again.
+  const rebaseAtEnd = (next: { top: number; height: number; viewport: number }) => {
+    if (next.height - next.viewport - next.top <= 1)
+      baseline = { top: next.top, height: next.height };
+  };
+  return { scrolledUp, rebaseAtEnd };
 }

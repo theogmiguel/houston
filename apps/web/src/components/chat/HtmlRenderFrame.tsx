@@ -87,6 +87,7 @@ export function HtmlRenderFrame(props: {
     <div
       ref={observeBox}
       className="relative"
+      data-size-pending={contentHeight === undefined && !failed ? "" : undefined}
       style={{ height: height + FRAME_HEAD_HEIGHT + FRAME_BODY_PADDING * 2 }}
     >
       <div className="flex size-full flex-col overflow-hidden rounded-lg border border-border bg-(--pane)">

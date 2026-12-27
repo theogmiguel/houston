@@ -29,7 +29,6 @@ import { searchableSetting } from "../../settingsSearch";
 import { BackgroundActivitySettingsRow } from "../../BackgroundActivitySettings";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
-import { MoreRows } from "../../shell/MoreRows";
 import { ToggleValue, ValueSelect } from "./ValueSelect";
 
 const RELEASE_IDLE_SESSION_MINUTES = [5, 10, 30, 60] as const;
@@ -590,7 +589,7 @@ function UsageLimitRow() {
 
 export function WhileRunningSection() {
   const { scope } = useSettingsScope();
-  // A project can change only two of these, so they are not folded away under it.
+  // A project can change only two of these.
   if (scope.kind === "project" || scope.kind === "checkout") {
     return (
       <TabSection id="while-running">
@@ -606,31 +605,16 @@ export function WhileRunningSection() {
       <HoldSubagentsRow />
       <ReleaseIdleRow />
       <KeepAwakeRow />
-      <MoreRows
-        targetIds={[
-          "hold-unlimited-threads",
-          "snooze-options",
-          "hold-agent-messages-after-stop",
-          "background-activity",
-          "concurrent-runs",
-          "agent-memory-limit",
-          "agent-memory-pressure-stop",
-          "compact-idle-threads",
-          "response-streaming",
-          "continue-threads-after-server-update",
-        ]}
-      >
-        <HoldUnlimitedThreadsRow />
-        <SnoozePresetsRow />
-        <HoldAgentMessagesAfterStopRow />
-        <BackgroundActivitySettingsRow />
-        <ConcurrentRunsRow />
-        <AgentMemoryLimitRow />
-        <AgentMemoryPressureRow />
-        <CompactIdleThreadsRow />
-        <ResponseStreamingRow />
-        <ContinueThreadsRow />
-      </MoreRows>
+      <HoldUnlimitedThreadsRow />
+      <SnoozePresetsRow />
+      <HoldAgentMessagesAfterStopRow />
+      <BackgroundActivitySettingsRow />
+      <ConcurrentRunsRow />
+      <AgentMemoryLimitRow />
+      <AgentMemoryPressureRow />
+      <CompactIdleThreadsRow />
+      <ResponseStreamingRow />
+      <ContinueThreadsRow />
     </TabSection>
   );
 }

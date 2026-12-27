@@ -55,6 +55,8 @@ export interface TimelineViewport {
    * upward scroll it causes is not read as the user's. Returns the release.
    */
   readonly holdProgrammaticScroll: () => () => void;
+  /** The footer changed height; the browser may have moved the scroll with it. */
+  readonly footerResized: () => void;
   /** Follow announces letting go, so the list can remember it is reading history. */
   readonly followReleased: () => void;
   readonly onFollowReleased: (listener: () => void) => () => void;
@@ -113,7 +115,7 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
   };
   // Input inside an embedded frame reaches none of the listeners above, but
   // its scroll still chains out to the timeline.
-  const scrolledUp = createUpwardScrollDetector({
+  const { scrolledUp, rebaseAtEnd } = createUpwardScrollDetector({
     top: scrollNode.scrollTop,
     height: scrollNode.scrollHeight,
   });
@@ -155,6 +157,12 @@ export function attachTimelineViewport(scrollNode: HTMLElement): TimelineViewpor
         programmaticHolds -= 1;
       };
     },
+    footerResized: () =>
+      rebaseAtEnd({
+        top: scrollNode.scrollTop,
+        height: scrollNode.scrollHeight,
+        viewport: scrollNode.clientHeight,
+      }),
     followReleased: () => {
       for (const listener of followReleasedListeners) listener();
     },

@@ -215,7 +215,7 @@ describe("the theme gallery", () => {
 
 describe("editing the theme on screen", () => {
   async function openDock() {
-    const app = await open("/settings/app");
+    const app = await open("/settings/app?section=look");
     await page.getByRole("button", { name: "Edit on screen" }).click();
     await expect.poll(dock).not.toBeNull();
     return app;
@@ -281,7 +281,7 @@ describe("App tab and theme captures", () => {
     installCustomTheme(nord());
     installCustomTheme(nord("A very long theme name that never fits a tile"));
     searchOpenVsxThemes.mockResolvedValue([extension]);
-    await using app = await open("/settings/app");
+    await using app = await open("/settings/app?section=look");
     await photograph("app");
     await app.router.navigate({ to: "/settings/appearance" });
     await photograph("look");
@@ -300,7 +300,7 @@ describe("App tab and theme captures", () => {
     await page.getByRole("searchbox", { name: "Search themes" }).fill("");
     setAppearanceMode("light");
     await photograph("gallery-light");
-    await app.router.navigate({ to: "/settings/app" });
+    await app.router.navigate({ to: "/settings/app", search: { section: "look" } });
     await photograph("app-light");
   });
 
@@ -309,7 +309,7 @@ describe("App tab and theme captures", () => {
     ["phone", PHONE],
   ] as const)("photographs the %s layouts", async (name, size) => {
     if (!(await capturing())) return;
-    await using app = await open("/settings/app", size);
+    await using app = await open("/settings/app?section=look", size);
     await photograph(`app-${name}`);
     await app.router.navigate({ to: "/settings/theme" });
     await photograph(`gallery-${name}`);
@@ -321,7 +321,7 @@ describe("App tab and theme captures", () => {
 
   it("photographs the docked panel", async () => {
     if (!(await capturing())) return;
-    await using app = await open("/settings/app");
+    await using app = await open("/settings/app?section=look");
     await page.getByRole("button", { name: "Edit on screen" }).click();
     await expect.poll(dock).not.toBeNull();
     await photograph("dock-houston");

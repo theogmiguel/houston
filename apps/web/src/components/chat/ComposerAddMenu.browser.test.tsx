@@ -18,7 +18,6 @@ function menu(overrides: Partial<Parameters<typeof ComposerAddMenu>[0]> = {}) {
         canMention
         canUseSkills
         canRunTerminalCommand
-        dictate={null}
         {...overrides}
       />
     </TooltipProvider>
@@ -50,24 +49,6 @@ it("leaves out what the composer cannot do", async () => {
   await expect.element(item(/Files and images/)).not.toBeInTheDocument();
   await expect.element(item(/Skill/)).not.toBeInTheDocument();
   await expect.element(item(/Terminal command/)).not.toBeInTheDocument();
-});
-
-it("says why dictation is off", async () => {
-  await using _screen = await render(
-    menu({
-      dictate: {
-        shortcutLabel: null,
-        unavailableReason: "No microphone found",
-        onStart: () => {},
-      },
-    }),
-    { router: false },
-  );
-
-  await open();
-
-  await expect.element(item(/Dictate/)).toHaveAttribute("aria-disabled", "true");
-  await expect.element(page.getByText("No microphone found")).toBeVisible();
 });
 
 it("renders nothing when there is nothing to add", async () => {

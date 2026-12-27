@@ -449,7 +449,8 @@ function StreamedCommandTail({ threadId, itemId }: { threadId: ThreadId; itemId:
           input,
         }),
   );
-  return <TailText text={data?.output.text ?? ""} />;
+  if (data === null) return <span hidden data-size-pending="" />;
+  return <TailText text={data.output.text} />;
 }
 
 function LiveCommandTail({ entry }: { entry: TimelineWorkEntry }) {
@@ -521,11 +522,12 @@ export function WorkGroupToggleTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
+  const t = useT();
   const ctx = use(TimelineRowCtx);
   const label = row.summary;
   return (
     <WorkLogButton
-      aria-label={label}
+      aria-label={row.hasFailure ? t("{label}, tool call failed", { label }) : label}
       aria-expanded={row.expanded}
       onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
       icon={

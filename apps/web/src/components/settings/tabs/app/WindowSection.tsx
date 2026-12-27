@@ -34,7 +34,6 @@ import { useSettingsRestore } from "../../SettingsPanels";
 import { OptionRow } from "../../shell/OptionRow";
 import { TabSection } from "../../shell/TabSection";
 import { LinkRow } from "../../shell/LinkRow";
-import { MoreRows } from "../../shell/MoreRows";
 
 const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string> = {
   updated_at: "Last user message",
@@ -412,10 +411,8 @@ export function WindowSection() {
       <AskBeforeRow />
       <LanguageRow />
       <TimeFormatRow />
-      <MoreRows targetIds={["privacy-mode"]}>
-        <PrivacyModeRow />
-        <RestoreDefaultsRow />
-      </MoreRows>
+      <PrivacyModeRow />
+      <RestoreDefaultsRow />
       <LinkRow label="About" to="/settings/about" />
       <LinkRow id="diagnostics" label="Diagnostics" to="/settings/diagnostics" />
     </TabSection>

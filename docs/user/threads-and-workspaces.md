@@ -467,11 +467,11 @@ steered in with, each where it landed. A turn you stopped reads **You stopped it
 files the turn changed are listed under the answer with their line counts; click one to open its
 diff. Questions you answered and notices stay in view.
 
-While the agent works, the steps stay open and the last line says what it is doing and for how
-long. A run of similar steps groups into one row, such as **Edited 3 files**. Click a row for its
-detail: a command's full text and output, or a file's diff. Claude names its commands, so a row
-can read **Run the layout tests** instead of the command; an approval always shows the command
-itself.
+While the agent works, the last line says what it is doing and for how long. Everything it did
+between two messages is one row, such as **Ran 9 commands and edited 3 files**, in a turn that
+failed too. Click the row to list the steps, and a step for its detail: a command's full text and
+output, or a file's diff. Claude names its commands, so a step can read **Run the layout tests**
+instead of the command; an approval has a row of its own and always shows the command itself.
 
 **Settings ▸ App ▸ Labs ▸ Tool calls in chat** sets how much of this a thread shows; see
 [Settings](settings.md#labs).
@@ -489,7 +489,8 @@ The composer sends a message to the thread's provider. It accepts pasted images 
 shortcut and skill visibility are in **Settings ▸ App ▸ Writing**.
 
 The **+** button lists what can go into a message: **Files and images**, **Mention** (`@`),
-**Skill** (`$`), **Command** (`/`), **Terminal command** (`!`) and **Dictate**.
+**Skill** (`$`), **Command** (`/`) and **Terminal command** (`!`). The microphone beside the send
+button starts [dictation](dictation.md).
 
 Lines above the box say what the thread is holding: a usage limit or an error, queued messages,
 the agent's current task and the changes to review. Click the queue or the task line to open it in

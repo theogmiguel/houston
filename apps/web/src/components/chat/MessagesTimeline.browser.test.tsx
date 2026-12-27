@@ -17,7 +17,14 @@ import {
   type OrchestrationV2Subagent,
 } from "@houston-app/contracts";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { createRef, Profiler, StrictMode, type ComponentProps, type ReactElement } from "react";
+import {
+  createRef,
+  Profiler,
+  StrictMode,
+  type ComponentProps,
+  type ReactElement,
+  useSyncExternalStore,
+} from "react";
 import * as DateTime from "effect/DateTime";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { RegistryContext } from "@effect/atom-react";
@@ -43,7 +50,7 @@ import { collectThreadFindRanges } from "./threadFindHighlights";
 import { toastManager } from "../ui/toast";
 import { ComposerFailureProvider } from "./composerFailure";
 import type { CitedHistory } from "./citationProcedure";
-import type { TimelineNavigation } from "./timelineViewport";
+import type { TimelineNavigation, TimelineViewport } from "./timelineViewport";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
@@ -70,15 +77,32 @@ vi.mock(import("~/state/query"), async (original) => ({
   })) as never,
 }));
 
-const audioAsset = vi.hoisted(() => ({ url: "" }));
+const audioAsset = vi.hoisted(() => {
+  const listeners = new Set<() => void>();
+  const asset = {
+    url: "",
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    publish: (url: string) => {
+      asset.url = url;
+      for (const listener of listeners) listener();
+    },
+  };
+  return asset;
+});
 vi.mock(import("~/assets/assetUrls"), async (original) => {
   const actual = await original();
+  const { useSyncExternalStore } = await import("react");
   return {
     ...actual,
-    useAssetUrlState: ((...args: Parameters<typeof actual.useAssetUrlState>) =>
-      audioAsset.url
-        ? { _tag: "Success", url: audioAsset.url }
-        : actual.useAssetUrlState(...args)) as typeof actual.useAssetUrlState,
+    useAssetUrlState: ((...args: Parameters<typeof actual.useAssetUrlState>) => {
+      const url = useSyncExternalStore(audioAsset.subscribe, () => audioAsset.url);
+      const state = actual.useAssetUrlState(...args);
+      if (url === "resolving") return { _tag: "Loading" };
+      return url ? { _tag: "Success", url } : state;
+    }) as typeof actual.useAssetUrlState,
   };
 });
 
@@ -236,6 +260,287 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
 const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 
+describe("MessagesTimeline opening", () => {
+  const TALL_IMAGE = `data:image/svg+xml,${encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="1200"><rect width="600" height="1200"/></svg>',
+  )}`;
+
+  async function advanceToOpeningScroll(viewport: HTMLElement) {
+    for (let frame = 0; frame < 30 && viewport.scrollTop === 0; frame++) {
+      await act(() => vi.advanceTimersByTimeAsync(16));
+    }
+    expect(viewport.scrollTop).toBeGreaterThan(0);
+  }
+
+  const distanceFromEnd = (viewport: HTMLElement) =>
+    viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+
+  const isShown = (element: Element | null) =>
+    element?.checkVisibility({ opacityProperty: true }) === true;
+
+  // Resolves once the browser has delivered resize observations, the list's among them. Fake
+  // timers do not drive rendering, so without it the list may not know a row grew.
+  const sizesObserved = (element: Element) =>
+    new Promise<void>((resolve) => {
+      const observer = new ResizeObserver(() => {
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(element);
+    });
+
+  // Thirty replies, the last one ending in `ending`, opened at its end above a composer.
+  async function openThread(ending = "") {
+    const props = baseProps();
+    const container = document.createElement("div");
+    container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
+    const screen = await render(
+      <MessagesTimeline
+        {...props}
+        contentInsetEndAdjustment={120}
+        timelineEntries={Array.from({ length: 30 }, (_, index) =>
+          message(
+            `${`Context ${index}\n\n`.repeat(8)}${index === 29 ? ending : ""}`,
+            { role: "assistant" },
+            `opening-${index}`,
+          ),
+        )}
+      />,
+      { container },
+    );
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const lastRow = () => screen.container.querySelector('[data-message-id="opening-29"]');
+    return Object.assign(screen, { viewport, lastRow });
+  }
+
+  it("shows a thread opened at its end right after its scroll, clear of the composer", async () => {
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openThread();
+    const { viewport, lastRow } = screen;
+
+    await advanceToOpeningScroll(viewport);
+    // Three frames, well inside the 100 ms the list otherwise waits after its scroll.
+    await act(() => vi.advanceTimersByTimeAsync(48));
+
+    expect(isShown(lastRow())).toBe(true);
+    expect(distanceFromEnd(viewport)).toBeLessThan(1);
+    expect(lastRow()!.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      viewport.getBoundingClientRect().bottom - 120,
+    );
+  });
+
+  // Short replies opened at their end while the thread syncs, one long answer still to arrive. Follow
+  // lets go as ChatView's does, and each update lands before the browser can draw a frame, as on a
+  // busy machine.
+  async function openBeforeLongAnswer() {
+    const props = baseProps();
+    const reply = (id: number, text: string) =>
+      message(text, { role: "assistant" }, `catching-up-${id}`);
+    const cached = Array.from({ length: 12 }, (_, id) => reply(id, "Ready."));
+    const answer = reply(12, "A paragraph of the long answer.\n\n".repeat(80));
+    const navigations: TimelineNavigation[] = [];
+    let state = { inset: 151, entries: cached, following: true, syncing: true };
+    const listeners = new Set<() => void>();
+    const subscribe = (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    };
+    const update = (next: Partial<typeof state>) => {
+      state = { ...state, ...next };
+      flushSync(() => listeners.forEach((listener) => listener()));
+    };
+    const attach = (viewport: TimelineViewport) =>
+      viewport.subscribe((navigation) => {
+        navigations.push(navigation);
+        update({ following: false });
+      });
+    function CatchingUp() {
+      const { inset, entries, following, syncing } = useSyncExternalStore(subscribe, () => state);
+      return (
+        <MessagesTimeline
+          {...props}
+          contentInsetEndAdjustment={inset}
+          timelineEntries={entries}
+          liveFollowEnabled={following}
+          syncing={syncing}
+          onViewportAttach={attach}
+        />
+      );
+    }
+    const container = document.createElement("div");
+    container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
+    const screen = await render(<CatchingUp />, { container });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const row = (id: number) =>
+      screen.container.querySelector(`[data-message-id="catching-up-${id}"]`);
+    await advanceToOpeningScroll(viewport);
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(isShown(row(11))).toBe(true);
+    return Object.assign(screen, {
+      viewport,
+      navigations,
+      update,
+      row,
+      withAnswer: [...cached, answer],
+      settle: async () => {
+        // The browser reports its own scrolls in the frame that delivers the sizes.
+        await act(() => sizesObserved(viewport));
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+        expect(viewport.scrollHeight).toBeGreaterThan(3 * viewport.clientHeight);
+      },
+    });
+  }
+
+  it("ends at a long answer that arrives as the composer shrinks", async () => {
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openBeforeLongAnswer();
+    const { viewport, update } = screen;
+    const opened = viewport.scrollTop;
+
+    // The browser moves the scroll up with the shrinking composer, and says so only once the
+    // answer has made the content taller.
+    update({ inset: 117, syncing: false });
+    expect(viewport.scrollTop).toBeLessThan(opened);
+    update({ entries: screen.withAnswer });
+
+    await screen.settle();
+    expect(screen.navigations).toEqual([]);
+    expect(distanceFromEnd(viewport)).toBeLessThan(1);
+  });
+
+  it("stays with a reader who scrolls up as a long answer arrives", async () => {
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openBeforeLongAnswer();
+    const { viewport, update, row } = screen;
+
+    update({ syncing: false, entries: screen.withAnswer });
+    viewport.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+    viewport.scrollTop -= 100;
+    const { top } = row(11)!.getBoundingClientRect();
+
+    await screen.settle();
+    expect(screen.navigations[0]).toEqual({ source: "wheel", direction: "up" });
+    expect(Math.abs(row(11)!.getBoundingClientRect().top - top)).toBeLessThan(2);
+  });
+
+  it("lets a reader leave in one jump while the reply grows", async () => {
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openBeforeLongAnswer();
+    const { viewport, update, row } = screen;
+    update({ syncing: false });
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    screen.navigations.length = 0;
+
+    // Moving focus to an earlier link scrolls with no wheel, touch or key event of ours, and rows
+    // can arrive before the browser reports it.
+    viewport.scrollTop -= 300;
+    const { top } = row(5)!.getBoundingClientRect();
+    update({ entries: screen.withAnswer });
+
+    await screen.settle();
+    expect(screen.navigations).toEqual([{ source: "scroll" }]);
+    expect(Math.abs(row(5)!.getBoundingClientRect().top - top)).toBeLessThan(2);
+  });
+
+  it("holds a thread ending in an image until the image has its size", async () => {
+    onTestFinished(() => void (audioAsset.url = ""));
+    audioAsset.url = "resolving";
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openThread("![Tall](/tmp/tall.png)");
+    const { viewport, lastRow } = screen;
+
+    await advanceToOpeningScroll(viewport);
+    await act(() => vi.advanceTimersByTimeAsync(48));
+    expect(isShown(lastRow())).toBe(false);
+
+    await act(async () => audioAsset.publish(TALL_IMAGE));
+    const image = lastRow()!.querySelector("img")!;
+    if (!image.complete) {
+      await act(() => new Promise((resolve) => image.addEventListener("load", resolve)));
+    }
+    await act(() => sizesObserved(lastRow()!));
+    for (let step = 0; step < 40 && !isShown(lastRow()); step++) {
+      await act(() => vi.advanceTimersByTimeAsync(4));
+    }
+
+    expect(isShown(lastRow())).toBe(true);
+    expect(lastRow()!.querySelector("img")!.getBoundingClientRect().height).toBe(480);
+    expect(distanceFromEnd(viewport)).toBeLessThan(1);
+  });
+
+  it("does not wait for an image that is already loaded", async () => {
+    onTestFinished(() => void (audioAsset.url = ""));
+    const cached = new Image();
+    cached.src = TALL_IMAGE;
+    await cached.decode();
+    audioAsset.url = TALL_IMAGE;
+    await using _viewport = await desktopViewport();
+    using _timers = fakeTimers();
+    await using screen = await openThread("![Tall](/tmp/tall.png)");
+    const { viewport, lastRow } = screen;
+
+    await advanceToOpeningScroll(viewport);
+    await act(() => vi.advanceTimersByTimeAsync(48));
+
+    expect(isShown(lastRow())).toBe(true);
+    expect(lastRow()!.querySelector("img")!.getBoundingClientRect().height).toBe(480);
+    expect(distanceFromEnd(viewport)).toBeLessThan(1);
+  });
+
+  // A lazy image nothing displays never loads, so it stays unfinished for as long as the test runs.
+  // Its address is one no other test loads, or the browser would have it ready.
+  const unfinished = {
+    src: `${TALL_IMAGE}%3C!--unfinished--%3E`,
+    loading: "lazy",
+    style: { display: "none" },
+  } as const;
+  it.each([
+    {
+      content: "a row marked as waiting for its size",
+      node: <i data-size-pending="" />,
+      waits: true,
+    },
+    { content: "an unfinished image", node: <img alt="" {...unfinished} />, waits: true },
+    {
+      content: "an unfinished image in a box CSS fixes",
+      node: <img alt="" data-fixed-box="" {...unfinished} />,
+      waits: false,
+    },
+  ])("waits at most 100 ms after the opening scroll for $content", async ({ node, waits }) => {
+    using _timers = fakeTimers();
+    const listRef = createRef<LegendListRef | null>();
+    await using screen = await render(
+      <LegendList
+        ref={listRef}
+        style={{ height: 600, width: 400 }}
+        data={Array.from({ length: 30 }, (_, index) => index)}
+        keyExtractor={String}
+        initialScrollAtEnd
+        // A footer puts the opening scroll's target past the end, as the timeline's does, so the
+        // scroll never reads as arrived and only the list's own wait ends it.
+        ListFooterComponent={<div style={{ height: 120 }} />}
+        renderItem={({ item }) => (
+          <div data-row={item} style={{ height: 100 }}>
+            {item === 29 ? node : null}
+          </div>
+        )}
+      />,
+    );
+    const lastRow = () => screen.container.querySelector('[data-row="29"]');
+
+    await advanceToOpeningScroll(listRef.current!.getScrollableNode()!);
+    await act(() => vi.advanceTimersByTimeAsync(48));
+    expect(isShown(lastRow())).toBe(!waits);
+    await act(() => vi.advanceTimersByTimeAsync(80));
+    expect(isShown(lastRow())).toBe(true);
+  });
+});
+
 describe("MessagesTimeline work rows", () => {
   it("keeps the worked-for heading in place when expanded at the bottom", async () => {
     const props = baseProps();
@@ -278,6 +583,42 @@ describe("MessagesTimeline work rows", () => {
         500,
       );
     });
+  });
+
+  it("keeps an expanded turn in place when a dropped connection comes back", async () => {
+    const props = baseProps();
+    const runId = RunId.make("completed-run");
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    const entries = [
+      ...Array.from({ length: 12 }, (_, index) =>
+        message(`Earlier context ${index}`, {}, `context-${index}`),
+      ),
+      message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+      message("Done", { role: "assistant", runId }, "final"),
+    ];
+    const timeline = (syncing: boolean) => (
+      <MessagesTimeline {...props} timelineEntries={entries} syncing={syncing} />
+    );
+    await using screen = await render(timeline(false), { container });
+    const heading = screen.getByRole("button", { name: /^Worked for/ });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    await vi.waitFor(() => {
+      expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(2);
+      expect(heading.element().checkVisibility({ opacityProperty: true })).toBe(true);
+    });
+    const height = viewport.scrollHeight;
+    await heading.click();
+    await vi.waitFor(() => expect(viewport.scrollHeight).toBeGreaterThan(height + 500));
+    const { top } = heading.element().getBoundingClientRect();
+    using _timers = fakeTimers();
+
+    await screen.rerender(timeline(true));
+    await screen.rerender(timeline(false));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+
+    expect(heading.element().getBoundingClientRect().top).toBeCloseTo(top, 0);
   });
 
   it.each(["delegated", "legacy", "missing"] as const)(
@@ -1342,7 +1683,7 @@ describe("MessagesTimeline expanded work group", () => {
     await vi.waitFor(() =>
       expect(region.querySelectorAll("[role=button]").length).toBeGreaterThan(0),
     );
-    expect(region.querySelectorAll('[data-slot="tooltip-trigger"]')).toHaveLength(0);
+    expect(region.querySelectorAll('span[data-slot="tooltip-trigger"]')).toHaveLength(0);
   });
 
   it("opens the diff from the read row instead of drawing a card for the same file", async () => {
@@ -1351,12 +1692,7 @@ describe("MessagesTimeline expanded work group", () => {
     await using screen = await renderTimeline(groupEntries("atlas-api/CHANGELOG.md"), {
       onOpenToolDiff,
     });
-    // While the group is collapsed its read row is out of sight, so the card still stands.
-    expect(screen.container.querySelector("[aria-label^='Diff for']")).not.toBeNull();
     await expandGroup(screen);
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("[aria-label^='Diff for']")).toBeNull(),
-    );
     const open = await vi.waitFor(() => {
       const button = screen.container.querySelector<HTMLElement>(
         '[aria-label="Tool calls"] button[aria-label="Open diff"]',
@@ -1364,6 +1700,7 @@ describe("MessagesTimeline expanded work group", () => {
       expect(button).not.toBeNull();
       return button!;
     });
+    expect(screen.container.querySelector("[aria-label^='Diff for']")).toBeNull();
     await click(open);
     expect(onOpenToolDiff).toHaveBeenCalledWith({
       threadId: "thread-1",
@@ -1408,9 +1745,13 @@ describe("MessagesTimeline expanded work group", () => {
   it("keeps the card when the edit is to another file", async () => {
     setup();
     await using screen = await renderTimeline(groupEntries("atlas-api/README.md"));
-    expect(
-      screen.container.querySelector("[aria-label='Diff for atlas-api/README.md']"),
-    ).not.toBeNull();
+    expect(screen.container.querySelector("[aria-label^='Diff for']")).toBeNull();
+    await expandGroup(screen);
+    await vi.waitFor(() =>
+      expect(
+        screen.container.querySelector("[aria-label='Diff for atlas-api/README.md']"),
+      ).not.toBeNull(),
+    );
   });
 });
 
@@ -1458,6 +1799,7 @@ describe("MessagesTimeline expanded turn with a read of an edited file", () => {
     )!;
     await click(heading);
     await vi.waitFor(() => expect(heading.getAttribute("aria-expanded")).toBe("true"));
+    await click(await vi.waitFor(() => screen.button("Read 1 file and edited 1 file")));
     await vi.waitFor(() => expect(screen.container.textContent).toContain("CHANGELOG.md"));
     expect(screen.container.querySelector("[aria-label^='Diff for']")).toBeNull();
     const readRow = screen.container.querySelector<HTMLElement>("[data-timeline-row-kind='work']")!;
@@ -3413,7 +3755,7 @@ describe("MessagesTimeline conversation reading", () => {
     expect(screen.text()).not.toContain("Used");
   });
 
-  it("names a command ahead of it and summarises edits in a sentence", async () => {
+  it("says a run of steps in one sentence, and names each command once opened", async () => {
     setup();
     await using screen = await renderTimeline(
       entriesOf([
@@ -3426,8 +3768,10 @@ describe("MessagesTimeline conversation reading", () => {
       run("completed"),
     );
     await click(screen.button(/^Worked for/));
-    expect(screen.text()).toContain("Find fixed heightsrg -n h-10");
-    expect(screen.text()).toContain("Edited 2 files");
+    const group = await vi.waitFor(() => screen.button("Edited 2 files and ran 1 command"));
+    expect(screen.text()).not.toContain("Find fixed heights");
+    await click(group);
+    await vi.waitFor(() => expect(screen.text()).toContain("Find fixed heightsrg -n h-10"));
   });
 
   it("ends the open fold's rail with its last row and keeps the gap before the answer", async () => {

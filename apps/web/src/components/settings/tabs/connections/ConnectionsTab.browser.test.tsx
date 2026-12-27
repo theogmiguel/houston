@@ -212,7 +212,10 @@ const server = machine(
   ),
 );
 
-async function open(size = { width: 1400, height: 900 }) {
+async function open(
+  section: "agents" | "tools" | "local-models" = "agents",
+  size: { readonly width: number; readonly height: number } = { width: 1400, height: 900 },
+) {
   await page.viewport(size.width, size.height);
   const environment = installFakeEnvironment([threadWithHistory("thread-one", 1)]);
   loadEmptyLayout();
@@ -220,7 +223,9 @@ async function open(size = { width: 1400, height: 900 }) {
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  const router = getRouter(createMemoryHistory({ initialEntries: ["/settings/connections"] }));
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/settings/connections?section=${section}`] }),
+  );
   await router.load();
   const container = document.createElement("div");
   container.style.cssText = `height: ${size.height}px; width: ${size.width}px;`;
@@ -248,7 +253,9 @@ describe("the Connections tab", () => {
     await expect.element(button("Sign in: Claude on build-server")).toBeVisible();
     await expect.element(button("Update: OpenCode on theo-Latitude-3550")).toBeVisible();
     await expect.element(button("Install: OpenCode on build-server")).toBeVisible();
+    await button("Tools").click();
     await expect.element(button("Copy here: playwright on build-server")).toBeVisible();
+    await button("Local models").click();
     await expect.element(button("Add: Ollama on theo-Latitude-3550")).toBeVisible();
     expect(document.querySelector('[aria-label^="Environment scope"]')).toBeNull();
   });
@@ -266,7 +273,7 @@ describe("the Connections tab", () => {
 
   it("asks for a secret instead of copying one", async () => {
     machines.list = [laptop, server];
-    await using _app = await open();
+    await using _app = await open("tools");
     await button("Copy here: linear on build-server").click();
     await expect.element(page.getByRole("dialog").last()).toBeVisible();
     await expect
@@ -279,7 +286,7 @@ describe("the Connections tab", () => {
 
   it("shows another machine's command before adding it", async () => {
     machines.list = [laptop, server];
-    await using _app = await open();
+    await using _app = await open("tools");
     await button("Copy here: playwright on build-server").click();
     await expect.element(page.getByRole("dialog").last()).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Add server" })).toBeVisible();
@@ -374,20 +381,19 @@ describe("Connections captures", () => {
     if ((await commands.captureDirectory()) === null) return;
     machines.list = [...list];
     setAppearanceMode(mode);
-    await using _app = await open(size);
+    await using _app = await open("agents", size);
     await photograph(name);
   });
 
-  it("photographs the add menu, more rows and a copy with secrets", async () => {
+  it("photographs the add menu, the tools and a copy with secrets", async () => {
     if ((await commands.captureDirectory()) === null) return;
     machines.list = [laptop, server];
     setAppearanceMode("dark");
-    await using _app = await open({ width: 1440, height: 1100 });
+    await using _app = await open("tools", { width: 1440, height: 1100 });
     await button("Add connection").click();
     await photograph("connections-add-menu");
     await userEvent.keyboard("{Escape}");
-    await page.getByRole("button", { name: /more/ }).click();
-    await photograph("connections-more");
+    await photograph("connections-tools");
     await button("Copy here: linear on build-server").click();
     await photograph("connections-copy-secret");
   });

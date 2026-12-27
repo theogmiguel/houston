@@ -13,6 +13,7 @@ const UPSTREAM_KEY = /t3/i;
 // Every slug shipped so far fits; the bound keeps an upstream value from flooding the PR body.
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,127}$/;
 const SHA = /^[0-9a-f]{40}$/;
+const CODEX_VERSION = /^\d+\.\d+\.\d+$/;
 /**
  * Compatibility entries Houston keeps instead of upstream's, with the reason shown in the pull
  * request. Remove a driver once Houston has ported the code its upstream ranges depend on.
@@ -127,21 +128,72 @@ function driverSpanIndexes(text, spans, driver) {
   );
 }
 
+/** Offset just past the JSON object that `index` lies directly in. */
+function objectEnd(text, index) {
+  let depth = 1;
+  let inString = false;
+  for (let at = index; at < text.length; at++) {
+    const char = text[at];
+    if (inString) {
+      if (char === "\\") at++;
+      else if (char === '"') inString = false;
+    } else if (char === '"') inString = true;
+    else if (char === "{") depth++;
+    else if (char === "}" && --depth === 0) return at + 1;
+  }
+  throw new Error("Manifest model is not closed; expected valid JSON");
+}
+
 /**
  * A Codex model new to Houston must name the oldest Codex runtime that serves it, so an older
- * managed runtime shows an update hint instead of silently missing the model.
+ * managed runtime shows an update hint instead of silently missing the model. Where upstream
+ * leaves it out, Houston's committed version stays, and a new model takes the
+ * `minimal_client_version` from Codex's own model list. `manifest` is changed in place.
  */
-function requireCodexMinVersions(current, next) {
-  const known = new Set(modelSlugs(current, "codex"));
-  for (const model of next.providers?.codex?.models ?? []) {
-    if (known.has(model.slug)) continue;
-    const minVersion = model.adapter?.codex?.minVersion;
-    if (typeof minVersion !== "string" || minVersion.length === 0) {
+function fillCodexMinVersions(text, manifest, current, codexModels) {
+  const committed = new Map(
+    (current.providers?.codex?.models ?? []).map((model) => [
+      model.slug,
+      model.adapter?.codex?.minVersion,
+    ]),
+  );
+  const listed = new Map(
+    (Array.isArray(codexModels?.models) ? codexModels.models : []).map((model) => [
+      model.slug,
+      model.minimal_client_version,
+    ]),
+  );
+  const filled = [];
+  let output = text;
+  for (const model of manifest.providers?.codex?.models ?? []) {
+    const own = model.adapter?.codex?.minVersion;
+    if (typeof own === "string" && own.length > 0) continue;
+    const isKnown = committed.has(model.slug);
+    const minVersion = isKnown ? committed.get(model.slug) : listed.get(model.slug);
+    if (isKnown && minVersion === undefined) continue;
+    if (typeof minVersion !== "string" || !CODEX_VERSION.test(minVersion) || model.adapter) {
       throw new Error(
-        `Upstream Codex model ${JSON.stringify(model.slug)} has no adapter.codex.minVersion; expected a version string, such as Codex's minimal_client_version for that model. Add it upstream, or hold the sync until it is there.`,
+        `Upstream Codex model ${JSON.stringify(model.slug)} has no adapter.codex.minVersion, and Codex's model list gives minimal_client_version ${JSON.stringify(listed.get(model.slug))}; expected a version such as "0.177.3" from one of them. Add it upstream, or hold the sync until it is there.`,
       );
     }
+    model.adapter = { codex: { minVersion } };
+    const models = output.indexOf(
+      '"models"',
+      output.indexOf('"codex"', output.indexOf('"providers"')),
+    );
+    const slug = output.indexOf(`"slug": ${JSON.stringify(model.slug)}`, models);
+    if (models === -1 || slug === -1) {
+      throw new Error(
+        `Upstream manifest text has no "slug": ${JSON.stringify(model.slug)} under providers.codex.models; expected one`,
+      );
+    }
+    const end = objectEnd(output, slug);
+    const body = output.slice(0, end - 1).trimEnd();
+    const closing = output.slice(body.length);
+    output = `${body}, "adapter": ${JSON.stringify(model.adapter)}${closing}`;
+    if (!isKnown) filled.push({ slug: model.slug, minVersion });
   }
+  return { text: output, filled };
 }
 
 /**
@@ -150,7 +202,7 @@ function requireCodexMinVersions(current, next) {
  * driver's upstream entries, however many, become Houston's entries for it from
  * `currentText`, the committed file, in their order and at the position of upstream's first.
  */
-export function translateUpstreamText(text, currentText) {
+export function translateUpstreamText(text, currentText, codexModels) {
   const translated = translateUpstreamManifest(JSON.parse(text));
   let output = text.replaceAll('"t3CodeRange":', '"houstonCodeRange":');
   if (!output.endsWith("\n")) output = `${output}\n`;
@@ -230,13 +282,18 @@ export function translateUpstreamText(text, currentText) {
         : `${output.slice(0, spans[anchor][1])}${separator}${kept}${output.slice(spans[anchor][1])}`;
     expected.compatibility.splice(anchor + 1, 0, ...keptEntries.map((entry) => JSON.parse(entry)));
   }
-  if (currentText !== undefined) requireCodexMinVersions(JSON.parse(currentText), expected);
+  let codexMinVersions = [];
+  if (currentText !== undefined) {
+    const gated = fillCodexMinVersions(output, expected, JSON.parse(currentText), codexModels);
+    output = gated.text;
+    codexMinVersions = gated.filled;
+  }
   if (JSON.stringify(JSON.parse(output)) !== JSON.stringify(expected)) {
     throw new Error(
-      'Renaming "t3CodeRange" in the upstream text changed more than the compatibility entries; expected the key only there',
+      "Editing the upstream text changed more than its compatibility entries and Codex minimum versions; expected only those",
     );
   }
-  return { manifest: expected, text: output };
+  return { manifest: expected, text: output, codexMinVersions };
 }
 
 function modelSlugs(manifest, provider) {
@@ -266,7 +323,13 @@ function code(value) {
   return `\`${value}\``;
 }
 
-export function formatPullRequestBody({ upstreamSha, changes, held = [], houstonOnly = [] }) {
+export function formatPullRequestBody({
+  upstreamSha,
+  changes,
+  held = [],
+  houstonOnly = [],
+  codexMinVersions = [],
+}) {
   if (!SHA.test(upstreamSha)) {
     throw new Error(`Got upstream commit "${upstreamSha}"; expected a 40-character hex SHA`);
   }
@@ -280,7 +343,7 @@ export function formatPullRequestBody({ upstreamSha, changes, held = [], houston
   return [
     "## What changed",
     "",
-    `Syncs \`${MANIFEST_PATH}\` with the [upstream manifest](${source}). The only translation renames each compatibility entry's \`t3CodeRange\` to \`houstonCodeRange\`.`,
+    `Syncs \`${MANIFEST_PATH}\` with the [upstream manifest](${source}). Each compatibility entry's \`t3CodeRange\` becomes \`houstonCodeRange\`; any other difference is listed below.`,
     "",
     ...(lines.length > 0
       ? lines
@@ -301,6 +364,14 @@ export function formatPullRequestBody({ upstreamSha, changes, held = [], houston
           ...houstonOnly.map(
             (driver) => `- ${code(driver)}: ${HOUSTON_ONLY_COMPATIBILITY.get(driver)}`,
           ),
+        ]
+      : []),
+    ...(codexMinVersions.length > 0
+      ? [
+          "",
+          "Upstream names no minimum Codex version for these models, so it comes from [Codex's model list](https://github.com/openai/codex/blob/main/codex-rs/models-manager/models.json):",
+          "",
+          ...codexMinVersions.map(({ slug, minVersion }) => `- ${code(slug)}: ${code(minVersion)}`),
         ]
       : []),
     "",
@@ -324,28 +395,35 @@ function main() {
   const { values } = NodeUtil.parseArgs({
     options: {
       upstream: { type: "string" },
+      "codex-models": { type: "string" },
       target: { type: "string" },
       "upstream-sha": { type: "string" },
       body: { type: "string" },
     },
   });
-  for (const name of ["upstream", "target", "upstream-sha", "body"]) {
+  for (const name of ["upstream", "codex-models", "target", "upstream-sha", "body"]) {
     if (values[name] === undefined) {
       throw new Error(
-        `Missing --${name}; expected --upstream <file> --target <file> --upstream-sha <sha> --body <file>`,
+        `Missing --${name}; expected --upstream <file> --codex-models <file> --target <file> --upstream-sha <sha> --body <file>`,
       );
     }
   }
   const currentText = NodeFS.readFileSync(values.target, "utf8");
-  const { manifest: after, text } = translateUpstreamText(
+  const {
+    manifest: after,
+    text,
+    codexMinVersions,
+  } = translateUpstreamText(
     NodeFS.readFileSync(values.upstream, "utf8"),
     currentText,
+    JSON.parse(NodeFS.readFileSync(values["codex-models"], "utf8")),
   );
   const body = formatPullRequestBody({
     upstreamSha: values["upstream-sha"],
     changes: summarizeModelChanges(JSON.parse(currentText), after),
     held: [...HELD_COMPATIBILITY.keys()],
     houstonOnly: [...HOUSTON_ONLY_COMPATIBILITY.keys()],
+    codexMinVersions,
   });
   NodeFS.writeFileSync(values.target, text);
   NodeFS.writeFileSync(values.body, body);

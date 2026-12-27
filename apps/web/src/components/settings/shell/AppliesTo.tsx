@@ -36,7 +36,8 @@ import {
   settingsScopeProjectMachines,
 } from "../settingsScopeAxis";
 import { isProjectScopedSettingKey } from "../scopedSettings";
-import { normalizeSettingsPathname } from "./sections";
+import { normalizeSettingsPathname, type SettingsSectionDef } from "./sections";
+import { useSettingsSection } from "./useSettingsSection";
 
 export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
@@ -59,6 +60,12 @@ export const SETTINGS_MACHINE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/storage",
 ]);
 
+/** Whether a project can change anything on a page, so choosing one there means something. */
+export function hasProjectAxis(pathname: string, section: SettingsSectionDef | undefined): boolean {
+  if (section !== undefined) return section.projectScoped === true;
+  return !SETTINGS_MACHINE_ONLY_PATHS.has(pathname);
+}
+
 const SCOPE_TRIGGER_CLS = "min-w-0 max-w-72 shrink";
 const SCOPE_TRIGGER_ICON_CLS = "size-3.5 shrink-0 text-muted-foreground";
 const SCOPE_SECONDARY_CLS = "text-xs text-muted-foreground";
@@ -79,12 +86,13 @@ export function AppliesTo() {
   const pathname = useLocation({
     select: (location) => normalizeSettingsPathname(location.pathname),
   });
+  const section = useSettingsSection();
   const { environments } = useEnvironments();
   // The Connections tab shows every machine, and an agent's title names its own.
   if (scope === null || pathname === "/settings/connections") return null;
   if (SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
   const agentScreen = pathname === "/settings/providers";
-  const machineOnly = SETTINGS_MACHINE_ONLY_PATHS.has(pathname);
+  const machineOnly = !hasProjectAxis(pathname, section);
   // One machine and nothing chosen leaves nothing to say on a tab without a project axis.
   if (machineOnly && environments.length < 2 && !scope.search.machine) return null;
   const props: SettingsScopeMenuProps = {

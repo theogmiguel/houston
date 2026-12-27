@@ -1,6 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef } from "@houston-app/client-runtime/environment";
-import { ThreadId } from "@houston-app/contracts";
+import { ThreadId, VOICE_PROTOCOL_VERSION } from "@houston-app/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@houston-app/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -15,6 +15,7 @@ import { getRouter } from "~/router";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
+  advertiseCapabilities,
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
@@ -619,6 +620,35 @@ it(
         tabBox.right + 1,
       );
     }
+  },
+  APP_BOOT_TEST_TIMEOUT_MS,
+);
+
+it(
+  "keeps the microphone beside the send button",
+  async () => {
+    const previousViewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1440, 900);
+    await using _viewport = {
+      [Symbol.asyncDispose]: () => page.viewport(previousViewport.width, previousViewport.height),
+    };
+    using _environment = installFakeEnvironment([]);
+    using _capabilities = advertiseCapabilities({
+      voiceTranscription: true,
+      voiceProtocol: VOICE_PROTOCOL_VERSION,
+    });
+    await using _app = await bootDraftComposer();
+
+    const mic = page.getByRole("button", { name: /^Start voice input/ });
+    await expect.element(mic, { timeout: 10_000 }).toBeVisible();
+    const footer = document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!;
+    const buttons = [...footer.querySelectorAll("button")];
+    expect(buttons.at(-1)?.type).toBe("submit");
+    expect(buttons.at(-2)).toBe(mic.element());
+
+    await page.getByRole("button", { name: "Add to the message" }).click();
+    await expect.element(page.getByRole("menuitem", { name: /Mention/ })).toBeVisible();
+    expect(page.getByRole("menuitem", { name: /Dictate/ }).elements()).toHaveLength(0);
   },
   APP_BOOT_TEST_TIMEOUT_MS,
 );

@@ -65,7 +65,7 @@ describe("timeline scroll targets", () => {
 
 describe("timeline scroll follow opt-out", () => {
   it("detects iframe-only upward scrolling after following streaming content", () => {
-    const scrolledUp = createUpwardScrollDetector({ top: 1000, height: 1500 });
+    const { scrolledUp } = createUpwardScrollDetector({ top: 1000, height: 1500 });
     expect(scrolledUp({ top: 1000, height: 1800 })).toBe(false);
     expect(scrolledUp({ top: 1300, height: 1800 })).toBe(false);
     expect(scrolledUp({ top: 1200, height: 1700 })).toBe(false);
@@ -76,8 +76,18 @@ describe("timeline scroll follow opt-out", () => {
     expect(scrolledUp({ top: 1198.5, height: 1700 })).toBe(true);
   });
 
+  it("tells the browser's move after the footer shrank from a reader's, while content grows", () => {
+    const { scrolledUp, rebaseAtEnd } = createUpwardScrollDetector({ top: 578, height: 1426 });
+    // The composer shrank by 34px, then a long answer arrived, all before the scroll event.
+    rebaseAtEnd({ top: 544, height: 1392, viewport: 848 });
+    expect(scrolledUp({ top: 544, height: 3873 })).toBe(false);
+    // A reader above the end is not rebased away, and counts even as rows arrive.
+    rebaseAtEnd({ top: 500, height: 3873, viewport: 848 });
+    expect(scrolledUp({ top: 500, height: 3907 })).toBe(true);
+  });
+
   it("preserves upward new-turn positioning, then detects the reader leaving that anchor", () => {
-    const scrolledUp = createUpwardScrollDetector({ top: 1400, height: 2400 });
+    const { scrolledUp } = createUpwardScrollDetector({ top: 1400, height: 2400 });
     // The caller must distinguish its animated positioning from iframe scroll chaining.
     const positioning = { top: 1200, height: 2400, programmatic: true };
     expect(scrolledUp(positioning)).toBe(false);

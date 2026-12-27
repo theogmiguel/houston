@@ -362,12 +362,9 @@
 3 apps/web/src/components/settings/SettingsPanels.tsx
 13 apps/web/src/components/settings/SettingsScopeNotice.tsx
 6 apps/web/src/components/settings/shell/AppliesTo.tsx
-6 apps/web/src/components/settings/shell/InnerScreenBar.tsx
-5 apps/web/src/components/settings/shell/LinkRow.tsx
-5 apps/web/src/components/settings/shell/MoreRows.tsx
+4 apps/web/src/components/settings/shell/LinkRow.tsx
 9 apps/web/src/components/settings/shell/SettingsSearchField.tsx
-10 apps/web/src/components/settings/shell/SettingsShell.tsx
-5 apps/web/src/components/settings/shell/TabSection.tsx
+3 apps/web/src/components/settings/shell/SettingsShell.tsx
 16 apps/web/src/components/settings/SimlockDeviceHostEditor.tsx
 2 apps/web/src/components/settings/SnapShotSettings.tsx
 17 apps/web/src/components/settings/SnapShotSetupDialog.tsx

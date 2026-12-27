@@ -28,7 +28,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useT } from "../../i18n/useT";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { AppliesTo } from "./shell/AppliesTo";
-import { InnerScreenBar } from "./shell/InnerScreenBar";
+import { SettingsScreenHeader } from "./shell/SettingsScreenHeader";
+import { useSettingsSection } from "./shell/useSettingsSection";
 import {
   isProjectScopedSettingKey,
   listProjectOverrides,
@@ -713,7 +714,7 @@ export function SettingsPageContainer({
   headerAction,
 }: {
   children: ReactNode;
-  /** A button on the back row of an inner screen. */
+  /** A button beside the page's title. */
   headerAction?: ReactNode;
   className?: string;
   width?: WorkspacePageWidth;
@@ -726,8 +727,11 @@ export function SettingsPageContainer({
     select: (location) => location.state.settingsTargetHighlight !== false,
   });
   const targetId = hash.replace(LEADING_HASH, "") || null;
+  const section = useSettingsSection();
   const clearTargetHash = () => {
     void navigate({
+      // The hash chose the section, so clearing it has to leave the section in its place.
+      ...(section === undefined ? {} : { search: { section: section.id } as never }),
       hash: "",
       replace: true,
       resetScroll: false,
@@ -753,12 +757,12 @@ export function SettingsPageContainer({
           width={width}
           className={cn(
             width === "readable" &&
-              "max-w-[52rem] gap-7 px-6 pt-7 pb-12 sm:px-8 max-phone:px-4 max-phone:pt-5",
+              "max-w-[64rem] gap-7 px-6 pt-7 pb-12 sm:px-8 max-phone:px-4 max-phone:pt-5",
             className,
           )}
         >
           <div className="flex flex-col gap-3 empty:hidden">
-            <InnerScreenBar action={headerAction} />
+            <SettingsScreenHeader action={headerAction} />
             <AppliesTo />
           </div>
           {children}

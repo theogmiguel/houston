@@ -751,6 +751,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               </button>
             ) : (
               <div
+                data-size-pending=""
                 className={cn(
                   "flex min-h-[72px] items-center justify-center px-2 py-3 text-center text-2xs text-muted-foreground/70",
                   "h-full w-44 max-w-full",

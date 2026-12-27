@@ -104,6 +104,23 @@ describe("one pane", () => {
     expect(separators(screen.container, "horizontal")).toHaveLength(0);
   });
 
+  it("rounds all four corners of the tab's content like the card under it", async () => {
+    using _layout = openLayout([[[["a"]]]]);
+    await using screen = await render(<Harness />, { router: false });
+    const radii = (selector: string) => {
+      const style = getComputedStyle(screen.container.querySelector(selector)!);
+      return [
+        style.borderTopLeftRadius,
+        style.borderTopRightRadius,
+        style.borderBottomRightRadius,
+        style.borderBottomLeftRadius,
+      ];
+    };
+    const card = radii("[data-layout-pane-surface]");
+    expect(card).not.toContain("0px");
+    expect(radii("[data-layout-pane-content]")).toEqual(card);
+  });
+
   it("shows a pane's tab content when its tab is chosen", async () => {
     using _layout = openLayout([[[["a", "b"]]]]);
     await using screen = await render(<Harness />, { router: false });
