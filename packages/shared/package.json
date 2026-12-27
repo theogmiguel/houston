@@ -435,6 +435,10 @@
       "types": "./src/orchestrationV2Timeline.ts",
       "import": "./src/orchestrationV2Timeline.ts"
     },
+    "./houston/confinedGitConfig": {
+      "types": "./src/houston/confinedGitConfig.ts",
+      "import": "./src/houston/confinedGitConfig.ts"
+    },
     "./houstonMcpToolPresentation": {
       "types": "./src/houstonMcpToolPresentation.ts",
       "import": "./src/houstonMcpToolPresentation.ts"

@@ -315,7 +315,11 @@ const make = Effect.gen(function* () {
       baseRef: facts.baseRef,
       dependsOn,
       ownerThreadId: ownerThreadId ?? null,
-      facts,
+      // Queueing again does not forget a merge of this commit that got no answer.
+      facts:
+        queued?.facts?.sentMerge?.sha === facts.headSha
+          ? { ...facts, sentMerge: queued.facts.sentMerge }
+          : facts,
     });
     failedHeads.delete(failedKey(target.projectId, number));
     yield* store.wake;
@@ -436,6 +440,11 @@ const make = Effect.gen(function* () {
       );
     }
     yield* store.setFailure(input.projectId, row.number, null);
+    // Retry accepts the base the request has now.
+    if (row.facts?.retargetedFrom !== undefined) {
+      const { retargetedFrom: _, ...facts } = row.facts;
+      yield* store.setFacts(input.projectId, row.number, facts, false);
+    }
     yield* store.wake;
     return { message: `PR #${row.number} is back in line at ${row.headSha}` };
   });

@@ -1037,6 +1037,7 @@ const PATH_SEPARATOR = /[\\/]/;
 const COMMIT_HASH = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 const DEFAULT_BRANCH_PATTERN = /^refs\/remotes\/origin\//;
 const DIRECTORY_NAME_PATTERN = /\//g;
+const CONFLICT_MARKER_LINE = /^(?:<{7}|>{7})(?: |\r?$)/m;
 const STASH_REFERENCE = /^stash@\{\d+\}$/;
 const CREATED_PATTERN = /no local changes to save/i;
 
@@ -3443,6 +3444,46 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       })),
     );
 
+  /**
+   * `add` marks a conflicted file resolved whatever it holds, so markers would be committed. A
+   * conflict edited but not staged still passes: the app has no way to stage a conflicted file.
+   */
+  const refuseConflictMarkers = Effect.fnUntraced(function* (cwd: string) {
+    const operation = "GitVcsDriver.commit.conflicts";
+    const unmerged = yield* runGitStdout(operation, cwd, [
+      "ls-files",
+      "--unmerged",
+      "--full-name",
+      "-z",
+      "--",
+      ":/",
+    ]);
+    if (unmerged.length === 0) return;
+    const root = yield* resolveWorktreeRoot(operation, cwd);
+    const paths = new Set(
+      unmerged
+        .split("\0")
+        .filter(Boolean)
+        .map((record) => record.slice(record.indexOf("\t") + 1)),
+    );
+    const marked: Array<string> = [];
+    for (const file of paths) {
+      // A file deleted to resolve the conflict, or a submodule, has nothing to read.
+      const content = yield* fileSystem
+        .readFileString(path.join(root, file))
+        .pipe(Effect.orElseSucceed(() => ""));
+      if (CONFLICT_MARKER_LINE.test(content)) marked.push(file);
+    }
+    if (marked.length === 0) return;
+    const more = marked.length > 10 ? ` and ${marked.length - 10} more` : "";
+    return yield* new GitCommandError({
+      operation,
+      command: "git commit",
+      cwd,
+      detail: `Nothing was committed. Resolve the conflict markers first in: ${marked.slice(0, 10).join(", ")}${more}.`,
+    });
+  });
+
   const stageCommitChanges = Effect.fnUntraced(function* (
     cwd: string,
     filePaths?: readonly string[],
@@ -3453,6 +3494,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       : [];
     if (filePaths && filePaths.length > 0) {
       if (env) {
+        yield* refuseConflictMarkers(cwd);
         const head = yield* executeGit(
           "GitVcsDriver.prepareCommitContext.head",
           cwd,
@@ -3494,6 +3536,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               "Cannot commit selected files during a merge. Commit all files to finish the merge.",
           });
         }
+        // Before the reset, which would forget which files are unmerged.
+        yield* refuseConflictMarkers(cwd);
         yield* runGit("GitVcsDriver.commit.reset", cwd, ["reset", "--quiet"]);
       }
       yield* runGit(
@@ -3504,6 +3548,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         env ? { env } : {},
       );
     } else {
+      yield* refuseConflictMarkers(cwd);
       yield* runGit(
         "GitVcsDriver.commit.addAll",
         cwd,
@@ -3718,6 +3763,75 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     );
 
+  /** Whether restoring `from` would replace something on disk other than the renamed `to`. */
+  const renameSourceIsTaken = Effect.fn("renameSourceIsTaken")(function* (
+    root: string,
+    from: string,
+    to: string,
+  ) {
+    const isLink = (target: string) =>
+      fileSystem.readLink(target).pipe(
+        Effect.as(true),
+        Effect.orElseSucceed(() => false),
+      );
+    // Git replaces a file or link standing where a parent folder belongs.
+    const segments = from.split("/");
+    for (let depth = 1; depth < segments.length; depth++) {
+      const parent = segments.slice(0, depth).join("/");
+      if (parent === to) return false;
+      const absolute = path.join(root, parent);
+      if (yield* isLink(absolute)) return true;
+      const info = yield* fileSystem.stat(absolute).pipe(Effect.orElseSucceed(() => null));
+      if (info === null) return false;
+      if (info.type !== "Directory") return true;
+    }
+    const absolute = path.join(root, from);
+    if (yield* isLink(absolute)) return true;
+    if (!(yield* fileSystem.exists(absolute).pipe(Effect.orElseSucceed(() => true)))) return false;
+    // A rename that only changes case finds the new file under the old name.
+    if (from.toLowerCase() !== to.toLowerCase()) return true;
+    const names = yield* fileSystem
+      .readDirectory(path.dirname(absolute))
+      .pipe(Effect.orElseSucceed(() => [path.basename(absolute)]));
+    return names.includes(path.basename(absolute));
+  });
+
+  /**
+   * The old paths of the staged renames among `paths`, so discarding one brings the file back.
+   * Refuses when something else now sits at an old path.
+   */
+  const stagedRenameSources = Effect.fn("stagedRenameSources")(function* (
+    operation: string,
+    root: string,
+    paths: ReadonlyArray<string>,
+  ) {
+    const sources = new Map<string, string>();
+    if (paths.length === 0) return sources;
+    // The whole index: a pathspec naming the new path alone would hide the rename.
+    const fields = (yield* runGitStdout(operation, root, [
+      "diff",
+      "--cached",
+      "--name-status",
+      "-z",
+      "--find-renames",
+      "--diff-filter=R",
+    ])).split("\0");
+    for (let index = 0; index + 2 < fields.length; index += 3) {
+      const [from, to] = [fields[index + 1]!, fields[index + 2]!];
+      if (!paths.includes(to)) continue;
+      if (yield* renameSourceIsTaken(root, from, to)) {
+        return yield* new GitCommandError({
+          operation,
+          command: "git restore",
+          cwd: root,
+          detail: `Discarding the rename of '${from}' to '${to}' would overwrite what is at '${from}' now. Move it away, then try again.`,
+        });
+      }
+      sources.set(to, from);
+    }
+    return sources;
+  });
+
   const discardFiles: GitVcsDriver.GitVcsDriver["Service"]["discardFiles"] = Effect.fn(
     "discardFiles",
   )(function* (cwd, files) {
@@ -3751,6 +3865,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             cause,
           }),
       ),
+    );
+    const renamedFrom = yield* stagedRenameSources(
+      operation,
+      root,
+      files.filter((file) => file.kind === "staged").map((file) => file.path),
     );
     for (const file of files) {
       if (file.kind === "untracked") {
@@ -3796,14 +3915,18 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           { fallbackErrorDetail: `git clean failed for the untracked path '${file.path}'` },
         );
       } else {
-        yield* executeGit(
-          operation,
-          root,
-          file.kind === "staged"
-            ? ["--literal-pathspecs", "restore", "--staged", "--worktree", "--", file.path]
-            : ["--literal-pathspecs", "restore", "--", file.path],
-          { fallbackErrorDetail: "git restore failed" },
-        );
+        const source = renamedFrom.get(file.path);
+        // One name at a time, the new one first: names differing only in case are one file.
+        for (const target of source === undefined ? [file.path] : [file.path, source]) {
+          yield* executeGit(
+            operation,
+            root,
+            file.kind === "staged"
+              ? ["--literal-pathspecs", "restore", "--staged", "--worktree", "--", target]
+              : ["--literal-pathspecs", "restore", "--", target],
+            { fallbackErrorDetail: "git restore failed" },
+          );
+        }
       }
     }
   });
@@ -5777,27 +5900,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     };
   });
 
-  const fetchRefIntoBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRefIntoBranch"] = Effect.fn(
-    "GitVcsDriver.fetchRefIntoBranch",
-  )(function* (input) {
-    const remoteName = yield* resolvePrimaryRemoteName(input.cwd);
-    yield* executeGit(
-      "GitVcsDriver.fetchRefIntoBranch",
-      input.cwd,
-      [
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--",
-        remoteName,
-        `+${input.ref}:refs/heads/${input.branch}`,
-      ],
-      {
-        fallbackErrorDetail: "git fetch ref into branch failed",
-      },
-    );
-  });
-
   const resolveCommit: GitVcsDriver.GitVcsDriver["Service"]["resolveCommit"] = Effect.fn(
     "resolveCommit",
   )(function* (input) {
@@ -5808,6 +5910,54 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     ]).pipe(Effect.map((stdout) => stdout.trim()));
 
     return { commitSha };
+  });
+
+  const fetchRefIntoBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRefIntoBranch"] = Effect.fn(
+    "GitVcsDriver.fetchRefIntoBranch",
+  )(function* (input) {
+    const remoteName = yield* resolvePrimaryRemoteName(input.cwd);
+    // A head ref has no tracking branch, so keep what was last fetched for this branch: it tells
+    // a force-pushed head from local commits.
+    const fetchedRef = `refs/houston/fetched-heads/${input.branch.replaceAll("/", "%2F")}`;
+    const upstreamRef = (yield* runGitStdout(
+      "GitVcsDriver.fetchRefIntoBranch.upstream",
+      input.cwd,
+      ["rev-parse", "--symbolic-full-name", `${input.branch}@{upstream}`],
+      true,
+    )).trim();
+    const recordedHeads = yield* readRemoteHeads(input.cwd, fetchedRef);
+    const remoteHeads = [
+      ...recordedHeads,
+      ...(upstreamRef.startsWith("refs/remotes/")
+        ? yield* readRemoteHeads(input.cwd, upstreamRef)
+        : []),
+    ];
+    yield* executeGit(
+      "GitVcsDriver.fetchRefIntoBranch",
+      input.cwd,
+      ["fetch", "--quiet", "--no-tags", "--", remoteName, `+${input.ref}:${fetchedRef}`],
+      { fallbackErrorDetail: "git fetch ref into branch failed" },
+    );
+    const { commitSha } = yield* resolveCommit({ cwd: input.cwd, revision: fetchedRef });
+    if (!(yield* branchExists(input.cwd, input.branch))) {
+      return yield* createBranchAt(
+        "GitVcsDriver.fetchRefIntoBranch.materialize",
+        { cwd: input.cwd, branch: input.branch, startPoint: commitSha },
+        "git branch create failed",
+      );
+    }
+    yield* moveBranchToRemoteHead(input.cwd, input.branch, commitSha, remoteHeads).pipe(
+      // The branch stayed where it was, so its record must too: the next try needs it.
+      Effect.tapError(() =>
+        runGit(
+          "GitVcsDriver.fetchRefIntoBranch.restoreRecord",
+          input.cwd,
+          recordedHeads[0] === undefined
+            ? ["update-ref", "-d", fetchedRef]
+            : ["update-ref", fetchedRef, recordedHeads[0]],
+        ).pipe(Effect.ignore),
+      ),
+    );
   });
 
   const fetchRefCommit: GitVcsDriver.GitVcsDriver["Service"]["fetchRefCommit"] = Effect.fn(
@@ -6056,9 +6206,60 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return resolved.exitCode === 0 ? { commitSha: resolved.stdout.trim(), remoteRefName } : null;
     });
 
+  /** The commits `trackingRef` points to and, from its reflog, pointed to before. */
+  const readRemoteHeads = (cwd: string, trackingRef: string) =>
+    Effect.forEach(
+      [
+        ["rev-parse", "--verify", "--quiet", trackingRef],
+        ["log", "--walk-reflogs", "--format=%H", "--max-count=200", trackingRef, "--"],
+      ],
+      (args) => runGitStdout("GitVcsDriver.readRemoteHeads", cwd, args, true),
+    ).pipe(Effect.map((outputs) => outputs.join("\n").split("\n").filter(Boolean)));
+
+  /**
+   * Moves an existing branch to `target` only when nothing is lost: each of its commits is in
+   * `target`, was on the remote or is on another local branch. A force-pushed head still
+   * refreshes; unpushed work stays.
+   */
+  const moveBranchToRemoteHead = Effect.fn("moveBranchToRemoteHead")(function* (
+    cwd: string,
+    branch: string,
+    target: string,
+    remoteHeads: ReadonlyArray<string>,
+  ) {
+    const onlyLocal = yield* runGitStdout("GitVcsDriver.moveBranchToRemoteHead.unpushed", cwd, [
+      "rev-list",
+      "--max-count=1",
+      "--ignore-missing",
+      `refs/heads/${branch}`,
+      "--not",
+      `--exclude=${branch}`,
+      "--branches",
+      target,
+      ...new Set(remoteHeads),
+    ]);
+    if (onlyLocal.trim() !== "") {
+      return yield* new GitCommandError({
+        operation: GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION,
+        command: "git branch --force",
+        cwd,
+        detail: `Local branch ${branch} has commits that are not on the remote, so it was left unchanged. Push them, keep them on another branch, or delete ${branch} if you do not need them, then try again.`,
+      });
+    }
+    yield* runGit(
+      "GitVcsDriver.moveBranchToRemoteHead",
+      cwd,
+      ["branch", "--force", "--", branch, target],
+      { writesSharedConfig: true },
+    );
+  });
+
   const fetchRemoteBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteBranch"] = Effect.fn(
     "fetchRemoteBranch",
   )(function* (input) {
+    const trackingRef = `refs/remotes/${input.remoteName}/${input.remoteBranch}`;
+    // Read before the fetch too: a repository may keep no reflog.
+    const headsBeforeFetch = yield* readRemoteHeads(input.cwd, trackingRef);
     yield* runGit("GitVcsDriver.fetchRemoteBranch.fetch", input.cwd, [
       "fetch",
       "--quiet",
@@ -6077,12 +6278,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "git branch create failed",
       );
     }
-    yield* runGit(
-      "GitVcsDriver.fetchRemoteBranch.materialize",
-      input.cwd,
-      ["branch", "--force", "--", input.localBranch, targetRef],
-      { writesSharedConfig: true },
-    );
+    yield* moveBranchToRemoteHead(input.cwd, input.localBranch, targetRef, headsBeforeFetch);
   });
 
   const fetchRemoteTrackingBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteTrackingBranch"] =
@@ -6451,19 +6647,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     runGitStdout("GitVcsDriver.listStashes", cwd, [
       "stash",
       "list",
-      "--format=%gd%x1f%gs%x1f%ct",
+      "--format=%gd%x1f%H%x1f%gs%x1f%ct",
     ]).pipe(
       Effect.map((stdout) => ({
         stashes: stdout
           .split(LINE_BREAK)
           .filter((line) => line.length > 0)
           .flatMap((line) => {
-            const [ref, message, seconds] = line.split("\x1f");
+            const [ref, commit, message, seconds] = line.split("\x1f");
             if (ref === undefined || !STASH_REF_PATTERN.test(ref.trim())) return [];
             const timestamp = Number.parseInt(seconds ?? "", 10);
             return [
               {
                 ref: ref.trim(),
+                ...(commit ? { commit } : {}),
                 message: message ?? "",
                 createdAt: Number.isFinite(timestamp)
                   ? DateTime.formatIso(DateTime.makeUnsafe(timestamp * 1_000))
@@ -6489,20 +6686,39 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
-  const popStash: GitVcsDriver.GitVcsDriver["Service"]["popStash"] = (cwd, ref) =>
-    assertStashRef("GitVcsDriver.popStash", cwd, ref).pipe(
-      Effect.andThen(
-        executeGit("GitVcsDriver.popStash", cwd, ["stash", "pop", ref], {
+  /** A `stash@{N}` is a position: any push or drop since it was listed moves it. */
+  const currentStashRef = Effect.fn("currentStashRef")(function* (
+    operation: string,
+    cwd: string,
+    ref: string,
+    commit: string | undefined,
+  ) {
+    yield* assertStashRef(operation, cwd, ref);
+    if (commit === undefined) return ref;
+    const entry = (yield* listStashes(cwd)).stashes.find((stash) => stash.commit === commit);
+    if (entry !== undefined) return entry.ref;
+    return yield* new GitCommandError({
+      operation,
+      command: "git stash",
+      cwd,
+      detail: "That stash is no longer there: it was popped or dropped since the list was read.",
+    });
+  });
+
+  const popStash: GitVcsDriver.GitVcsDriver["Service"]["popStash"] = (cwd, ref, commit) =>
+    currentStashRef("GitVcsDriver.popStash", cwd, ref, commit).pipe(
+      Effect.flatMap((current) =>
+        executeGit("GitVcsDriver.popStash", cwd, ["stash", "pop", current], {
           fallbackErrorDetail: "git stash pop failed",
         }),
       ),
       Effect.asVoid,
     );
 
-  const dropStash: GitVcsDriver.GitVcsDriver["Service"]["dropStash"] = (cwd, ref) =>
-    assertStashRef("GitVcsDriver.dropStash", cwd, ref).pipe(
-      Effect.andThen(
-        executeGit("GitVcsDriver.dropStash", cwd, ["stash", "drop", ref], {
+  const dropStash: GitVcsDriver.GitVcsDriver["Service"]["dropStash"] = (cwd, ref, commit) =>
+    currentStashRef("GitVcsDriver.dropStash", cwd, ref, commit).pipe(
+      Effect.flatMap((current) =>
+        executeGit("GitVcsDriver.dropStash", cwd, ["stash", "drop", current], {
           fallbackErrorDetail: "git stash drop failed",
         }),
       ),
@@ -6691,11 +6907,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     pushStash: Effect.fnUntraced(function* (cwd, message) {
       return yield* withListRefsInvalidation(cwd, pushStash(cwd, message));
     }),
-    popStash: Effect.fnUntraced(function* (cwd, ref) {
-      return yield* withListRefsInvalidation(cwd, popStash(cwd, ref));
+    popStash: Effect.fnUntraced(function* (cwd, ref, commit) {
+      return yield* withListRefsInvalidation(cwd, popStash(cwd, ref, commit));
     }),
-    dropStash: Effect.fnUntraced(function* (cwd, ref) {
-      return yield* withListRefsInvalidation(cwd, dropStash(cwd, ref));
+    dropStash: Effect.fnUntraced(function* (cwd, ref, commit) {
+      return yield* withListRefsInvalidation(cwd, dropStash(cwd, ref, commit));
     }),
   });
 });

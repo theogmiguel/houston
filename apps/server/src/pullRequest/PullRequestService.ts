@@ -2339,6 +2339,9 @@ export const make = Effect.gen(function* () {
                     ...(input.updateMethod === undefined
                       ? {}
                       : { updateMethod: input.updateMethod }),
+                    ...(input.expectedHeadSha === undefined
+                      ? {}
+                      : { expectedHeadSha: input.expectedHeadSha }),
                   })
                   .pipe(
                     Effect.ensuring(
@@ -3862,14 +3865,55 @@ export const make = Effect.gen(function* () {
         );
         yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);
       });
+  /**
+   * Refuses a merge of a request that is no longer what the user saw. The host is asked, not a
+   * cache, and hosts whose merge takes a head commit check it again themselves.
+   */
+  const unchangedSinceSeen = Effect.fn("PullRequestService.unchangedSinceSeen")(function* (
+    input: PullRequestActionInput,
+  ) {
+    const { expectedHeadSha, expectedBaseBranch } = input;
+    const project = yield* requireProject(input);
+    const now = yield* project.api
+      .getChangeRequest({
+        cwd: project.project.workspaceRoot,
+        repository: project.repository,
+        host: project.host,
+        number: input.number,
+      })
+      .pipe(Effect.mapError(toPullRequestError("runAction")));
+    const changed =
+      expectedBaseBranch !== undefined && now.baseBranch !== expectedBaseBranch
+        ? `its base branch changed from ${expectedBaseBranch} to ${now.baseBranch}`
+        : expectedHeadSha !== undefined && now.headSha !== expectedHeadSha
+          ? "new commits were pushed to it"
+          : null;
+    if (changed !== null) {
+      return yield* new PullRequestOperationError({
+        operation: "runAction",
+        detail: `Nothing was merged: ${changed} since this page showed it. Check it and merge again.`,
+      });
+    }
+  });
+
   const runActionAndInvalidate: PullRequestService["Service"]["runAction"] = Effect.fn(
     "PullRequestService.runActionAndInvalidate",
   )(function* (input) {
     const ref = yield* canonicalRef(input);
     yield* readCache.invalidate(refScope(ref));
-    const { repository, summary } = yield* runAction(input).pipe(
-      Effect.ensuring(readCache.invalidate(refScope(ref))),
-    );
+    const pinned =
+      (input.action === "merge" || input.action === "enable-auto-merge") &&
+      input.stackNumber === undefined &&
+      (input.expectedHeadSha !== undefined || input.expectedBaseBranch !== undefined);
+    const { repository, summary } = yield* (
+      pinned
+        ? unchangedSinceSeen(input).pipe(
+            Effect.andThen(runAction(input)),
+            // Whatever refused it, the page shows the request as it is now.
+            Effect.tapError(() => invalidate({ reference: ref }, { notifyReaders: true })),
+          )
+        : runAction(input)
+    ).pipe(Effect.ensuring(readCache.invalidate(refScope(ref))));
     bumpRefEpoch({ ...ref, repository });
     listingsEpoch = ++epochCounter;
     yield* SubscriptionRef.set(pullRequestRefreshes, listingsEpoch);

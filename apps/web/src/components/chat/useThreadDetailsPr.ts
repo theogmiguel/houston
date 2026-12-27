@@ -135,6 +135,11 @@ export function useThreadDetailsPr({
     environmentId,
     reference,
     terminology,
+    seen: detail,
+    // A refused merge usually means the card is behind the host.
+    onFailure: (action) => {
+      if (action === "merge" || action === "enable-auto-merge") detailQuery.refresh();
+    },
     onSuccess: () => {
       checksQuery.refresh();
       onActed?.();

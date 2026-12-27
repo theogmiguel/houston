@@ -2483,7 +2483,25 @@ layer("GitHubPullRequestApi.layer", (it) => {
       });
       expect(variablesOf("query PullRequestMergeMessage")[0]?.["method"]).toBe("MERGE");
       expect(variablesOf(queued ? "enablePullRequestAutoMerge(" : "mergePullRequest(")).toEqual([
-        { input: { pullRequestId: "PR_7", mergeMethod: "MERGE" } },
+        { input: { pullRequestId: "PR_7", mergeMethod: "MERGE", expectedHeadOid: "abc123" } },
+      ]);
+    }),
+  );
+
+  it.effect("pins a merge to the head the user saw", () =>
+    Effect.gen(function* () {
+      route(["query PullRequestActionState", actionState()]);
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      yield* cli.runPullRequestAction({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+        action: "merge",
+        expectedHeadSha: "seen456",
+      });
+      expect(variablesOf("mergePullRequest(")).toEqual([
+        { input: { pullRequestId: "PR_7", mergeMethod: "MERGE", expectedHeadOid: "seen456" } },
       ]);
     }),
   );
@@ -2556,7 +2574,7 @@ layer("GitHubPullRequestApi.layer", (it) => {
       });
 
       expect(variablesOf("mergePullRequest(")).toEqual([
-        { input: { pullRequestId: "PR_7", mergeMethod: "SQUASH" } },
+        { input: { pullRequestId: "PR_7", mergeMethod: "SQUASH", expectedHeadOid: "abc123" } },
       ]);
       expect(variablesOf("enablePullRequestAutoMerge(")).toEqual([]);
     }),

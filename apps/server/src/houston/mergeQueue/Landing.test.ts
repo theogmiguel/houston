@@ -5,7 +5,9 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
+import type { ProjectId } from "@houston-app/contracts";
 import type { HoustonMergeQueueError } from "@houston-app/contracts/houston/mergeQueue";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -17,6 +19,7 @@ import { pushWithLease } from "./Landing.ts";
 import {
   entryOf,
   git,
+  githubMerges,
   layerMergeQueueTest,
   makeGitHub,
   makeGitLog,
@@ -32,6 +35,7 @@ import {
 import { HoustonMergeQueueReader } from "./Reader.ts";
 import { HoustonMergeQueueRunner } from "./Runner.ts";
 import { HoustonMergeQueueService } from "./Service.ts";
+import { HoustonMergeQueueStore } from "./Store.ts";
 
 const withQueue = <A, E>(
   github: FakeGitHub,
@@ -320,6 +324,131 @@ describe("a moved base or an unseen push merges nothing", () => {
       );
     },
   );
+});
+
+describe("a landing reads the host again instead of its cache", () => {
+  it.live("a landing reads the host again instead of its cache", () => {
+    const github = makeGitHub(makeRepos());
+    github.cache = new Map();
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        github.pulls.get(7)!.unresolvedThreads = 1;
+        const failure = yield* refusal(
+          queue.mergeHead({ projectId, number: 7, expectedHeadSha: head }),
+        );
+        assert.include(failure.message, "1 unresolved review thread");
+        assert.deepEqual(mergesOf(github), []);
+      }),
+    );
+  });
+
+  it.live("a request retargeted after it was queued waits for Retry", () => {
+    const github = makeGitHub(makeRepos());
+    github.cache = new Map();
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        pushBranch(github.repos!, "release", { "release.txt": "release\n" });
+        github.pulls.get(7)!.baseRef = "release";
+        const failure = yield* refusal(
+          queue.mergeHead({ projectId, number: 7, expectedHeadSha: head }),
+        );
+        assert.include(failure.message, "retargeted from main to release");
+        assert.deepEqual(mergesOf(github), []);
+        const parked = entryOf(yield* queue.get({ projectId }), 7);
+        assert.strictEqual(parked.status, "parked");
+        assert.include(parked.reason ?? "", "retargeted from main to release");
+
+        yield* queue.retry({ projectId, number: 7 });
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.strictEqual(result.outcome, "merged", result.message);
+      }),
+    );
+  });
+
+  it.live("a push does not accept the base a parked request was retargeted to", () => {
+    const github = makeGitHub(makeRepos());
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const reader = yield* HoustonMergeQueueReader;
+        const runner = yield* HoustonMergeQueueRunner;
+        const projectId = yield* queueScenario(github, [7], {
+          mainMoves: false,
+          command: "git --version",
+          mergeWhenVerified: true,
+        });
+        const pass = reader.readProject(projectId).pipe(Effect.andThen(runner.pass));
+        pushBranch(github.repos!, "release", { "release.txt": "release\n" });
+        github.pulls.get(7)!.baseRef = "release";
+        yield* pass;
+        pushBranch(github.repos!, "houston/7", { "more.txt": "more\n" });
+        yield* pass;
+        yield* pass;
+        yield* pass;
+
+        assert.deepEqual(mergesOf(github), []);
+        const parked = entryOf(yield* queue.get({ projectId }), 7);
+        assert.strictEqual(parked.status, "parked");
+        assert.include(parked.reason ?? "", "retargeted from main to release");
+
+        yield* queue.retry({ projectId, number: 7 });
+        yield* pass;
+        yield* pass;
+        assert.strictEqual(mergesOf(github).length, 1);
+      }),
+    );
+  });
+
+  it.live("a request GitHub moved when its base branch was deleted stays in line", () => {
+    const github = makeGitHub(makeRepos());
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const reader = yield* HoustonMergeQueueReader;
+        const projectId = yield* queueScenario(github, [7, 8], {
+          mainMoves: false,
+          bases: { 8: "houston/7" },
+        });
+        githubMerges(github, 7);
+        git(github.repos!.bare, ["update-ref", "-d", "refs/heads/houston/7"]);
+        github.pulls.get(8)!.baseRef = "main";
+        yield* reader.readProject(projectId);
+
+        assert.strictEqual(entryOf(yield* queue.get({ projectId }), 8).status, "ready");
+      }),
+    );
+  });
+
+  it.live("without a command a moved base stops Merge head once", () => {
+    const github = makeGitHub(makeRepos());
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        pushBranch(github.repos!, "main", { "later.txt": "later\n" });
+        const failure = yield* refusal(
+          queue.mergeHead({ projectId, number: 7, expectedHeadSha: head }),
+        );
+        assert.include(failure.message, "main moved from");
+        assert.deepEqual(mergesOf(github), []);
+
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.strictEqual(result.outcome, "merged", result.message);
+      }),
+    );
+  });
 });
 
 describe("a pushed commit merges only once its checks are green", () => {
@@ -611,6 +740,237 @@ describe("the lease push sends only the branch whatever the user's git config sa
         assert.strictEqual(remoteHead(repos, "houston/7"), commit);
         assert.strictEqual(git(repos.bare, ["tag", "--list"]), "");
         assert.isFalse(NodeFS.existsSync(marker), "the checkout's pre-push hook ran");
+      }),
+    );
+  });
+});
+
+describe("a merge github did not answer is not a refusal", () => {
+  const without = (answer: () => Response) => {
+    const github = makeGitHub(makeRepos());
+    github.mergeAnswer = answer;
+    return github;
+  };
+
+  it.live("a rate limited merge keeps the entry its place", () => {
+    const github = without(
+      () =>
+        new Response(JSON.stringify({ message: "rate limit" }), {
+          status: 429,
+          headers: { "retry-after": "60" },
+        }),
+    );
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.strictEqual(result.outcome, "waiting", result.message);
+        const entry = entryOf(yield* queue.get({ projectId }), 7);
+        assert.isNull(entry.failure);
+        assert.strictEqual(entry.position, 1);
+        assert.include(entry.reason ?? "", "did not process");
+      }),
+    );
+  });
+
+  it.live("a merge whose answer was lost is finished once the request reads merged", () => {
+    const github = without(() => new Response("bad gateway", { status: 502 }));
+    github.mergeAnswer = (number) => {
+      githubMerges(github, number);
+      return new Response("bad gateway", { status: 502 });
+    };
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.strictEqual(result.outcome, "merged", result.message);
+        const snapshot = yield* queue.get({ projectId });
+        assert.deepEqual(snapshot.entries, []);
+        assert.deepEqual(
+          snapshot.log.filter((row) => row.kind === "merge").map((row) => row.headSha),
+          [head],
+        );
+      }),
+    );
+  });
+
+  const BAD_GATEWAY = () => new Response("bad gateway", { status: 502 });
+
+  /** Ages the entry's stored intent and wait, as if `ms` had passed. */
+  const age = (projectId: ProjectId, ms: number) =>
+    Effect.gen(function* () {
+      const store = yield* HoustonMergeQueueStore;
+      const facts = (yield* store.rows(projectId))[0]!.facts!;
+      const back = (at: string) => DateTime.formatIso(DateTime.makeUnsafe(Date.parse(at) - ms));
+      yield* store.setFacts(
+        projectId,
+        7,
+        {
+          ...facts,
+          ...(facts.sentMerge
+            ? { sentMerge: { ...facts.sentMerge, at: back(facts.sentMerge.at) } }
+            : {}),
+          ...(facts.mergeWait
+            ? { mergeWait: { ...facts.mergeWait, until: back(facts.mergeWait.until) } }
+            : {}),
+        },
+        true,
+      );
+    });
+
+  const automatic = {
+    mainMoves: false,
+    command: "git --version",
+    mergeWhenVerified: true,
+  } as const;
+
+  const pass = (projectId: ProjectId) =>
+    Effect.gen(function* () {
+      yield* (yield* HoustonMergeQueueReader).readProject(projectId);
+      yield* (yield* HoustonMergeQueueRunner).pass;
+    });
+
+  const mergesLogged = (projectId: ProjectId) =>
+    Effect.gen(function* () {
+      const snapshot = yield* (yield* HoustonMergeQueueService).get({ projectId });
+      return snapshot.log.filter((row) => row.kind === "merge").map((row) => row.number);
+    });
+
+  it.live.each([
+    { name: "", lost: false },
+    { name: " when its answer is lost", lost: true },
+  ])("a merge of a dequeued entry is recorded$name", ({ lost }) => {
+    const github = makeGitHub(makeRepos());
+    if (lost) {
+      github.mergeAnswer = (number) => {
+        githubMerges(github, number);
+        return BAD_GATEWAY();
+      };
+    }
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        github.duringMerge = queue.dequeue({ projectId, number: 7 }).pipe(Effect.orDie);
+        yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+
+        assert.deepEqual(yield* mergesLogged(projectId), [7]);
+        assert.strictEqual(github.reported.length, 1);
+      }),
+    );
+  });
+
+  it.live("without automatic merging the wait asks for Merge head again", () => {
+    const github = without(BAD_GATEWAY);
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7], { mainMoves: false });
+        const head = entryOf(yield* queue.get({ projectId }), 7).headSha;
+        const result = yield* queue.mergeHead({ projectId, number: 7, expectedHeadSha: head });
+        assert.include(result.message, "press Merge head again after");
+      }),
+    );
+  });
+
+  it.live("an outage does not forget a merge that got no answer", () => {
+    const github = makeGitHub(makeRepos());
+    github.mergeAnswer = (number) => {
+      githubMerges(github, number);
+      github.readFailure = "offline";
+      return BAD_GATEWAY();
+    };
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const reader = yield* HoustonMergeQueueReader;
+        const projectId = yield* queueScenario(github, [7], automatic);
+        yield* pass(projectId);
+        yield* pass(projectId);
+        yield* age(projectId, 11 * 60_000);
+        yield* reader.readProject(projectId);
+        github.readFailure = null;
+        yield* reader.readProject(projectId);
+
+        assert.deepEqual(yield* mergesLogged(projectId), [7]);
+      }),
+    );
+  });
+
+  it.live("a merge that never answers leaves the line", () => {
+    const github = without(BAD_GATEWAY);
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const projectId = yield* queueScenario(github, [7, 8], automatic);
+        yield* pass(projectId);
+        for (let tries = 0; tries < 8; tries += 1) {
+          if (entryOf(yield* queue.get({ projectId }), 7).status === "parked") break;
+          yield* age(projectId, 61_000);
+          yield* pass(projectId);
+        }
+        const parked = entryOf(yield* queue.get({ projectId }), 7);
+        assert.strictEqual(parked.status, "parked");
+        assert.include(parked.reason ?? "", "5 tries got no answer");
+        assert.strictEqual(
+          mergesOf(github).filter((put) => put.path.includes("/pulls/7/")).length,
+          5,
+        );
+      }),
+    );
+  });
+
+  it.live("a refused second try does not forget the first", () => {
+    let tries = 0;
+    const github = without(() => {
+      tries += 1;
+      return tries === 1
+        ? BAD_GATEWAY()
+        : new Response(JSON.stringify({ message: "not mergeable" }), { status: 405 });
+    });
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const reader = yield* HoustonMergeQueueReader;
+        const projectId = yield* queueScenario(github, [7], automatic);
+        yield* pass(projectId);
+        yield* pass(projectId);
+        yield* age(projectId, 61_000);
+        yield* pass(projectId);
+        githubMerges(github, 7);
+        yield* reader.readProject(projectId);
+
+        assert.strictEqual(tries, 2);
+        assert.deepEqual(yield* mergesLogged(projectId), [7]);
+      }),
+    );
+  });
+
+  it.live("queueing again does not forget a merge that got no answer", () => {
+    const github = without(BAD_GATEWAY);
+    return withQueue(
+      github,
+      Effect.gen(function* () {
+        const queue = yield* HoustonMergeQueueService;
+        const reader = yield* HoustonMergeQueueReader;
+        const projectId = yield* queueScenario(github, [7], automatic);
+        yield* pass(projectId);
+        yield* pass(projectId);
+        yield* queue.enqueue({ projectId, pullRequest: 7 });
+        githubMerges(github, 7);
+        yield* reader.readProject(projectId);
+
+        assert.deepEqual(yield* mergesLogged(projectId), [7]);
       }),
     );
   });

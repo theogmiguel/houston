@@ -129,12 +129,17 @@ export function usePullRequestActionRunner({
   reference,
   terminology,
   onSuccess,
+  onFailure,
   resolveMergeMethod,
+  seen,
 }: {
   environmentId: EnvironmentId;
   reference: PullRequestRef | null;
   terminology: ChangeRequestTerminology;
   onSuccess?: (action: PullRequestAction, reply: PullRequestSummary | undefined) => void;
+  onFailure?: (action: PullRequestAction) => void;
+  /** The commit and base the caller shows, so a merge takes nothing newer. */
+  seen?: Pick<PullRequestDetail, "headSha" | "baseBranch"> | null;
   /** Resolve repository settings on click to avoid per-row reads. */
   resolveMergeMethod?: (detail: PullRequestDetail) => PullRequestMergeMethod;
 }) {
@@ -164,6 +169,12 @@ export function usePullRequestActionRunner({
         ...reference,
         action,
         ...(method ? { mergeMethod: method } : resolveMergeMethod ? { resolveMergeMethod } : {}),
+        ...((action === "merge" || action === "enable-auto-merge") && seen
+          ? {
+              ...(seen.headSha ? { expectedHeadSha: seen.headSha } : {}),
+              expectedBaseBranch: seen.baseBranch,
+            }
+          : {}),
       },
     });
     pendingRef.current.delete(actionKey);
@@ -177,6 +188,7 @@ export function usePullRequestActionRunner({
           actionFailureHints(terminology.singular)[action],
         ),
       });
+      onFailure?.(action);
       return;
     }
     toastManager.add({ type: "success", title: actionSuccessLabels(terminology.singular)[action] });

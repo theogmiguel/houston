@@ -303,6 +303,8 @@ export type VcsPruneWorktreesResult = typeof VcsPruneWorktreesResult.Type;
 
 export const VcsStashEntry = Schema.Struct({
   ref: TrimmedNonEmptyStringSchema,
+  /** Identifies the entry after `ref` has moved. Absent from older servers. */
+  commit: Schema.optional(TrimmedNonEmptyStringSchema),
   message: Schema.String,
   createdAt: Schema.NullOr(Schema.String),
 });
@@ -333,6 +335,8 @@ export type VcsPushStashResult = typeof VcsPushStashResult.Type;
 export const VcsStashRefInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
   ref: TrimmedNonEmptyStringSchema.check(Schema.isPattern(/^stash@\{\d+\}$/)),
+  /** The listed entry's commit: the server acts on that entry wherever it now sits. */
+  commit: Schema.optional(TrimmedNonEmptyStringSchema),
 });
 export type VcsStashRefInput = typeof VcsStashRefInput.Type;
 
@@ -556,7 +560,8 @@ export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitC
 }) {
   override get message(): string {
     const reason = this.reason === undefined ? "" : ` (${this.reason})`;
-    return `Git command failed in ${this.operation} (${this.cwd}): ${this.detail}${reason}`;
+    // The reason leads: a notice cuts the end of a long message.
+    return `${this.detail}${reason} (Git command failed in ${this.operation}, ${this.cwd})`;
   }
 }
 

@@ -19,6 +19,10 @@ export interface PullRead {
   readonly headRepository: string | null;
 }
 
+export interface ReadOptions {
+  readonly fresh?: boolean;
+}
+
 // An older GitHub Enterprise lacks the hand-off fields; the query is then sent without them.
 const HAND_OFF_REPOSITORY_FIELDS = "autoMergeAllowed";
 const HAND_OFF_PULL_FIELDS = `isMergeQueueEnabled
@@ -36,6 +40,7 @@ const factsQueryText = (
     ${handOff ? HAND_OFF_REPOSITORY_FIELDS : ""}
     pullRequest(number: $number) {
       id mergeStateStatus reviewDecision isDraft headRefOid
+      baseRef { target { oid } }
       ${handOff ? HAND_OFF_PULL_FIELDS : ""}
     }
   }
@@ -60,6 +65,13 @@ const FactsAnswer = Schema.Struct({
                 reviewDecision: Schema.NullOr(Schema.String),
                 isDraft: Schema.Boolean,
                 headRefOid: Schema.NullOr(Schema.String),
+                baseRef: Schema.optional(
+                  Schema.NullOr(
+                    Schema.Struct({
+                      target: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+                    }),
+                  ),
+                ),
                 isMergeQueueEnabled: Schema.optional(Schema.NullOr(Schema.Boolean)),
                 mergeQueueEntry: Schema.optional(
                   Schema.NullOr(
@@ -146,18 +158,47 @@ export const errorText = (error: unknown): string => {
   return String(error);
 };
 
+/**
+ * Why a merge did not answer "merged": GitHub refused it, GitHub never processed it, or the
+ * answer was lost and only a read can tell.
+ */
+export interface MergeFailure {
+  readonly kind: "refused" | "notProcessed" | "unknown";
+  readonly message: string;
+  /** Epoch milliseconds of the rate limit's end, when GitHub named it. */
+  readonly retryAt: number | null;
+}
+
+const mergeFailureKind = (error: unknown): MergeFailure["kind"] => {
+  const { _tag, status } = error as { readonly _tag?: string; readonly status?: number };
+  if (_tag === "GitHubApiRateLimitError" || _tag === "SourceControlRateLimitPausedError") {
+    return "notProcessed";
+  }
+  if (_tag === "GitHubApiRequestError" || (status !== undefined && status >= 500)) {
+    return "unknown";
+  }
+  return "refused";
+};
+
 export class HoustonMergeQueueGitHub extends Context.Service<
   HoustonMergeQueueGitHub,
   {
-    /** A fresh read of the pull request; fails with GitHub's words. */
-    readonly read: (target: ProjectTarget, number: number) => Effect.Effect<PullRead, string>;
+    /**
+     * The pull request, which `pullRequests` may answer from its cache; fails with GitHub's
+     * words. `fresh` drops that cache first, for the read a merge is decided on.
+     */
+    readonly read: (
+      target: ProjectTarget,
+      number: number,
+      options?: ReadOptions,
+    ) => Effect.Effect<PullRead, string>;
     /** `PUT …/pulls/{n}/merge` with `sha`, so GitHub merges exactly that commit or nothing. */
     readonly merge: (
       target: ProjectTarget,
       number: number,
       sha: string,
       method: HoustonMergeQueueMergeMethod,
-    ) => Effect.Effect<string | null, string>;
+    ) => Effect.Effect<string | null, MergeFailure>;
     /** Tells upstream's pull request state the queue merged it. */
     readonly reportMerged: (target: ProjectTarget, number: number) => Effect.Effect<void>;
     /** Hands the pull request to GitHub at exactly `sha`; GitHub refuses it at any other head. */
@@ -269,8 +310,18 @@ const make = Effect.gen(function* () {
 
   const read: HoustonMergeQueueGitHub["Service"]["read"] = Effect.fn(
     "HoustonMergeQueueGitHub.read",
-  )(function* (target, number) {
+  )(function* (target, number, options) {
     const ref = reference(target, number);
+    if (options?.fresh === true) {
+      yield* pullRequests.invalidate({
+        reference: {
+          projectId: target.projectId,
+          host: target.host,
+          repository: target.repository,
+          number,
+        },
+      });
+    }
     const [detail, activity, checks, extra] = yield* Effect.all(
       [
         pullRequests.detail(ref).pipe(Effect.mapError(errorText)),
@@ -310,6 +361,7 @@ const make = Effect.gen(function* () {
       headSha: detail.headSha ?? pull?.headRefOid ?? "",
       headRef: detail.headBranch,
       baseRef: detail.baseBranch,
+      baseSha: pull?.baseRef?.target?.oid ?? null,
       title: detail.title,
       url: detail.url,
       checks: (checks?.checks ?? detail.checks).map((check) => ({
@@ -344,9 +396,32 @@ const make = Effect.gen(function* () {
         body: { sha, merge_method: method },
       })
       .pipe(
-        Effect.mapError(
-          (error) => `GitHub refused the ${method} merge of PR #${number}: ${errorText(error)}`,
-        ),
+        Effect.catch((error) => {
+          const kind = mergeFailureKind(error);
+          const what =
+            kind === "refused"
+              ? `GitHub refused the ${method} merge of PR #${number}`
+              : kind === "notProcessed"
+                ? `GitHub did not process the ${method} merge of PR #${number}`
+                : `GitHub did not answer the ${method} merge of PR #${number}`;
+          const failure: MergeFailure = {
+            kind,
+            message: `${what}: ${errorText(error)}`,
+            retryAt: (error as { readonly retryAt?: number }).retryAt ?? null,
+          };
+          // Whatever was cached is from before the merge was sent.
+          // Best effort: the merge's own answer is what the landing must see.
+          return Effect.suspend(() =>
+            pullRequests.invalidate({
+              reference: {
+                projectId: target.projectId,
+                host: target.host,
+                repository: target.repository,
+                number,
+              },
+            }),
+          ).pipe(Effect.ignoreCause, Effect.andThen(Effect.fail(failure)));
+        }),
         Effect.map((response) => {
           const decoded = decodeMerge(response.body);
           return decoded._tag === "Some" ? (decoded.value.sha ?? null) : null;
