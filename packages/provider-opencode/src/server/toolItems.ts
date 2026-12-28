@@ -1,6 +1,10 @@
 import type { OrchestrationV2TurnItem } from "@houston-app/contracts";
 import { resolveHoustonMcpToolId } from "@houston-app/shared/houstonMcpToolPresentation";
-import { formatReadToolLabel, formatSearchToolLabel } from "@houston-app/shared/toolActivity";
+import {
+  commandDescription,
+  formatReadToolLabel,
+  formatSearchToolLabel,
+} from "@houston-app/shared/toolActivity";
 
 // Search results stay on the timeline wire, so keep their text a preview.
 const SEARCH_PREVIEW_MAX_CHARS = 8_000;
@@ -101,6 +105,18 @@ export function openCodeCommandFailed(toolName: string, completedMetadata: unkno
   );
 }
 
+// An `edit` without `oldString` may create or overwrite the file, so it stays unknown.
+function fileOperation(
+  toolName: string,
+  input: Record<string, unknown>,
+  completedMetadata: unknown,
+) {
+  if (toolName === "edit") return recordText(input, "oldString") ? "edit" : undefined;
+  if (toolName !== "write") return undefined;
+  const exists = (completedMetadata as { readonly exists?: unknown } | null | undefined)?.exists;
+  return typeof exists === "boolean" ? (exists ? "edit" : "create") : undefined;
+}
+
 export function openCodeToolTurnItem(
   base: ToolItemBase,
   tool: {
@@ -118,12 +134,14 @@ export function openCodeToolTurnItem(
         ...base,
         type: "command_execution",
         input: recordString(input, "command", "cmd") ?? stableJson(input),
+        ...commandDescription(input),
         ...(output === undefined ? {} : { output }),
         ...(exitCode === undefined ? {} : { exitCode }),
       };
     }
     case "file_change": {
       const oldStr = recordText(input, "oldString", "oldText");
+      const operation = fileOperation(tool.name, input, tool.completedMetadata);
       const newStr = recordText(input, "newString", "content", "newText");
       const diffStr =
         recordString(tool.completedMetadata, "diff", "patch") ??
@@ -132,6 +150,7 @@ export function openCodeToolTurnItem(
         ...base,
         type: "file_change",
         fileName: recordString(input, "filePath", "path", "file") ?? tool.name,
+        ...(operation === undefined ? {} : { operation }),
         ...(oldStr === undefined ? {} : { oldStr }),
         ...(newStr === undefined ? {} : { newStr }),
         ...(diffStr === undefined ? {} : { diffStr }),

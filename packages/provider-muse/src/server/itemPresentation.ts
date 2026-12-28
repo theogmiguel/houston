@@ -2,6 +2,7 @@ import type {
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemStatus,
 } from "@houston-app/contracts";
+import { commandDescription } from "@houston-app/shared/toolActivity";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -97,6 +98,7 @@ export function museToolPresentation(
     return {
       ...shared,
       type: "command_execution",
+      ...commandDescription(args),
       input: item.commandText ?? stringArg("command", "cmd") ?? item.args ?? "",
       output,
       ...(item.exitCode === undefined ? {} : { exitCode: item.exitCode }),

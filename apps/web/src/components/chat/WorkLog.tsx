@@ -1,147 +1,162 @@
-import { useLayoutEffect, useRef, type ComponentProps, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useId,
+  useLayoutEffect,
+  useRef,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import {
+  WORK_LOG_FOCUS_RING_CLS,
+  WORK_LOG_LINE_CLS,
+  WORK_LOG_ICON_CLS,
+  WORK_LOG_ICON_BOX_CLS,
+  WORK_LOG_LABEL_CLS,
+  WORK_LOG_LABEL_WRAP_CLS,
+  WORK_LOG_LABEL_CLIP_CLS,
+  WORK_LOG_BESIDE_CLS,
+  WORK_LOG_ROW_CLS,
+  WORK_LOG_BLOCK_CLS,
+  WORK_LOG_DETAILS_CLS,
+} from "../ui/timeline-row-recipes";
 import { cn } from "../../lib/utils";
-import { NESTED_WORK_BLOCK_CLASS } from "../ui/work-log-recipes";
-import { IN_TURN_GAP_CLASS, PACKED_GAP_CLASS, TURN_GAP_CLASS } from "./timelineSpacing";
 
-/**
- * Groups may span virtualized timeline items. Each part owns its trailing space: the in-turn gap
- * after a group's last row, the turn gap when a user message follows, and none between the rows
- * of one group so a nested rail stays unbroken.
- */
+const GroupedRows = createContext(false);
+
+/** Groups may span virtualized timeline items. Each part owns its trailing space. */
 export function WorkLogBlock({
   layout = "standalone",
   continues = false,
-  leadsToTurn = false,
-  nested = false,
   children,
 }: {
   layout?: "standalone" | "group-header" | "group-content";
   continues?: boolean | undefined;
-  /** A user message follows: the turn gap replaces the in-turn gap. */
-  leadsToTurn?: boolean | undefined;
-  /** A child of an expanded group's header: indented under a thin rail, set smaller and muted. */
-  nested?: boolean | undefined;
   children: ReactNode;
 }) {
-  const gap = leadsToTurn
-    ? TURN_GAP_CLASS
-    : continues || layout === "group-header"
-      ? "pb-0"
-      : layout === "group-content"
-        ? PACKED_GAP_CLASS
-        : IN_TURN_GAP_CLASS;
-  return (
-    <div className={gap}>
-      {nested ? (
-        <div data-work-log-nested="" className={NESTED_WORK_BLOCK_CLASS}>
-          {children}
-        </div>
-      ) : (
-        children
-      )}
-    </div>
-  );
+  return <div className={WORK_LOG_BLOCK_CLS[continues ? "group-header" : layout]}>{children}</div>;
 }
 
 export function WorkLogList({ children }: { children: ReactNode }) {
-  return <div className="flex min-w-0 flex-col ps-4">{children}</div>;
+  return (
+    <GroupedRows value>
+      <div className="flex min-w-0 flex-col ps-4">{children}</div>
+    </GroupedRows>
+  );
 }
 
 type RowContent = {
   icon?: ReactNode;
   label: ReactNode;
-  /** What sits right after the label instead of at the row's end: the chevron, a timestamp. */
-  meta?: ReactNode;
+  /** Links right after the label. They sit outside a toggle, which would hide them from assistive tech. */
+  beside?: ReactNode;
   trailing?: ReactNode;
   wrapLabel?: boolean;
 };
 
-function WorkLogLine({ icon, label, meta, trailing, wrapLabel }: RowContent) {
+type LineProps = Omit<ComponentProps<"div">, "className" | "style" | "children">;
+
+function WorkLogLine({
+  icon,
+  label,
+  beside,
+  trailing,
+  wrapLabel,
+  ...lineProps
+}: RowContent & LineProps) {
+  const toggleRing = lineProps.role === "button" && WORK_LOG_FOCUS_RING_CLS;
   return (
     <div
+      {...(beside ? {} : lineProps)}
       className={cn(
-        "flex min-h-7 min-w-0 gap-2 text-body text-(--t2) select-none [&_*]:select-none",
-        wrapLabel ? "items-start py-0.5" : "items-center",
+        WORK_LOG_LINE_CLS,
+        wrapLabel ? "items-start" : "items-center",
+        !beside && toggleRing,
       )}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div
+        {...(beside ? lineProps : {})}
+        className={cn("flex min-w-0 items-baseline gap-1.5", beside ? toggleRing : "flex-1")}
+      >
         {icon ? (
-          <span className="flex size-3.5 shrink-0 items-center justify-center text-(--houston) [&_svg]:size-3.5">
-            {icon}
+          <span className={WORK_LOG_ICON_CLS}>
+            <span className={WORK_LOG_ICON_BOX_CLS}>
+              <span className="flex size-full items-center justify-center">{icon}</span>
+            </span>
           </span>
         ) : null}
         <div
           className={cn(
-            "min-w-0",
-            !wrapLabel &&
-              "truncate [&_*]:whitespace-nowrap @max-[560px]/pane:overflow-visible @max-[560px]/pane:whitespace-normal @max-[560px]/pane:[&_*]:whitespace-normal",
+            WORK_LOG_LABEL_CLS,
+            wrapLabel ? WORK_LOG_LABEL_WRAP_CLS : WORK_LOG_LABEL_CLIP_CLS,
           )}
         >
           {label}
         </div>
-        {meta}
       </div>
+      {beside ? <div className={WORK_LOG_BESIDE_CLS}>{beside}</div> : null}
       {trailing}
     </div>
   );
 }
 
-const interactionClassName =
-  "cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
-
-function rowClassName(interactive: boolean) {
+function useRowClassName(interactive: boolean, focusable = interactive) {
+  const grouped = use(GroupedRows);
   return cn(
-    // The 4px inset matches the messages' padding, so everything the agent says or does shares
-    // one left edge.
-    "group/timeline-row relative mx-1 w-[calc(100%-0.5rem)] min-w-0 rounded-(--r-ctl) text-left transition-colors max-phone:mx-0 max-phone:w-full",
-    interactive && "hover:bg-(--hover)",
-    interactive && interactionClassName,
+    WORK_LOG_ROW_CLS,
+    grouped ? "py-0" : "py-0.5",
+    interactive && "cursor-pointer",
+    focusable && WORK_LOG_FOCUS_RING_CLS,
   );
 }
 
 export function WorkLogButton({
   icon,
   label,
-  meta,
   trailing,
   wrapLabel = false,
   ...buttonProps
 }: RowContent & Omit<ComponentProps<"button">, "className" | "style" | "children">) {
-  const className = rowClassName(true);
+  const className = useRowClassName(true);
   return (
     <button {...buttonProps} type="button" className={className}>
-      <WorkLogLine
-        icon={icon}
-        label={label}
-        meta={meta}
-        trailing={trailing}
-        wrapLabel={wrapLabel}
-      />
+      <WorkLogLine icon={icon} label={label} trailing={trailing} wrapLabel={wrapLabel} />
     </button>
   );
 }
 
-/** Div disclosure permits selectable detail and nested actions. */
+type RowProps = Omit<ComponentProps<"div">, "className" | "style"> & {
+  toggle?: LineProps | undefined;
+};
+
+/**
+ * Div disclosure permits selectable detail and nested actions. `toggle` goes on
+ * the header line only: assistive tech hides a button's children.
+ */
 export function WorkLogRow({
   icon,
   label,
-  meta,
+  beside,
   trailing,
   wrapLabel = false,
+  toggle,
   children,
   ...rowProps
-}: RowContent & Omit<ComponentProps<"div">, "className" | "style">) {
-  const className = rowClassName(rowProps.onClick !== undefined);
+}: RowContent & RowProps) {
+  const className = useRowClassName(rowProps.onClick !== undefined, false);
+  const detailsId = useId();
   return (
     <div {...rowProps} className={className}>
       <WorkLogLine
+        aria-controls={toggle ? detailsId : undefined}
+        {...toggle}
         icon={icon}
         label={label}
-        meta={meta}
+        beside={beside}
         trailing={trailing}
         wrapLabel={wrapLabel}
       />
-      {children}
+      {toggle ? <div id={detailsId}>{children}</div> : children}
     </div>
   );
 }
@@ -154,7 +169,7 @@ export function WorkLogDetails({
   followLive = false,
 }: {
   children: ReactNode;
-  kind?: "text" | "panel" | "media";
+  kind?: "text" | "panel" | "compact-panel" | "media";
 
   followLive?: boolean;
 }) {
@@ -174,15 +189,7 @@ export function WorkLogDetails({
         const { scrollHeight, scrollTop, clientHeight } = event.currentTarget;
         atLiveEdgeRef.current = scrollHeight - scrollTop - clientHeight <= LIVE_EDGE_PX;
       }}
-      className={cn(
-        "cursor-auto",
-        // Details start under the row's text, not under its icon: icon (14px) + gap (8px).
-        kind === "text"
-          ? "ms-5 flex max-h-96 flex-col gap-3 overflow-auto px-0.5 py-1 select-text"
-          : kind === "panel"
-            ? "ms-5.5 mt-0.5 mb-1.5 pb-2"
-            : "ms-5.5 mt-1",
-      )}
+      className={WORK_LOG_DETAILS_CLS[kind]}
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
     >

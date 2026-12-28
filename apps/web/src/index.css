@@ -863,6 +863,24 @@ body {
   margin-left: var(--live-activity-focus-width);
 }
 
+/* The band of light over a running step's text, without the wide falloff of the block shimmer. */
+@utility live-tool-shine {
+  & > .live-activity-focus {
+    -webkit-mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 2.25rem,
+      transparent var(--live-activity-focus-width)
+    );
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      black 2.25rem,
+      transparent var(--live-activity-focus-width)
+    );
+  }
+}
+
 @property --assistant-citation-highlight-opacity {
   syntax: "<number>";
   inherits: true;

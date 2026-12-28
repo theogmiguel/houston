@@ -7,7 +7,7 @@ import {
 import { ChatShownContext, useValueWhileShown } from "../../hooks/useWhileShown";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
-import { useTimelineVisibleTurnItems } from "../../state/entities";
+import { useChildThreadInputs, useTimelineVisibleTurnItems } from "../../state/entities";
 import {
   peekRememberedThreadTimeline,
   rememberReadyThreadTimeline,
@@ -29,7 +29,10 @@ export function ThreadTimeline({
   syncing,
   detailLoading,
   ...timelineProps
-}: Omit<ComponentProps<typeof MessagesTimeline>, "timelineEntries" | "syncing"> & {
+}: Omit<
+  ComponentProps<typeof MessagesTimeline>,
+  "timelineEntries" | "syncing" | "subagentRequests"
+> & {
   /** Null until the thread's detail may load; see resolveThreadDetailRef. */
   threadDetailRef: ScopedThreadRef | null;
   entriesInput: Omit<TimelineEntriesInput, "visibleTurnItems">;
@@ -49,6 +52,15 @@ export function ThreadTimeline({
     threadDetailRef?.environmentId ?? null,
     threadDetailRef?.threadId ?? null,
   );
+  const childInputs = useChildThreadInputs(threadDetailRef);
+  const subagentRequests =
+    childInputs.length === 0
+      ? undefined
+      : new Map(
+          childInputs.map(
+            (child) => [child.id, child.hasPendingApprovals ? "approval" : "user_input"] as const,
+          ),
+        );
   const baseEntries = draftEntries ?? serverEntries;
   const entries = mergeWorkflowEntries(baseEntries, workflowEntries);
   const displayedEntries = resolveThreadSwitchTimeline({
@@ -72,6 +84,11 @@ export function ThreadTimeline({
   }, [activeThreadKey, detailLoading, entries, shown]);
   // The same element again keeps React out of the timeline, so held rows never meet newer props.
   return useValueWhileShown(
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />,
+    <MessagesTimeline
+      {...timelineProps}
+      syncing={syncing}
+      subagentRequests={subagentRequests}
+      timelineEntries={displayedEntries}
+    />,
   );
 }

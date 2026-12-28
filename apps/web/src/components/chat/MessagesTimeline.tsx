@@ -5,14 +5,7 @@ import { AudioPreviewUnmountContext } from "../files/AudioPreview";
 import { ThreadFindTimelineContext } from "./ThreadFindProvider";
 import { MarkdownFindContext } from "./markdownFindContext";
 import { useRegisterChatCanvasTimeline } from "./ChatCanvasContext";
-import { WorkLogBlock } from "./WorkLog";
-import {
-  FOOTER_GAP_CLASS,
-  FOOTER_TURN_GAP_CLASS,
-  PACKED_GAP_CLASS,
-  turnOrInTurnGap,
-  USER_MESSAGE_GAP_CLASS,
-} from "./timelineSpacing";
+import { WorkLogBlock, WorkLogRow } from "./WorkLog";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import type { WorktreeSetupSnapshot } from "@houston-app/contracts";
 import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
@@ -50,6 +43,7 @@ import {
   useLayoutEffect,
   useEffect,
   useEffectEvent,
+  useId,
   useRef,
   useState,
   type CSSProperties,
@@ -65,13 +59,14 @@ import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@houston-app/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import {
+  ArrowRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
-  CornerUpRightIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
+  Minimize2Icon,
 } from "lucide-react";
-import { ChevronDown, ChevronRight } from "lucide";
-import { MorphIcon } from "~/components/MorphIcon";
 import { PanelEmptyState } from "../ui/empty-state";
 import { Skeleton } from "../ui/skeleton";
 import { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -107,7 +102,6 @@ import { useOpenPrLink } from "~/lib/openPullRequestLink";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@houston-app/contracts/settings";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
-import type { ThreadStatusPill } from "../Sidebar.logic";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 
 import { forwardWheelToTimeline } from "./timelineMinimapWheel";
@@ -125,12 +119,16 @@ import {
   ActivityShimmerOverlay,
   RestartNoteTrigger,
 } from "./TimelineRowParts";
-import { RESTART_NOTE_FOLD_CLS, STEER_NOTE_CLS, TURN_FOLD_RAIL_CLS } from "../ui/work-log-recipes";
+import { RESTART_NOTE_FOLD_CLS } from "../ui/work-log-recipes";
 import {
+  LiveWorkEntryTimelineRow,
+  ThinkingTimelineRow,
+  WorkDisclosure,
   WorkGroupSection,
   WorkingTimelineRow,
   WorkGroupToggleTimelineRow,
 } from "./TimelineWorkGroupRows";
+import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { UserMessageRow } from "./TimelineUserMessageRow";
 import {
   AssistantTimelineRow,
@@ -273,8 +271,6 @@ interface MessagesTimelineProps {
   awaitingUser?: "approval" | "input" | null;
   /** Which request is waiting, so a second one of the same kind is announced too. */
   awaitingRequestId?: string | null;
-  /** The thread's status as the sidebar derives it; the live row shows its needs mark. */
-  threadStatusPill?: ThreadStatusPill | null;
   footer?: ReactNode;
 
   listRef: React.RefObject<LegendListRef | null>;
@@ -332,6 +328,7 @@ interface MessagesTimelineProps {
   workspaceRoot: string | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
   runs: ReadonlyArray<HandoffTimelineRun>;
+  subagentRequests?: TimelineRowSharedState["subagentRequests"];
   anchorMessageId: MessageId | null;
   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
@@ -407,7 +404,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   isCompacting = false,
   awaitingUser = null,
   awaitingRequestId = null,
-  threadStatusPill = null,
   listRef,
   timelineEntries,
   findOpen = false,
@@ -450,6 +446,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  subagentRequests,
   anchorMessageId,
   onAnchorReady,
   onAnchorSizeChanged,
@@ -758,6 +755,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     expandedRunIds: visibleExpandedRunIds,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds,
+    subagentRequests,
     isWorking,
     runlessWorkActive,
     activeTurnStartedAt,
@@ -772,7 +770,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const rows = useStableRows(rawRows, listIdentityKey);
   const matchedApprovalRequestIds = new Set<string>();
   for (const row of pendingApprovalRequestIds.size > 0 ? rows : []) {
-    const entries = row.kind === "work" ? row.groupedEntries : [];
+    const entries =
+      row.kind === "work" ? row.groupedEntries : row.kind === "work-live" ? [row.entry] : [];
     for (const entry of entries) {
       const item = entry.projectedItem?.item;
       if (item?.type === "approval_request") matchedApprovalRequestIds.add(item.requestId);
@@ -1147,6 +1146,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     workspaceRoot,
     skills,
     runs,
+    subagentRequests,
     activeThreadEnvironmentId,
     onRevertToTurnCount,
     onRunShellCommand,
@@ -1200,7 +1200,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     isRevertingCheckpoint,
     backgroundWorktreeSetup,
     awaitingUser: awaitingUser !== null,
-    threadStatusPill,
     isPreparingWorktree,
     latestRunId: latestRun?.runId ?? null,
     liveAnswerPreview:
@@ -1572,31 +1571,51 @@ function getItemType(item: MessagesTimelineRow) {
   return `message:${item.message.role}:${lengthBucket}`;
 }
 
-/** The space a row leaves below it; a turn's closing assistant row leaves what its footer does not. */
+/** The space a row leaves below it; work-log rows own theirs (`WorkLogBlock`). */
 function rowBottomPadding(row: TimelineRow) {
-  if (row.kind === "message" && row.groupedWithNext) return PACKED_GAP_CLASS;
-  if (row.kind === "message" && row.message.role === "assistant" && row.showAssistantMeta) {
-    return row.leadsToTurn ? FOOTER_TURN_GAP_CLASS : FOOTER_GAP_CLASS;
+  switch (row.kind) {
+    case "work":
+    case "work-live":
+    case "work-toggle":
+    case "thinking":
+      return undefined;
+    case "turn-fold":
+    case "working":
+      return "pb-1.5";
+    case "event": {
+      const { type } = row.projectedItem.item;
+      return type === "subagent" || type === "run_interrupt_result" ? undefined : "pb-2";
+    }
+    case "message":
+      if (row.groupedWithNext) return "pb-1";
+      return row.message.role === "assistant" && !row.showAssistantMeta ? "pb-2" : "pb-4";
+    case "worktree-setup":
+    case "context-compaction":
+    case "attempt-fold":
+    case "html-render":
+    case "mcp-app":
+    case "viewed-images":
+    case "workflow":
+      return "pb-2";
+    default:
+      return "pb-4";
   }
-  // A user message keeps the line of its time and buttons under the bubble, then leaves a short gap.
-  if (row.kind === "message" && row.message.role === "user") return USER_MESSAGE_GAP_CLASS;
-  return turnOrInTurnGap(row.leadsToTurn);
 }
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
-  const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
-  const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
-  const isWorkLogRow = row.kind === "work" || row.kind === "work-toggle";
-  const isExpandedToolGroupHeader = row.kind === "work-toggle" && row.expanded;
-  // The rail stops with the fold's last row, so the gap after the fold sits outside it.
-  const endsRail = row.inFold === true && row.endsFoldGroup === true;
+  const isWorkLogRow =
+    row.kind === "work" ||
+    row.kind === "work-live" ||
+    row.kind === "work-toggle" ||
+    row.kind === "thinking";
+  const isExpandedToolGroupHeader =
+    (row.kind === "work-toggle" || row.kind === "work-live" || row.kind === "thinking") &&
+    row.expanded === true;
 
-  const content = (
+  return (
     <div
       className={cn(
-        isWorkLogRow || endsRail || (isSubagentGroup && row.continuesWorkLog)
-          ? undefined
-          : rowBottomPadding(row),
+        rowBottomPadding(row),
         (row.kind === "message" && row.message.role === "assistant") ||
           row.kind === "assistant-meta"
           ? "group/assistant"
@@ -1611,13 +1630,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     >
       {isWorkLogRow ? (
         <WorkLogBlock
-          continues={endsRail || row.continuesWorkLog}
-          leadsToTurn={!endsRail && row.leadsToTurn}
-          nested={
-            row.kind === "work" && row.headerCreatedAt !== undefined && !row.isExpandedToolGroup
-          }
+          continues={row.continuesWorkLog}
           layout={
-            isExpandedToolGroup
+            row.kind === "work" && row.isExpandedToolGroup
               ? "group-content"
               : isExpandedToolGroupHeader
                 ? "group-header"
@@ -1627,16 +1642,14 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
           {row.kind === "work" ? (
             <WorkGroupSection
               anchorKey={row.id}
-              createdAt={row.createdAt}
-              {...(row.headerCreatedAt !== undefined
-                ? { headerCreatedAt: row.headerCreatedAt }
-                : {})}
               groupedEntries={row.groupedEntries}
               isExpandedToolGroup={row.isExpandedToolGroup}
               displayLabel={row.displayLabel}
             />
           ) : null}
+          {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
           {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
+          {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
         </WorkLogBlock>
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
@@ -1648,38 +1661,16 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       ) : null}
       {row.kind === "assistant-meta" ? <AssistantMetaTimelineRow row={row} /> : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
+      {row.kind === "viewed-images" ? <ViewedImagesTimelineRow row={row} /> : null}
       {row.kind === "html-render" ? <HtmlRenderTimelineRow row={row} /> : null}
       {row.kind === "mcp-app" ? <McpAppTimelineRow row={row} /> : null}
       {row.kind === "workflow" ? <WorkflowTimelineRow row={row} /> : null}
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
       {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
-      {row.kind === "steer-note" ? <SteerNoteTimelineRow row={row} /> : null}
     </div>
   );
-  // The rail runs through the rows' own bottom gaps, so it stays unbroken across rows.
-  if (!row.inFold) return content;
-  const rail = (
-    <div data-turn-fold-rail="" className={cn("ms-1 ps-3 max-phone:ms-0", TURN_FOLD_RAIL_CLS)}>
-      {content}
-    </div>
-  );
-  return endsRail ? <div className={rowBottomPadding(row)}>{rail}</div> : rail;
 });
-
-/** Where a steer landed, inside the open fold; the message itself sits under the request. */
-function SteerNoteTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "steer-note" }> }) {
-  const t = useT();
-  return (
-    <div
-      className={cn("flex min-h-7 min-w-0 items-center gap-2 px-1 max-phone:px-0", STEER_NOTE_CLS)}
-    >
-      <CornerUpRightIcon aria-hidden className="size-3.5 shrink-0" />
-      <span className="shrink-0 text-(--t2)">{t("You steered")}</span>
-      <span className="min-w-0 truncate">{row.text}</span>
-    </div>
-  );
-}
 
 function WorktreeSetupTimelineRow({
   row,
@@ -1708,40 +1699,67 @@ function ContextCompactionTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "context-compaction" }>;
 }) {
+  const t = useT();
   const label = row.active
     ? row.label
     : row.tokenCounts && row.title && row.label.startsWith("Context compacted")
       ? row.title + row.label.slice("Context compacted".length)
       : (row.title ?? row.label);
+  const Icon = row.failed ? CircleAlertIcon : Minimize2Icon;
   const content = (
-    <span className="flex min-w-0 items-center gap-1.5">
-      {row.failed ? <CircleAlertIcon aria-hidden="true" className="size-3 shrink-0" /> : null}
-      {row.tokenCounts
-        ? `${row.title ?? "Context compacted"}, ${row.tokenCounts.before} to ${row.tokenCounts.after}`
-        : label}
+    <>
+      {row.tokenCounts ? (
+        <>
+          {row.title ?? t("Context compacted")}{" "}
+          <span className="ml-1 text-muted-foreground text-xs tabular-nums">
+            ({row.tokenCounts.before}
+            <ArrowRightIcon aria-hidden className="mx-0.5 inline size-3 align-[-0.125em]" />
+            {t("{count} tokens", { count: row.tokenCounts.after })})
+          </span>
+        </>
+      ) : (
+        label
+      )}
       {row.failure ? (
-        <span className="min-w-0 truncate opacity-80">&middot; {row.failure}</span>
+        <span className="opacity-80">
+          {" · "}
+          <span className="select-text!">{row.failure}</span>
+        </span>
       ) : null}
-    </span>
+    </>
+  );
+  const renderRow = (highlighted: boolean) => (
+    <WorkLogRow
+      icon={
+        <Icon
+          aria-hidden
+          className={cn(
+            "block size-4 shrink-0 stroke-2",
+            row.failed ? "text-destructive" : highlighted ? "text-foreground" : "text-icon-muted",
+          )}
+        />
+      }
+      label={
+        <span className={cn(row.failed && "text-destructive", highlighted && "text-foreground")}>
+          {content}
+        </span>
+      }
+      wrapLabel
+    />
   );
   return (
     <div
       role="separator"
       aria-label={row.failure ? `${label}: ${row.failure}` : label}
-      className={cn(
-        "mx-auto flex w-full max-w-(--chat-content-max-width) items-center gap-3 py-1 text-xs",
-        row.failed ? "text-destructive" : "text-muted-foreground",
-      )}
+      className="py-1"
     >
-      <span className={cn("h-px flex-1", row.failed ? "bg-destructive/30" : "bg-border/70")} />
-      <span
+      <div
         ref={row.active ? observeVisibleAnimation : undefined}
-        className="relative min-w-0 overflow-hidden"
+        className="relative w-fit max-w-full overflow-hidden"
       >
-        {content}
-        {row.active ? <ActivityShimmerOverlay>{content}</ActivityShimmerOverlay> : null}
-      </span>
-      <span className={cn("h-px flex-1", row.failed ? "bg-destructive/30" : "bg-border/70")} />
+        {renderRow(false)}
+        {row.active ? <ActivityShimmerOverlay>{renderRow(true)}</ActivityShimmerOverlay> : null}
+      </div>
     </div>
   );
 }
@@ -1814,34 +1832,23 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   );
 
   return (
-    <div className="group/timeline-row">
-      <div className="relative flex h-7 min-w-0 items-center rounded-(--r-ctl) transition-colors hover:bg-(--hover)">
-        <button
-          type="button"
-          aria-expanded={row.expanded}
-          data-scroll-anchor-ignore
-          onClick={toggle}
-          aria-busy={loading}
-          className="flex h-7 min-w-0 flex-1 cursor-pointer select-none items-center gap-2 rounded-(--r-ctl) px-1 text-left text-body text-(--t2) max-phone:px-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-        >
-          <span className="shrink-0">{row.label}</span>
-          <MorphIcon
-            className="-ms-1 size-3.5 shrink-0 text-(--houston)"
-            icon={row.expanded ? ChevronDown : ChevronRight}
-          />
-          {row.restart ? (
-            <RestartNoteTrigger note={row.restart} className={RESTART_NOTE_FOLD_CLS} />
-          ) : null}
-          {error ? <span className="shrink-0 text-callout text-(--houston)">· {error}</span> : null}
-        </button>
-        {row.expanded ? null : (
-          // Expanded, the work rows below carry the times; the fold's own would repeat the turn's.
-          <TimelineRowTimestamp
-            createdAt={row.createdAt}
-            timestampFormat={ctx.timestampFormat}
-            className="me-2"
-          />
-        )}
+    <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
+      <div className="relative flex min-w-0 items-center gap-1">
+        <WorkDisclosure
+          expanded={row.expanded}
+          loading={loading}
+          onToggle={toggle}
+          agents={row.agents}
+          label={error ? `${row.label} · ${error}` : row.label}
+        />
+        {row.restart ? (
+          <RestartNoteTrigger note={row.restart} className={RESTART_NOTE_FOLD_CLS} />
+        ) : null}
+        <TimelineRowTimestamp
+          createdAt={row.createdAt}
+          timestampFormat={ctx.timestampFormat}
+          className="ms-auto"
+        />
       </div>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>
@@ -1849,13 +1856,16 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
 }
 
 function AttemptFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "attempt-fold" }> }) {
+  const t = useT();
   const ctx = use(TimelineRowCtx);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleAttemptFold(row.attemptId),
   );
+  const reasonId = useId();
+  const Chevron = row.expanded ? ChevronDownIcon : ChevronRightIcon;
 
   return (
-    <div>
+    <div className="border-b border-border/60 pb-1 pe-0.5">
       <button
         type="button"
         aria-expanded={row.expanded}
@@ -1863,17 +1873,20 @@ function AttemptFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "at
         data-superseded-attempt-id={row.attemptId}
         onClick={toggle}
         aria-busy={loading}
-        className="flex w-full cursor-pointer select-none items-center gap-2 rounded-md border border-border/60 bg-muted/20 px-2.5 py-2 text-left transition-colors hover:bg-muted/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        aria-label={error ? undefined : row.label}
+        aria-describedby={error ? undefined : reasonId}
+        className="flex w-full cursor-pointer select-none flex-wrap items-center gap-x-2.5 rounded-md p-1 text-start text-sm leading-relaxed text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       >
-        <MorphIcon
-          className="size-3.5 shrink-0 text-muted-foreground"
-          icon={row.expanded ? ChevronDown : ChevronRight}
-        />
-        <span className="text-xs font-medium text-foreground/80">
+        <span className="flex min-w-0 items-center gap-1 wrap-anywhere">
           {row.label}
           {error ? ` · ${error}` : ""}
+          <Chevron className="size-3.5 shrink-0" />
         </span>
-        <span className="text-callout text-secondary-label">Cut off by a steer</span>
+        {error ? null : (
+          <span id={reasonId} className="min-w-0 wrap-anywhere text-xs text-muted-foreground">
+            {t("Cut off by a steer")}
+          </span>
+        )}
       </button>
       {loading ? <WorkHistorySkeleton /> : null}
     </div>

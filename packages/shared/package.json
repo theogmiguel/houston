@@ -435,6 +435,10 @@
       "types": "./src/orchestrationV2Timeline.ts",
       "import": "./src/orchestrationV2Timeline.ts"
     },
+    "./turnFoldReplies": {
+      "types": "./src/turnFoldReplies.ts",
+      "import": "./src/turnFoldReplies.ts"
+    },
     "./houstonMcpToolPresentation": {
       "types": "./src/houstonMcpToolPresentation.ts",
       "import": "./src/houstonMcpToolPresentation.ts"

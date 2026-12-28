@@ -6,7 +6,12 @@ import { render } from "../../../test/render";
 import { SidebarStatusGlyph } from "../sidebar/SidebarStatusGlyph";
 import { RestartNoteTrigger, StreamingGlyph } from "./TimelineRowParts";
 import { TooltipProvider } from "../ui/tooltip";
-import { TimelineRowActivityCtx, type TimelineRowActivityState } from "./timelineRowContext";
+import {
+  TimelineRowActivityCtx,
+  TimelineRowCtx,
+  type TimelineRowActivityState,
+  type TimelineRowSharedState,
+} from "./timelineRowContext";
 import { WorkingTimelineRow } from "./TimelineWorkGroupRows";
 
 function runningInkColor(): string {
@@ -47,31 +52,37 @@ describe("StreamingGlyph", () => {
   });
 });
 
+const rowContext = { onToggleWorkGroup: () => {} } as unknown as TimelineRowSharedState;
+
 describe("WorkingTimelineRow", () => {
   it("shows the notice that opened the running turn on the working row", async () => {
     const activity = {
       isCompacting: false,
       isPreparingWorktree: false,
       backgroundWorktreeSetup: null,
-      threadStatusPill: null,
     } as unknown as TimelineRowActivityState;
     await using screen = await render(
-      <TimelineRowActivityCtx value={activity}>
-        <WorkingTimelineRow
-          row={{
-            kind: "working",
-            id: "working-indicator-row",
-            createdAt: "2026-01-01T00:00:00.000Z",
-            notice: {
-              label: "resumed after restart",
-              text: "Houston restarted and resumed this turn",
-              restarts: [
-                { at: "2026-01-01T00:00:00.000Z", text: "Houston restarted and resumed this turn" },
-              ],
-            },
-          }}
-        />
-      </TimelineRowActivityCtx>,
+      <TimelineRowCtx value={rowContext}>
+        <TimelineRowActivityCtx value={activity}>
+          <WorkingTimelineRow
+            row={{
+              kind: "working",
+              id: "working-indicator-row",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              notice: {
+                label: "resumed after restart",
+                text: "Houston restarted and resumed this turn",
+                restarts: [
+                  {
+                    at: "2026-01-01T00:00:00.000Z",
+                    text: "Houston restarted and resumed this turn",
+                  },
+                ],
+              },
+            }}
+          />
+        </TimelineRowActivityCtx>
+      </TimelineRowCtx>,
       { router: false },
     );
     const text = screen.container.textContent ?? "";
@@ -85,29 +96,33 @@ async function renderLongRunningRow(width: number) {
     isCompacting: false,
     isPreparingWorktree: false,
     backgroundWorktreeSetup: null,
-    threadStatusPill: null,
   } as unknown as TimelineRowActivityState;
   const container = document.createElement("div");
   container.style.width = `${width}px`;
   return render(
     <TooltipProvider delay={0}>
-      <TimelineRowActivityCtx value={activity}>
-        <WorkingTimelineRow
-          row={{
-            kind: "working",
-            id: "working-indicator-row",
-            // A fixed epoch long past: the timer reads in days, longer than the 24h 59m of the capture.
-            createdAt: "2026-01-01T00:00:00.000Z",
-            notice: {
-              label: "resumed after restart",
-              text: "Houston restarted and resumed this turn",
-              restarts: [
-                { at: "2026-01-01T00:00:00.000Z", text: "Houston restarted and resumed this turn" },
-              ],
-            },
-          }}
-        />
-      </TimelineRowActivityCtx>
+      <TimelineRowCtx value={rowContext}>
+        <TimelineRowActivityCtx value={activity}>
+          <WorkingTimelineRow
+            row={{
+              kind: "working",
+              id: "working-indicator-row",
+              // A fixed epoch long past: the timer reads in days, longer than the 24h 59m of the capture.
+              createdAt: "2026-01-01T00:00:00.000Z",
+              notice: {
+                label: "resumed after restart",
+                text: "Houston restarted and resumed this turn",
+                restarts: [
+                  {
+                    at: "2026-01-01T00:00:00.000Z",
+                    text: "Houston restarted and resumed this turn",
+                  },
+                ],
+              },
+            }}
+          />
+        </TimelineRowActivityCtx>
+      </TimelineRowCtx>
     </TooltipProvider>,
     { router: false, container },
   );

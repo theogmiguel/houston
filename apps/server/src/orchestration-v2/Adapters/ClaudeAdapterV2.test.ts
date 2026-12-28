@@ -6416,7 +6416,10 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       assert.isAbove(items.length, 0);
       const last = items.at(-1)!;
       if (tool === "Bash") assert.equal(last.title, title);
-      else assert.notEqual(last.title, "Fetch the page");
+      if (last.type === "command_execution") {
+        const { description } = input as { readonly description?: unknown };
+        assert.equal(last.description, title === null ? undefined : description);
+      } else assert.notEqual(last.title, "Fetch the page");
     }).pipe(
       Effect.scoped,
       Effect.provide(

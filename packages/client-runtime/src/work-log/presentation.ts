@@ -21,7 +21,12 @@ import { resolveMediaSource } from "@houston-app/client-runtime/media-source";
 import { sourceControlClients } from "@houston-app/client-runtime/source-control-clients";
 import { isWorkspaceImagePreviewPath } from "@houston-app/shared/mediaPreview";
 import { formatTokens } from "@houston-app/shared/usageFormat";
-import { classifyToolActivity } from "@houston-app/shared/toolActivity";
+import {
+  classifyToolActivity,
+  collectToolFilePaths,
+  fileChangeOperation,
+  formatSearchToolLabel,
+} from "@houston-app/shared/toolActivity";
 import { toolOutputIndicatesFailure } from "@houston-app/shared/toolOutput";
 
 import {
@@ -125,6 +130,7 @@ export type ToolGroupAction =
   | "thread-create"
   | "browser"
   | "device"
+  | "file-search"
   | "code-search"
   | "search"
   | "other"
@@ -235,6 +241,20 @@ export function liveActivityToolStatus(status: string | undefined, presentTense:
   return "completed";
 }
 
+/** What the agent said a command does, with its outcome unless it simply ran. */
+export function workEntryCommandDescription(entry: WorkLogPresentationEntry): string | undefined {
+  const item = entry.structuredPayload;
+  if (item?.type !== "command_execution") return undefined;
+  const label = item.description?.trim();
+  if (!label) return undefined;
+  const status = entry.toolLifecycleStatus;
+  if (status === "declined") return `Declined · ${label}`;
+  if (status === "stopped") return `Stopped · ${label}`;
+  if (status === "inProgress") return `Running · ${label}`;
+  if (workEntryDisplayIndicatesToolFailure(entry)) return `Failed · ${label}`;
+  return label;
+}
+
 export function resolveWorkEntryToolPresentation(
   entry: Pick<
     WorkLogPresentationEntry,
@@ -330,6 +350,16 @@ export function workEntryDisplayIndicatesToolFailure(entry: WorkLogPresentationE
   ));
 }
 
+export function isCommandCompletion(item: OrchestrationV2TurnItem | undefined): boolean {
+  return (
+    item?.type === "notification" && item.source.kind === "command" && item.outcome === "completed"
+  );
+}
+
+export function workEntryIsFoldableTrailingActivity(entry: WorkLogPresentationEntry): boolean {
+  return entry.toolLifecycleStatus !== "inProgress" && !workEntryDisplayIndicatesToolFailure(entry);
+}
+
 const HIDEABLE_TOOL_CALL_ITEM_TYPES: ReadonlySet<WorkLogPresentationEntry["itemType"]> = new Set([
   "command_execution",
   "file_change",
@@ -359,8 +389,64 @@ function workLogEntryIsLocalCodeSearch(entry: WorkLogPresentationEntry): boolean
   );
 }
 
+export function workEntryFileAction(entry: WorkLogPresentationEntry) {
+  const item = entry.structuredPayload;
+  if (item?.type !== "file_change") return undefined;
+  const action = fileChangeOperation(item);
+  return action === "create" || action === "edit" ? action : undefined;
+}
+
+/** "Edited x.ts" or "Created x.ts", when the provider said which of the two happened. */
+export function workEntryFileLabel(
+  entry: WorkLogPresentationEntry,
+  label = entry.changedFiles?.[0],
+): string | undefined {
+  const action = workEntryFileAction(entry);
+  if (!action || !label) return undefined;
+  switch (entry.toolLifecycleStatus) {
+    case "declined":
+      return `Declined · ${label}`;
+    case "stopped":
+      return `Stopped · ${label}`;
+    case "failed":
+      return `Failed to ${action} ${label}`;
+    case "inProgress":
+      return `${action === "create" ? "Creating" : "Editing"} ${label}`;
+    case "completed":
+      return `${action === "create" ? "Created" : "Edited"} ${label}`;
+    default:
+      return undefined;
+  }
+}
+
 export function toolGroupAction(entry: WorkLogPresentationEntry): ToolGroupAction {
   return (checksFor(entry).action ??= computeToolGroupAction(entry));
+}
+
+/**
+ * The entry a live row names: the latest running one. A provider can mark a whole batch of calls
+ * running at once, and a file read or search ends almost as soon as it starts, so one that still
+ * looks running beside another running tool is waiting for it and gives way.
+ */
+export function latestRunningWork<T>(
+  items: ReadonlyArray<T>,
+  runningEntryOf: (item: T) => WorkLogPresentationEntry | null,
+): T | undefined {
+  let latest: T | undefined;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!;
+    const entry = runningEntryOf(item);
+    if (entry === null) continue;
+    const action = toolGroupAction(entry);
+    const lookup = action === "read" || action === "file-search" || action === "code-search";
+    if (latest === undefined) {
+      if (!lookup) return item;
+      latest = item;
+    } else if (!lookup && action !== "update") {
+      return item;
+    }
+  }
+  return latest;
 }
 
 function computeToolGroupAction(entry: WorkLogPresentationEntry): ToolGroupAction {
@@ -373,10 +459,18 @@ function computeToolGroupAction(entry: WorkLogPresentationEntry): ToolGroupActio
   if (entry.itemType === "approval_request" || entry.itemType === "user_input_request") {
     return workLogEntryIsToolLike(entry) ? "other" : "update";
   }
+  const item = entry.structuredPayload;
+  if (item?.type === "file_search" && item.title && item.pattern) {
+    // File globs and content searches share the same wire item type.
+    const globLabel = formatSearchToolLabel({ globPattern: item.pattern });
+    if (globLabel && (item.title === globLabel || item.title.startsWith(`${globLabel} in `))) {
+      return "file-search";
+    }
+  }
   const data = asRecord(entry.toolData) ?? {};
   const toolName =
-    entry.structuredPayload?.type === "dynamic_tool"
-      ? entry.structuredPayload.toolName
+    item?.type === "dynamic_tool"
+      ? item.toolName
       : typeof data.toolName === "string"
         ? data.toolName
         : entry.toolTitle;
@@ -429,6 +523,22 @@ export function workEntryViewedImagePath(entry: WorkLogPresentationEntry): strin
     : null;
 }
 
+/** Distinct images the agent opened across a tool group, in viewing order. */
+export function workEntriesViewedImagePaths(
+  entries: ReadonlyArray<WorkLogPresentationEntry>,
+): string[] {
+  const paths = new Set<string>();
+  for (const entry of entries) {
+    // The file may not exist until the call has run.
+    if (entry.toolLifecycleStatus === "failed" || entry.toolLifecycleStatus === "inProgress") {
+      continue;
+    }
+    const path = workEntryViewedImagePath(entry);
+    if (path !== null) paths.add(path);
+  }
+  return [...paths];
+}
+
 export interface ViewedImageAsset {
   readonly resource: Extract<AssetResource, { readonly _tag: "media-file" }>;
   readonly alt: string;
@@ -458,21 +568,61 @@ export function resolveViewedImageAsset(
   return { resource: media.resource, alt: media.name, srcFragment: media.srcFragment };
 }
 
+function toolGroupEntryFiles(
+  action: "edit" | "read",
+  entry: WorkLogPresentationEntry,
+): ReadonlyArray<string> {
+  if (action === "edit") return entry.changedFiles ?? [];
+  const item = entry.structuredPayload;
+  return collectToolFilePaths(
+    item?.type === "dynamic_tool" ? { input: item.input } : entry.toolData,
+  );
+}
+
 function toolGroupActionCount(
   action: ToolGroupAction,
   entries: ReadonlyArray<WorkLogPresentationEntry>,
 ): number {
-  if (action !== "edit") return entries.length;
-  const changedFiles = new Set<string>();
-  let editsWithoutFileDetails = 0;
+  if (action !== "edit" && action !== "read") return entries.length;
+  const files = new Set<string>();
+  let entriesWithoutFiles = 0;
   for (const entry of entries) {
-    if (!entry.changedFiles || entry.changedFiles.length === 0) {
-      editsWithoutFileDetails += 1;
+    const entryFiles = toolGroupEntryFiles(action, entry);
+    if (entryFiles.length === 0) {
+      entriesWithoutFiles += 1;
     } else {
-      for (const file of entry.changedFiles) changedFiles.add(file);
+      for (const file of entryFiles) files.add(file);
     }
   }
-  return changedFiles.size + editsWithoutFileDetails;
+  return files.size + entriesWithoutFiles;
+}
+
+/** A command that exits with an error still ran, so only a declined one counts as not happening. */
+function toolGroupStepDidNotHappen(
+  action: "edit" | "command",
+  entry: WorkLogPresentationEntry,
+): boolean {
+  if (entry.toolLifecycleStatus === "declined") return true;
+  if (entry.toolLifecycleStatus !== "failed") return false;
+  // Claude reports a declined call as failed and marks it as never executed.
+  return action === "edit" || entry.structuredPayload?.toolNonExecutionKind !== undefined;
+}
+
+function summarizeToolGroupAction(
+  action: ToolGroupAction,
+  entries: ReadonlyArray<WorkLogPresentationEntry>,
+): string {
+  if (action !== "edit" && action !== "command") {
+    return toolGroupActionLabel(action, toolGroupActionCount(action, entries));
+  }
+  const happened = entries.filter((entry) => !toolGroupStepDidNotHappen(action, entry));
+  if (happened.length > 0) {
+    return toolGroupActionLabel(action, toolGroupActionCount(action, happened));
+  }
+  const count = toolGroupActionCount(action, entries);
+  return action === "edit"
+    ? `Tried to change ${count} ${count === 1 ? "file" : "files"}`
+    : `Tried to run ${count} ${count === 1 ? "command" : "commands"}`;
 }
 
 function toolGroupActionLabel(action: ToolGroupAction, count: number): string {
@@ -492,7 +642,7 @@ function toolGroupActionLabel(action: ToolGroupAction, count: number): string {
     case "read":
       return `Read ${count} ${count === 1 ? "file" : "files"}`;
     case "edit":
-      return `Edited ${count} ${count === 1 ? "file" : "files"}`;
+      return `Changed ${count} ${count === 1 ? "file" : "files"}`;
     case "command":
       return `Ran ${count} ${count === 1 ? "command" : "commands"}`;
     case "thread-create":
@@ -503,6 +653,8 @@ function toolGroupActionLabel(action: ToolGroupAction, count: number): string {
       return `Used browser ${count} ${count === 1 ? "time" : "times"}`;
     case "search":
       return `Searched the web ${count} ${count === 1 ? "time" : "times"}`;
+    case "file-search":
+      return "Searched files";
     case "code-search":
       return `Searched code ${count} ${count === 1 ? "time" : "times"}`;
     case "other":
@@ -571,6 +723,16 @@ function summaryActionPriority(action: ToolGroupAction | HoustonMcpToolSummaryAc
   }
 }
 
+// Approvals and completion notices report on other steps, so counting them inflates the total.
+function summarizedSteps(
+  entries: ReadonlyArray<WorkLogPresentationEntry>,
+): ReadonlyArray<WorkLogPresentationEntry> {
+  const steps = entries.filter(
+    (entry) => entry.itemType !== "approval_request" && entry.itemType !== "notification",
+  );
+  return steps.length > 0 ? steps : entries;
+}
+
 export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEntry>): {
   summary: string;
   hasFailure: boolean;
@@ -582,7 +744,7 @@ export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEnt
       hasFailure: false,
     };
   }
-  entries = toolEntries;
+  entries = summarizedSteps(toolEntries);
   const groups = new Map<
     ToolGroupAction | HoustonMcpToolSummaryAction,
     {
@@ -614,10 +776,7 @@ export function summarizeToolGroup(entries: ReadonlyArray<WorkLogPresentationEnt
     ...(group.houstonAction
       ? summarizeHoustonToolCalls(group.houstonAction, group.entries.map(t3ToolSummaryCall))
       : {
-          label: toolGroupActionLabel(
-            group.action,
-            toolGroupActionCount(group.action, group.entries),
-          ),
+          label: summarizeToolGroupAction(group.action, group.entries),
           failedCount: group.entries.filter(workEntryDisplayIndicatesToolFailure).length,
         }),
   }));

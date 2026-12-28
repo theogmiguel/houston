@@ -5,7 +5,11 @@ import * as DateTime from "effect/DateTime";
 
 import {
   resolveWorkEntryToolPresentation,
+  summarizeToolGroup,
   toolItemForDisplay,
+  workEntriesViewedImagePaths,
+  workEntryCommandDescription,
+  workEntryFileLabel,
   type WorkLogPresentationEntry,
   workEntryIndicatesToolFailure,
   workEntryDisplayIndicatesToolFailure,
@@ -202,5 +206,92 @@ describe("resolveWorkEntryToolPresentation", () => {
         toolData: { server: "another-server", tool: "preview_click" },
       }),
     ).toBeNull();
+  });
+});
+
+describe("step labels", () => {
+  const step = (fields: Partial<WorkLogPresentationEntry>): WorkLogPresentationEntry => ({
+    id: "step",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    label: "Step",
+    tone: "tool",
+    toolLifecycleStatus: "completed",
+    ...fields,
+  });
+
+  it.each([
+    ["completed", {}, "Run the tests"],
+    ["completed", { exitCode: 1 }, "Failed · Run the tests"],
+    ["inProgress", {}, "Running · Run the tests"],
+    ["declined", {}, "Declined · Run the tests"],
+    ["stopped", {}, "Stopped · Run the tests"],
+  ] as const)("says what a %s command does (%j)", (toolLifecycleStatus, fields, label) => {
+    const structuredPayload = commandItem({ description: " Run the tests ", ...fields });
+    const entry = step({ itemType: "command_execution", toolLifecycleStatus, structuredPayload });
+    expect(workEntryCommandDescription(entry)).toBe(label);
+  });
+
+  it("leaves a command without a description to its command line", () => {
+    const entry = step({ itemType: "command_execution", structuredPayload: commandItem() });
+    expect(workEntryCommandDescription(entry)).toBeUndefined();
+  });
+
+  const {
+    type: _type,
+    input: _input,
+    ...base
+  } = commandItem() as Extract<OrchestrationV2TurnItem, { type: "command_execution" }>;
+  it.each([
+    ["create", "completed", "Created src/a.ts"],
+    ["edit", "completed", "Edited src/a.ts"],
+    ["edit", "inProgress", "Editing src/a.ts"],
+    ["create", "failed", "Failed to create src/a.ts"],
+    ["delete", "completed", undefined],
+    [undefined, "completed", undefined],
+  ] as const)("names a %s file step that is %s", (operation, toolLifecycleStatus, label) => {
+    const entry = step({
+      itemType: "file_change",
+      toolLifecycleStatus,
+      changedFiles: ["src/a.ts"],
+      structuredPayload: {
+        ...base,
+        type: "file_change",
+        fileName: "src/a.ts",
+        ...(operation === undefined ? {} : { operation }),
+      },
+    });
+    expect(workEntryFileLabel(entry)).toBe(label);
+  });
+
+  it("counts each file read once and keeps file searches apart from code searches", () => {
+    const read = (id: string, path: string) =>
+      step({ id, requestKind: "file-read", toolData: { input: { file_path: path } } });
+    const glob = step({
+      id: "glob",
+      itemType: "file_search",
+      structuredPayload: {
+        ...base,
+        type: "file_search",
+        title: "Searched files **/*.ts",
+        pattern: "**/*.ts",
+      },
+    });
+    expect(summarizeToolGroup([read("1", "/a.ts"), read("2", "/a.ts"), glob]).summary).toBe(
+      "Read 1 file and searched files",
+    );
+  });
+
+  it("lists each image the agent opened once, and none from a read that failed or is running", () => {
+    const view = (viewedImagePath: string, toolLifecycleStatus = "completed" as const) =>
+      step({ viewedImagePath, toolLifecycleStatus });
+    expect(
+      workEntriesViewedImagePaths([
+        view("/repo/a.png"),
+        view("/repo/a.png"),
+        view("/repo/b.png", "failed" as never),
+        view("/repo/c.png", "inProgress" as never),
+        view("/repo/d.png"),
+      ]),
+    ).toEqual(["/repo/a.png", "/repo/d.png"]);
   });
 });

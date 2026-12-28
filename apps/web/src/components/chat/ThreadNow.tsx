@@ -5,7 +5,6 @@ import { threadSyncLabel, type ThreadSyncPhase } from "../../threadSync";
 import { cn } from "~/lib/utils";
 import { useT } from "~/i18n/useT";
 import { NoticeText } from "./ComposerBannerStack";
-import { IN_TURN_GAP_ABOVE_CLASS } from "./timelineSpacing";
 import { ThreadNowDetails } from "../ui/thread-now-details";
 
 /** A line of thread state for the end of the timeline. */
@@ -17,7 +16,7 @@ export interface ThreadNowItem {
   /** One entry per line, shown behind a details button that is always present. */
   readonly details?: ReadonlyArray<ReactNode>;
   readonly detailsLabel?: string;
-  /** Leaves the in-turn gap above the line, for a line that follows the answer's footer. */
+  /** Leaves 12px above the line, for a line that follows the answer's footer. */
   readonly spaced?: boolean;
   readonly actions?: ReactNode;
 }
@@ -45,7 +44,7 @@ function ThreadNowLine({
   return (
     <div
       role={announce ? "alert" : undefined}
-      className={cn(lineClassName, "items-baseline", item.spaced && IN_TURN_GAP_ABOVE_CLASS)}
+      className={cn(lineClassName, "items-baseline", item.spaced && "pt-3")}
       data-thread-now-line="true"
     >
       <span aria-hidden className="flex size-3.5 shrink-0 self-center items-center justify-center">

@@ -457,15 +457,16 @@ thread back.
 
 A finished turn shows your request, one line such as **Worked for 4m 12s**, and the answer. Click
 the line to see the steps: commands, edits, the agent's notes, its task list and the messages you
-steered in with, each where it landed. A turn you stopped reads **You stopped it after…**. The
-files the turn changed are listed under the answer with their line counts; click one to open its
-diff. Questions you answered and notices stay in view.
+steered in with, each where it landed. A turn you stopped reads **You stopped after…**.
+Questions you answered and notices stay in view. The files the turn changed are in the bar above the
+composer.
 
-While the agent works, the last line says what it is doing and for how long. Everything it did
-between two messages is one row, such as **Ran 9 commands and edited 3 files**, in a turn that
-failed too. Click the row to list the steps, and a step for its detail: a command's full text and
-output, or a file's diff. Claude names its commands, so a step can read **Run the layout tests**
-instead of the command; an approval has a row of its own and always shows the command itself.
+While the agent works, the last line reads **Working for** and the time. Everything the agent did
+between two messages is one row, such as **Ran 9 commands and edited 3 files**. Click the row to list
+the steps, and a step for its detail: a command's full text and output, or a file's diff. When the
+agent describes a command, the step reads **Run the layout tests** instead of the command; an
+approval has a row of its own and always shows the command itself. Images the agent opened appear
+below the row.
 
 **Settings ▸ App ▸ Labs ▸ Tool calls in chat** sets how much of this a thread shows; see
 [Settings](settings.md#labs).
