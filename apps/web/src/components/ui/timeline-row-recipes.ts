@@ -51,7 +51,7 @@ export const WORK_GROUP_SCROLLER_CLS =
 
 /** The "Working for" and "Worked for" lines when they open something. */
 export const WORK_DISCLOSURE_CLS =
-  "flex min-w-0 cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
+  "flex min-w-0 cursor-pointer select-none items-center gap-1 rounded-md px-1 max-phone:px-0 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70";
 
 /** The line at the end of a running turn. */
 export const WORKING_ROW_CLS = "border-b border-border/60 pb-2 pt-1 select-none";

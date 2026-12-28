@@ -386,7 +386,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
         data-working-row=""
         className={cn(
           WORKING_LINE_CLS,
-          agents ? "min-h-6 items-center" : "h-6 items-baseline px-1",
+          agents ? "min-h-6 items-center" : "h-6 items-baseline px-1 max-phone:px-0",
         )}
       >
         {agents ? (

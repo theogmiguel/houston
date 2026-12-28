@@ -180,12 +180,11 @@ it(
 );
 
 it(
-  "a chat tab lists the files a turn changed under its answer and opens their diff",
+  "a chat tab lists the files a turn changed above the composer and opens their diff",
   async () => {
     await using app = await bootAt(threadPath("thread-changes"));
-    const link = page.getByRole("button", { name: /^Open diff for .*src\/App\.tsx$/u });
-    await expect.element(link).toBeVisible();
-    await link.click();
+    await page.getByRole("button", { name: /^Show \d+ files? changed$/u }).click();
+    await page.getByRole("button", { name: /src\/App\.tsx$/u }).click();
     await vi.waitFor(() => {
       expect(
         selectActiveRightPanel(
