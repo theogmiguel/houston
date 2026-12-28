@@ -20,7 +20,7 @@ export function McpStartupFailureNotice({
     <WorkLogRow
       data-v2-item-type="system_notice"
       icon={<Glyph icon={CircleAlertIcon} tone="warning" />}
-      meta={<TimelineRowTimestamp createdAt={createdAt} timestampFormat={timestampFormat} />}
+      trailing={<TimelineRowTimestamp createdAt={createdAt} timestampFormat={timestampFormat} />}
       wrapLabel
       label={
         <Text as="p" variant="body" tone="secondary">

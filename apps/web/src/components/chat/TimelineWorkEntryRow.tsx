@@ -1,13 +1,17 @@
 import { useComposerShowsFailure } from "./composerFailure";
 import {
-  WORK_PHRASE_CLS,
-  WORK_VALUE_CLS,
-  RUN_FAILURE_CARD_CLS,
+  WORK_GLYPH_CLS,
+  WORK_ENTRY_LINE_CLS,
+  WORK_ENTRY_INK_CLS,
+  WORK_ENTRY_MUTED_CLS,
+  WORK_ENTRY_CHEVRON_HIDDEN_CLS,
+  WORK_ENTRY_CHEVRON_CLS,
+  WORK_ENTRY_CHEVRON_OPEN_CLS,
+  WORK_ENTRY_TIME_CLS,
+  RUN_FAILURE_MESSAGE_CLS,
   RUN_FAILURE_TITLE_CLS,
-  RUN_FAILURE_REASON_CLS,
-  RUN_FAILURE_WARNING_INK_CLS,
-  RUN_FAILURE_ERROR_INK_CLS,
-} from "../ui/work-log-recipes";
+  RUN_FAILURE_TONE_CLS,
+} from "../ui/timeline-row-recipes";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import { useT } from "~/i18n/useT";
@@ -31,7 +35,6 @@ import {
   workEntryViewedImagePath,
 } from "@houston-app/client-runtime/work-log/presentation";
 import {
-  turnItemDetailRevision,
   turnItemHasDetail,
   turnItemNeedsDetailFetch,
 } from "@houston-app/client-runtime/work-log/item-detail";
@@ -50,36 +53,31 @@ import {
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import {
+  ChevronRightIcon,
+  CircleAlertIcon,
   ExternalLinkIcon,
-  TriangleAlertIcon,
+  RotateCcwIcon,
   XIcon,
-  ShieldCheckIcon,
-  CheckIcon,
 } from "lucide-react";
-import { ChevronDown, ChevronRight } from "lucide";
-import { MorphIcon } from "~/components/MorphIcon";
 import { Button, InlineButton } from "../ui/button";
-import { REVEAL_ON_TIMELINE_ROW_HOVER_CLASS } from "../ui/timeline-row-reveal";
-import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useAssetUrls } from "../../assets/assetUrls";
 import { useThreadShell } from "../../state/entities";
 import {
   threadReadLabelPrefix,
   threadReadTargetId,
   threadReadTargetTitle,
-  approvalDecision,
-  commandName,
   workEntryDisplayLabel,
   workEntryReadOutput,
 } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
-import { formatDayAwareTimestamp, formatUpcomingTimestamp } from "../../timestampFormat";
+import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
   TimelineRowCtx,
   TimelineRowActivityCtx,
   WorkGroupViewCtx,
+  type TimelineRow,
   type TimelineWorkEntry,
 } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, TimelineRowTimestamp } from "./TimelineRowParts";
@@ -91,13 +89,11 @@ import {
 import {
   workToneIcon,
   workEntryRawCommand,
-  workEntryToolParts,
   buildToolCallExpandedBody,
   workEntryIconName,
   THINKING_PREVIEW_PLUGINS,
   THOUGHT_PREVIEW_PLUGINS,
 } from "./TimelineWorkEntryRow.logic";
-import { TimelineFileChangeCard } from "./TimelineFileChangeCard";
 import { McpServerSignInNotice } from "./McpServerSignInNotice";
 import { McpSignInNotice } from "./McpSignInNotice";
 import { McpStartupFailureNotice } from "./McpStartupFailureNotice";
@@ -160,7 +156,7 @@ export function ReasoningTraceContent({ entries }: { entries: ReadonlyArray<Time
       {entries.map((entry) => (
         <ChatMarkdown
           key={entry.id}
-          className="text-foreground"
+          className={WORK_ENTRY_INK_CLS}
           text={entry.detail ?? ""}
           cwd={ctx.markdownCwd}
           threadRef={ctx.threadRef ?? undefined}
@@ -180,8 +176,6 @@ type WorkEntryRowProps = {
   workEntry: TimelineWorkEntry;
   workspaceRoot: string | undefined;
   displayLabel?: string | undefined;
-  /** The time on the header above a row that is not inside a work group. */
-  headerCreatedAt?: string | undefined;
   onToggleEntry?: ((collapsed: boolean) => void) | undefined;
 };
 
@@ -207,9 +201,40 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEn
   );
 });
 
+export function ViewedImagesTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "viewed-images" }>;
+}) {
+  const { threadRef, workspaceRoot, onImageExpand } = use(TimelineRowCtx);
+  if (!threadRef) return null;
+  return (
+    <div className="flex flex-wrap items-start gap-2 px-0.5" data-image-gallery>
+      {row.paths.map((path) => {
+        const image = resolveViewedImageAsset(path, {
+          threadId: threadRef.threadId,
+          workspaceRoot,
+        });
+        return image ? (
+          <ChatMarkdownAssetImage
+            key={path}
+            environmentId={threadRef.environmentId}
+            resource={image.resource}
+            alt={image.alt}
+            srcFragment={image.srcFragment}
+            workspaceRoot={workspaceRoot}
+            maxHeightRem={10}
+            onImageExpand={onImageExpand}
+          />
+        ) : null;
+      })}
+    </div>
+  );
+}
+
 function WorkEntryLogRow(props: WorkEntryRowProps) {
   const t = useT();
-  const { workEntry, workspaceRoot, displayLabel, headerCreatedAt } = props;
+  const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
   const { threadRef, onImageExpand, timestampFormat } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
@@ -222,18 +247,15 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
       : undefined;
   const groupView = use(WorkGroupViewCtx);
-  const [expanded, setExpanded] = useState(
-    () => groupView?.state.expandedEntries.has(workEntry.id) ?? false,
-  );
+  const expandedEntries =
+    groupView?.state.expandedEntries ?? ctx.workGroupViewState.expandedEntries;
+  const [expanded, setExpanded] = useState(() => expandedEntries.has(workEntry.id));
   const toggleExpanded = () => {
     const next = !expanded;
-    if (groupView) {
-      groupView.onToggleEntry(!next);
-      if (next) groupView.state.expandedEntries.add(workEntry.id);
-      else groupView.state.expandedEntries.delete(workEntry.id);
-    } else {
-      props.onToggleEntry?.(!next);
-    }
+    if (groupView) groupView.onToggleEntry(!next);
+    else props.onToggleEntry?.(!next);
+    if (next) expandedEntries.add(workEntry.id);
+    else expandedEntries.delete(workEntry.id);
     setExpanded(next);
   };
   const failureItem = workEntry.projectedItem?.item;
@@ -280,30 +302,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       />
     );
   }
-  if (failureItem?.type === "file_change") {
-    const target = workEntry.projectedItem;
-    const onOpenDiff =
-      ctx.onOpenToolDiff && target
-        ? () =>
-            ctx.onOpenToolDiff?.({
-              threadId: target.sourceThreadId,
-              itemId: target.sourceItemId,
-              revision: turnItemDetailRevision(failureItem),
-            })
-        : undefined;
-    return (
-      <TimelineFileChangeCard
-        item={failureItem}
-        workspaceRoot={workspaceRoot}
-        threadRef={ctx.threadRef ?? undefined}
-        onOpenDiff={onOpenDiff}
-      />
-    );
-  }
   if (failureItem?.type === "error" && failureItem.status === "failed") {
     // The composer's tray already says it: an error with no turn to sit under, or a usage limit.
     if (composerShowsFailure && failureItem.failure.verificationUrl === undefined) return null;
-    return <RunFailureCard workEntry={workEntry} item={failureItem} />;
+    return <RunFailureRow workEntry={workEntry} item={failureItem} />;
   }
   const iconConfig = workToneIcon(workEntry.tone);
   const showWarningIndicator = workEntry.sourceActivityKind === "runtime.warning";
@@ -323,29 +325,16 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const questionHeading = workEntry.questionAnswer
     ? getQuestionTextPreview(workEntry.questionAnswer)
     : "";
-  const answerPreview =
-    workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
-      ? getQuestionAnswerPreview(workEntry.questionAnswer)
-      : null;
-  const decision = approvalDecision(workEntry);
-  const decisionText =
-    decision === "allowed"
-      ? t("You allowed")
-      : decision === "not_granted"
-        ? t("Not allowed")
-        : null;
-  const approvalItem = failureItem?.type === "approval_request" ? failureItem : null;
   const previewText =
     isReasoning && expanded
       ? workEntry.toolLifecycleStatus === "inProgress"
         ? t("Thinking")
         : t("Thought")
-      : (decisionText ??
-        (answerPreview !== null
-          ? t("You chose")
-          : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot))));
-  const decidedOn =
-    decision === null ? null : (approvalItem?.prompt ?? approvalItem?.appName ?? null);
+      : questionHeading || (displayLabel ?? workEntryDisplayLabel(workEntry, workspaceRoot));
+  const answerPreview =
+    workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
+      ? getQuestionAnswerPreview(workEntry.questionAnswer)
+      : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
   const skill =
@@ -402,30 +391,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               workEntry.questionAnswer ||
               turnItemHasDetail(workEntry.projectedItem.item),
             );
-  const toolParts =
-    isReasoning || workEntry.questionAnswer || workEntry.itemType === "system_notice"
-      ? null
-      : workEntryToolParts(workEntry, workspaceRoot);
-  // A row inside a group shows its time only when it differs from the group header's.
-  const headerTime = groupView?.createdAt ?? headerCreatedAt;
-  const repeatsGroupTime =
-    headerTime !== undefined &&
-    formatDayAwareTimestamp(workEntry.createdAt, timestampFormat) ===
-      formatDayAwareTimestamp(headerTime, timestampFormat);
-  const mergedFileChange = workEntry.mergedFileChange;
-  const mergedTarget = mergedFileChange?.projectedItem;
-  const mergedItem = mergedTarget?.item;
-  const onOpenMergedDiff =
-    ctx.onOpenToolDiff && mergedTarget && mergedItem?.type === "file_change"
-      ? () =>
-          ctx.onOpenToolDiff?.({
-            threadId: mergedTarget.sourceThreadId,
-            itemId: mergedTarget.sourceItemId,
-            revision: turnItemDetailRevision(mergedItem),
-          })
-      : undefined;
   const iconWrapperClass = cn(
-    "flex size-3.5 items-center justify-center",
+    "flex size-4 items-center justify-center",
     showWarningIndicator
       ? "text-warning"
       : showDestructiveRowStyle
@@ -437,22 +404,14 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             : iconConfig.className,
   );
   const headingClass = showWarningIndicator
-    ? "font-medium text-warning"
+    ? "font-medium text-warning-foreground"
     : showDestructiveRowStyle
-      ? "font-medium text-destructive"
-      : isReasoning
-        ? // Thinking steps sit below the tool calls they surround, so the calls lead the group.
-          "text-(--houston)"
-        : workLogEntryIsToolLike(workEntry)
-          ? "text-secondary-label"
-          : "text-foreground/80";
+      ? "font-medium text-destructive-foreground"
+      : workLogEntryIsToolLike(workEntry)
+        ? "text-secondary-label"
+        : "text-foreground/80";
   const threadLabel = isReasoning ? null : threadReadLabel(previewText, threadTarget);
-  const name = workEntry.questionAnswer ? null : commandName(workEntry);
-  const accessiblePreview = [
-    answerPreview === null ? (threadLabel?.text ?? previewText) : questionHeading,
-    decidedOn,
-    answerPreview,
-  ]
+  const accessiblePreview = [threadLabel?.text ?? previewText, answerPreview]
     .filter(Boolean)
     .join(": ");
   const accessibleDisplayText = showFailedIndicator
@@ -464,7 +423,6 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         tabIndex: 0 as const,
         "aria-label": accessibleDisplayText,
         "aria-expanded": expanded,
-        onClick: toggleExpanded,
         onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
           if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
@@ -472,37 +430,34 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           }
         },
       }
-    : {};
+    : undefined;
 
   return (
     <WorkLogRow
       data-v2-item-type={workEntry.projectedItem?.item.type}
       data-v2-item-visibility={workEntry.projectedItem?.visibility}
-      {...rowToggleProps}
+      onClick={canExpandProjectedItem ? toggleExpanded : undefined}
+      toggle={rowToggleProps}
       icon={
         <span
           className={iconWrapperClass}
           role={showFailedIndicator ? "img" : undefined}
           aria-label={showFailedIndicator ? t("Tool call failed") : undefined}
         >
-          {decision !== null ? (
-            <ShieldCheckIcon className="size-3.5" />
-          ) : answerPreview !== null ? (
-            <CheckIcon className="size-3.5" />
-          ) : (
-            <ToolActivityIconView
-              icon={entryToolIcon}
-              fallbackName={entryIconName}
-              className="block size-3.5 shrink-0 stroke-2"
-              muted
-            />
-          )}
+          <ToolActivityIconView
+            icon={entryToolIcon}
+            fallbackName={entryIconName}
+            className={WORK_GLYPH_CLS}
+            muted
+          />
         </span>
       }
       label={
-        <div className="min-w-0 overflow-hidden">
-          <p className="flex min-w-0 items-baseline gap-2 text-body ">
-            <span className={cn("min-w-0 truncate", headingClass)}>
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <p className={WORK_ENTRY_LINE_CLS}>
+            <span
+              className={cn(answerPreview ? "min-w-0" : "min-w-0 flex-1", "truncate", headingClass)}
+            >
               {isReasoning && !expanded ? (
                 <ChatMarkdown
                   inline
@@ -521,96 +476,33 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
                   environmentId={ctx.activeThreadEnvironmentId}
                   linked
                 />
-              ) : decisionText !== null ? (
-                <span className="flex min-w-0 items-baseline gap-2">
-                  <span className={cn("shrink-0", WORK_PHRASE_CLS)}>{decisionText}</span>
-                  <span className={cn("min-w-0 truncate", WORK_VALUE_CLS)}>{decidedOn}</span>
-                </span>
-              ) : name !== null ? (
-                <span className="flex min-w-0 items-baseline gap-2">
-                  <span className={cn("max-w-3/4 shrink-0 truncate", WORK_PHRASE_CLS)}>{name}</span>
-                  <span className={cn("min-w-0 truncate", WORK_VALUE_CLS)}>
-                    {workEntry.command}
-                  </span>
-                </span>
-              ) : toolParts ? (
-                <span className="flex min-w-0 items-baseline gap-2">
-                  <span className="shrink-0 text-body text-(--t2)">{toolParts.action}</span>
-                  <span className="min-w-0 truncate font-mono text-mono text-(--houston)">
-                    {toolParts.value}
-                  </span>
-                </span>
               ) : (
                 previewText
               )}
             </span>
             {answerPreview ? (
-              <span className="min-w-0 truncate text-(--houston)">{answerPreview}</span>
+              <span
+                dir="auto"
+                className={cn(
+                  "min-w-0 truncate",
+                  expanded ? WORK_ENTRY_MUTED_CLS : WORK_ENTRY_INK_CLS,
+                )}
+              >
+                {answerPreview}
+              </span>
             ) : null}
           </p>
         </div>
       }
-      meta={
+      trailing={
         <>
-          {canExpandProjectedItem ? (
-            <MorphIcon
-              className={cn(
-                "-ms-1 size-3.5 shrink-0 text-(--houston)",
-                !expanded && REVEAL_ON_TIMELINE_ROW_HOVER_CLASS,
-              )}
-              icon={expanded ? ChevronDown : ChevronRight}
-            />
-          ) : null}
-          {repeatsGroupTime ? null : (
+          {/* Notices skip the timestamp so hovering never moves their action. */}
+          {failureItem?.type !== "system_notice" ? (
             <TimelineRowTimestamp
               createdAt={workEntry.createdAt}
               timestampFormat={timestampFormat}
+              className={WORK_ENTRY_TIME_CLS}
             />
-          )}
-        </>
-      }
-      trailing={
-        <>
-          {mergedFileChange ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-micro"
-                    variant="ghost-muted"
-                    aria-label={t("Open diff")}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onOpenMergedDiff?.();
-                    }}
-                    onKeyDown={stopRowToggle}
-                  />
-                }
-              >
-                <ExternalLinkIcon aria-hidden />
-              </TooltipTrigger>
-              <TooltipPopup side="top">{t("Open diff")}</TooltipPopup>
-            </Tooltip>
-          ) : null}
-          {toolParts?.additions !== undefined || toolParts?.deletions !== undefined ? (
-            <span className="shrink-0 text-callout text-(--houston) tabular-nums">
-              {toolParts.additions ? (
-                <span className="text-(--ok-ink)">+{toolParts.additions}</span>
-              ) : null}
-              {toolParts.additions && toolParts.deletions ? " " : null}
-              {toolParts.deletions ? (
-                <span className="text-(--stop-ink)">−{toolParts.deletions}</span>
-              ) : null}
-            </span>
-          ) : null}
-          {toolParts?.results !== undefined ? (
-            <span className="shrink-0 text-callout text-(--houston) tabular-nums">
-              {toolParts.results} {toolParts.results === 1 ? "result" : "results"}
-            </span>
-          ) : null}
-          {showFailedIndicator && workEntry.itemType === "command_execution" ? (
-            <span className="shrink-0 text-callout text-(--stop-ink)">{t("Failed")}</span>
           ) : null}
           {createdThread ? (
             <button
@@ -642,9 +534,21 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
           ) : null}
           {showFailedIndicator &&
           !showDestructiveRowStyle &&
-          !toolIconAcceptsTint(entryToolIcon) &&
-          workEntry.itemType !== "command_execution" ? (
+          !toolIconAcceptsTint(entryToolIcon) ? (
             <XIcon aria-hidden className={cn("size-3 shrink-0", failedToolIconClassName)} />
+          ) : null}
+          {canExpandProjectedItem ? (
+            <span
+              className={cn(
+                "flex size-4 shrink-0 items-center justify-center",
+                !expanded && WORK_ENTRY_CHEVRON_HIDDEN_CLS,
+              )}
+              aria-hidden
+            >
+              <ChevronRightIcon
+                className={cn(WORK_ENTRY_CHEVRON_CLS, expanded && WORK_ENTRY_CHEVRON_OPEN_CLS)}
+              />
+            </span>
           ) : null}
         </>
       }
@@ -673,7 +577,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       (expandedBody ||
         plainOutputFetches ||
         (workEntry.projectedItem && plainOutput === undefined)) ? (
-        <WorkLogDetails kind="panel">
+        <WorkLogDetails kind={failureItem?.type === "file_change" ? "compact-panel" : "panel"}>
           {workEntry.projectedItem && plainOutput === undefined ? (
             <V2ItemInspector
               projectedItem={workEntry.projectedItem}
@@ -718,7 +622,7 @@ function QuestionAnswerHistory({
   }));
   const urls = useAssetUrls(activeThreadEnvironmentId, resources);
   return (
-    <div className="ms-5.5 mt-2 space-y-2" onClick={stopRowToggle}>
+    <div className="ms-7.5 mt-2 space-y-2" onClick={stopRowToggle}>
       {[
         ...new Set([
           ...Object.keys(answer.questionTextById ?? {}),
@@ -768,8 +672,8 @@ function QuestionAnswerHistory({
   );
 }
 
-/** The one card a failed run ends with: what went wrong, a copy of it, and a way to go on. */
-function RunFailureCard({
+/** The line a failed run ends with: what went wrong, a copy of it, and a way to go on. */
+function RunFailureRow({
   workEntry,
   item,
 }: {
@@ -814,53 +718,59 @@ function RunFailureCard({
       : null;
   const verificationUrl = item.failure.verificationUrl;
   return (
-    <div
+    <WorkLogRow
       role="alert"
       data-v2-item-type="error"
       data-v2-item-visibility={workEntry.projectedItem?.visibility}
-      className={cn(
-        "mx-1 flex flex-wrap items-start gap-2.5 px-3.5 py-3 max-phone:mx-0",
-        RUN_FAILURE_CARD_CLS,
-      )}
+      wrapLabel
+      icon={
+        <CircleAlertIcon
+          className={cn("size-4", RUN_FAILURE_TONE_CLS[warning ? "warning" : "error"].glyph)}
+        />
+      }
+      label={
+        <span
+          className={cn(
+            RUN_FAILURE_TITLE_CLS,
+            RUN_FAILURE_TONE_CLS[warning ? "warning" : "error"].title,
+          )}
+        >
+          {title}
+        </span>
+      }
+      trailing={
+        <TimelineRowTimestamp
+          createdAt={workEntry.createdAt}
+          timestampFormat={ctx.timestampFormat}
+          alwaysVisible
+        />
+      }
     >
-      <TriangleAlertIcon
-        aria-hidden
-        className={cn(
-          "mt-0.5 size-4 shrink-0",
-          warning ? RUN_FAILURE_WARNING_INK_CLS : RUN_FAILURE_ERROR_INK_CLS,
-        )}
-      />
-      <div className="min-w-48 flex-1">
-        <p className={cn("m-0", RUN_FAILURE_TITLE_CLS)}>{title}</p>
-        {warning ? null : (
-          <p className={cn("m-0 mt-0.5", RUN_FAILURE_REASON_CLS)}>{item.failure.message}</p>
-        )}
+      {warning ? null : <p className={RUN_FAILURE_MESSAGE_CLS}>{item.failure.message}</p>}
+      <div className="ms-7.5 flex flex-wrap items-center gap-1.5 pb-1">
         {verificationUrl !== undefined ? (
-          <div className="pt-1">
-            <Button
-              size="xs"
-              variant="outline"
-              render={<a href={verificationUrl} target="_blank" rel="noopener noreferrer" />}
-            >
-              {t("Verify Google account")}
-              <ExternalLinkIcon aria-hidden />
-            </Button>
-          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            render={<a href={verificationUrl} target="_blank" rel="noopener noreferrer" />}
+          >
+            {t("Verify Google account")}
+            <ExternalLinkIcon aria-hidden />
+          </Button>
         ) : null}
-      </div>
-      <div className="flex shrink-0 items-center gap-1 self-center">
+        {retry ? (
+          <Button type="button" size="xs" variant="outline" onClick={retry}>
+            <RotateCcwIcon aria-hidden />
+            {retryPreparation ? t("Retry") : t("Try again")}
+          </Button>
+        ) : null}
         <CopyButton
           label={t("Copy the error")}
           size="icon-xs"
           variant="ghost-muted"
           value={item.failure.message}
         />
-        {retry ? (
-          <Button type="button" size="xs" variant="secondary" onClick={retry}>
-            {retryPreparation ? t("Retry") : t("Try again")}
-          </Button>
-        ) : null}
       </div>
-    </div>
+    </WorkLogRow>
   );
 }

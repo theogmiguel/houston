@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId, type OrchestrationV2TurnItem } from "@houston-app/contracts";
+import { EnvironmentId, ThreadId } from "@houston-app/contracts";
 import { scopeThreadRef } from "@houston-app/client-runtime/environment";
 import { describe, expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
@@ -13,21 +13,13 @@ import { useLayoutStore } from "../../layout/layoutStore";
 import type { LayoutTabLabel } from "../../layout/PaneTabBar";
 import { useLayoutSurfaceSync } from "../../layout/surfaceSync";
 import { LayoutWorkspaceStrip } from "../../layout/WorkspaceStrip";
+import { filePillDragHandlers } from "../../lib/filePillDrag";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { beginThreadDragAt, endThreadDrag } from "../../threads/threadDrag";
 import { ThreadDragOverlay } from "../ui/thread-drag-overlay";
 import { ThreadContextDragGhost } from "./ThreadContextDragGhost";
-import { TimelineFileChangeCard } from "./TimelineFileChangeCard";
-
-type FileChangeItem = Extract<OrchestrationV2TurnItem, { type: "file_change" }>;
 
 const threadRef = scopeThreadRef(EnvironmentId.make("local"), ThreadId.make("t1"));
-const item = {
-  type: "file_change",
-  fileName: "/work/atlas/CHANGELOG.md",
-  additions: 5,
-  deletions: 0,
-} as FileChangeItem;
 const label = (tab: { id: string }): LayoutTabLabel => ({ title: tab.id });
 
 function Scene() {
@@ -42,12 +34,17 @@ function Scene() {
         renderTab={(tab) => <div data-body={tab.id} style={{ flex: 1 }} />}
       />
       <div style={{ position: "absolute", left: 0, top: 560 }}>
-        <TimelineFileChangeCard
-          item={item}
-          workspaceRoot="/work/atlas"
-          threadRef={threadRef}
-          onOpenDiff={() => {}}
-        />
+        <button
+          type="button"
+          {...filePillDragHandlers({
+            path: "/work/atlas/CHANGELOG.md",
+            workspaceRoot: "/work/atlas",
+            threadRef,
+            title: "atlas/CHANGELOG.md",
+          })}
+        >
+          CHANGELOG.md
+        </button>
       </div>
       <LayoutDropZones tabLabel={label} />
     </div>
@@ -89,9 +86,7 @@ describe("dragging a changed file into the layout", () => {
     using _layout = openLayout();
     await using screen = await render(<Scene />);
 
-    const chip = screen.container.querySelector<HTMLElement>(
-      'button[aria-label="Open diff for atlas/CHANGELOG.md"]',
-    )!;
+    const chip = screen.getByRole("button", { name: "CHANGELOG.md" }).element();
     const start = chip.getBoundingClientRect();
     const target = screen.container
       .querySelector<HTMLElement>("[data-layout-pane-id='w0c1p0']")!

@@ -186,14 +186,16 @@ export function McpSignInNotice({
           <Glyph icon={CircleAlertIcon} tone="warning" />
         )
       }
-      meta={<TimelineRowTimestamp createdAt={createdAt} timestampFormat={timestampFormat} />}
       trailing={
-        showSignIn ? (
-          <Button type="button" size="xs" disabled={starting} onClick={() => void begin()}>
-            {starting ? <Spinner size="xs" /> : null}
-            {t("Sign in")}
-          </Button>
-        ) : null
+        <>
+          <TimelineRowTimestamp createdAt={createdAt} timestampFormat={timestampFormat} />
+          {showSignIn ? (
+            <Button type="button" size="xs" disabled={starting} onClick={() => void begin()}>
+              {starting ? <Spinner size="xs" /> : null}
+              {t("Sign in")}
+            </Button>
+          ) : null}
+        </>
       }
       wrapLabel
       label={

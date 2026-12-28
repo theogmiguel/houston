@@ -1,4 +1,8 @@
-import type { OrchestrationV2Notification, ToolLifecycleItemType } from "@houston-app/contracts";
+import type {
+  OrchestrationV2Notification,
+  OrchestrationV2TurnItem,
+  ToolLifecycleItemType,
+} from "@houston-app/contracts";
 
 const TRUNCATED_COMMAND_TITLE =
   /^Command "(.+)…" (?:finished|failed|was stopped|updated)(?: \(exit -?\d+\))?$/u;
@@ -23,6 +27,36 @@ function asTrimmedString(value: unknown): string | undefined {
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** The sentence an agent sends with a shell call to say what it does. */
+export function commandDescription(input: unknown) {
+  const description = asRecord(input)?.description;
+  return typeof description === "string" && description.trim() ? { description } : {};
+}
+
+export function fileChangeOperation(
+  item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
+) {
+  if (!item.changes?.length) return item.operation;
+  if (item.changes.length !== 1) return undefined;
+  const change = item.changes[0]!;
+  switch (change.operation) {
+    case "add":
+    case "added":
+    case "create":
+      return "create";
+    case "modify":
+    case "modified":
+    case "update":
+    case "edit":
+      return change.oldPath && change.oldPath !== change.path ? "move" : "edit";
+    case "delete":
+    case "deleted":
+      return "delete";
+    case "move":
+      return "move";
+  }
 }
 
 export function claudeSkillInvocation(

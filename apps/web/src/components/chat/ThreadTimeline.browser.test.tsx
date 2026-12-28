@@ -14,6 +14,7 @@ vi.mock("../../hooks/useIncrementalTimelineEntries", () => ({
 }));
 
 vi.mock("../../state/entities", () => ({
+  useChildThreadInputs: () => [],
   useTimelineVisibleTurnItems: () => [],
 }));
 

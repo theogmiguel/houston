@@ -1,8 +1,45 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { classifyToolActivity, dynamicToolSurface, mergeToolActivityData } from "./toolActivity.ts";
+import {
+  classifyToolActivity,
+  commandDescription,
+  dynamicToolSurface,
+  fileChangeOperation,
+  mergeToolActivityData,
+} from "./toolActivity.ts";
 
 describe("toolActivity", () => {
+  it("keeps a command description only when it says something", () => {
+    expect(commandDescription({ description: "Run the tests" })).toEqual({
+      description: "Run the tests",
+    });
+    for (const input of [{ description: "  " }, { description: 7 }, {}, null, "ls"]) {
+      expect(commandDescription(input)).toEqual({});
+    }
+  });
+
+  it.each([
+    [{ operation: "create" }, "create"],
+    [{ operation: "edit", changes: [{ operation: "add", path: "a.ts" }] }, "create"],
+    [{ changes: [{ operation: "update", path: "a.ts" }] }, "edit"],
+    [{ changes: [{ operation: "update", path: "b.ts", oldPath: "a.ts" }] }, "move"],
+    [{ changes: [{ operation: "deleted", path: "a.ts" }] }, "delete"],
+    [
+      {
+        changes: [
+          { operation: "add", path: "a.ts" },
+          { operation: "add", path: "b.ts" },
+        ],
+      },
+      undefined,
+    ],
+    [{}, undefined],
+  ])("reads what one file change did from %j", (fields, operation) => {
+    expect(fileChangeOperation({ type: "file_change", fileName: "a.ts", ...fields } as never)).toBe(
+      operation,
+    );
+  });
+
   it("classifies from kind and toolName without sniffing titles", () => {
     expect(classifyToolActivity({ data: { kind: "read" } })).toBe("read");
     expect(classifyToolActivity({ data: { toolName: "Grep" } })).toBe("search");

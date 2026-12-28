@@ -81,6 +81,7 @@ import type * as EffectAcpProtocol from "effect-acp/protocol";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
 import {
+  commandDescription,
   formatReadToolLabel,
   formatSearchToolLabel,
   searchToolLabelParts,
@@ -1577,16 +1578,38 @@ function structuredFileChanges(toolCall: AcpToolCallState) {
 // Bound diff search to protect the event loop; empty-sided diffs need no search.
 const ACP_V1_DIFF_MAX_EDITS = 1_000;
 
+function acpToolCallDiffs(content: unknown) {
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((entry) => {
+    const diff = unknownRecord(entry);
+    return diff?.type === "diff" ? [diff] : [];
+  });
+}
+
+/** What one edit call did to `fileName`, when its only diff says so. */
+function acpFileOperation(kind: "edit" | "delete" | "move", content: unknown, fileName: string) {
+  const diffs = acpToolCallDiffs(content);
+  if (diffs.length > 1) return undefined;
+  if (kind !== "edit") return kind;
+  const diff = diffs[0];
+  if (
+    typeof diff?.path !== "string" ||
+    diff.path.trim() !== fileName ||
+    typeof diff.newText !== "string" ||
+    diff.patch
+  ) {
+    return undefined;
+  }
+  // ACP v1 omits oldText or sends null for a new file. An empty string is an existing file.
+  return diff.oldText === null || diff.oldText === undefined ? "create" : "edit";
+}
+
 /**
  * A `snippet` patch has no known location. Keep its recorded text, so no view numbers it
  * from line 1.
  */
 export function acpToolCallSnippetEdit(content: unknown) {
-  if (!Array.isArray(content)) return undefined;
-  const diffs = content.flatMap((entry) => {
-    const diff = unknownRecord(entry);
-    return diff?.type === "diff" ? [diff] : [];
-  });
+  const diffs = acpToolCallDiffs(content);
   const diff = diffs.length === 1 ? diffs[0] : undefined;
   if (diff === undefined || unknownRecord(diff.patch)?.format !== "snippet") return undefined;
   return typeof diff.oldText === "string" && typeof diff.newText === "string"
@@ -2433,6 +2456,7 @@ function buildAcpStandardToolTurnItem(input: {
         ...base,
         type: "command_execution",
         input: toolCall.command ?? monitorCommand ?? "",
+        ...commandDescription(rawInputRecord),
         ...(textFromUnknown(rawOutput) === undefined ? {} : { output: textFromUnknown(rawOutput) }),
         ...(exitCode === undefined ? {} : { exitCode }),
       };
@@ -2442,10 +2466,13 @@ function buildAcpStandardToolTurnItem(input: {
     case "move": {
       const snippet = acpToolCallSnippetEdit(toolCall.data.content);
       const unpreviewable = acpToolCallDiffUnpreviewable(toolCall.data.content);
+      const fileName = path ?? toolCall.title ?? "File change";
+      const operation = acpFileOperation(toolCall.kind, toolCall.data.content, fileName);
       return {
         ...base,
         type: "file_change",
-        fileName: path ?? toolCall.title ?? "File change",
+        fileName,
+        ...(operation === undefined ? {} : { operation }),
         ...(snippet ?? (unpreviewable || diffText === undefined ? {} : { diffStr: diffText })),
       };
     }
@@ -2475,6 +2502,7 @@ function buildAcpStandardToolTurnItem(input: {
           ...base,
           type: "command_execution",
           input: toolCall.command ?? monitorCommand ?? "",
+          ...commandDescription(rawInputRecord),
           ...(textFromUnknown(rawOutput) === undefined
             ? {}
             : { output: textFromUnknown(rawOutput) }),

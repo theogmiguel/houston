@@ -1,11 +1,24 @@
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
-import { RUNNING_INK_CLS } from "../ui/work-log-recipes";
+import {
+  WORK_GLYPH_CLS,
+  WORK_GLYPH_BOX_MUTED_CLS,
+  LIFECYCLE_LABEL_CLS,
+  LIFECYCLE_DETAIL_CLS,
+  SUBAGENT_TITLE_CLS,
+  SUBAGENT_MACHINE_CLS,
+  SUBAGENT_ATTENTION_CLS,
+  SUBAGENT_STATUS_CLS,
+  SUBAGENT_FAILED_CLS,
+  SUBAGENT_FAILED_GLYPH_CLS,
+  SUBAGENT_DONE_GLYPH_CLS,
+  SUBAGENT_GLYPH_CLS,
+} from "../ui/timeline-row-recipes";
 import { AgentElapsed } from "./AgentElapsed";
 import {
   projectedSubagentsToRuntime,
   projectedWorkflowAgentsSummary,
 } from "@houston-app/client-runtime/state/subagentRuntime";
-import type { ReactNode } from "react";
+import { use, type ReactNode } from "react";
 import { useThreadShell, useProject } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { useThreadOpen } from "../../threads/threadOpenContext";
@@ -15,7 +28,11 @@ import { scopeThreadRef, scopeProjectRef } from "@houston-app/client-runtime/env
 import { environmentThreadDetails } from "../../state/threads";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import * as DateTime from "effect/DateTime";
-import { WorkLogRow } from "./WorkLog";
+import { textDirection } from "~/textDirection";
+import { useT } from "~/i18n/useT";
+import { Spinner } from "../ui/spinner";
+import { TimelineRowCtx } from "./timelineRowContext";
+import { WorkLogButton, WorkLogRow } from "./WorkLog";
 import {
   resolveHandoffEndpoints,
   type HandoffEndpoints,
@@ -45,13 +62,14 @@ import type { TimestampFormat } from "@houston-app/contracts/settings";
 import type { MessageDeliveryQueueHoldReason } from "@houston-app/contracts/houston/messageDelivery";
 import {
   BotIcon,
-  ChevronRightIcon,
+  CheckIcon,
   CircleStopIcon,
   ArrowRightLeftIcon,
   ArrowRightIcon,
   EraserIcon,
   GitForkIcon,
   MessageSquareIcon,
+  XIcon,
 } from "lucide-react";
 
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
@@ -82,13 +100,22 @@ export function V2LifecycleRow(props: {
   readonly onOpenThread: (threadId: ThreadId) => void;
 }) {
   const { item } = props;
+  const t = useT();
   if (item.type === "run_interrupt_result") {
     return (
-      <TimelineSystemDivider
-        label="Run interrupted"
-        detail={item.message}
-        icon={CircleStopIcon}
-        wrapDetail
+      <WorkLogRow
+        wrapLabel
+        icon={
+          <span className={WORK_GLYPH_BOX_MUTED_CLS}>
+            <CircleStopIcon aria-hidden className={WORK_GLYPH_CLS} />
+          </span>
+        }
+        label={
+          <span className={LIFECYCLE_LABEL_CLS}>
+            {t("Run interrupted")}
+            {item.message ? <span className={LIFECYCLE_DETAIL_CLS}> {item.message}</span> : null}
+          </span>
+        }
       />
     );
   }
@@ -197,10 +224,6 @@ function isoOrNull(value: DateTime.Utc | null | undefined): string | null {
   return value ? DateTime.formatIso(value) : null;
 }
 
-export function SubagentElapsed({ agent }: { agent: Parameters<typeof AgentElapsed>[0]["agent"] }) {
-  return <AgentElapsed agent={agent} />;
-}
-
 function SubagentAvatar({
   driver,
   displayName,
@@ -227,7 +250,7 @@ function SubagentAvatar({
       style={plain ? color.style : undefined}
       className={cn(
         plain
-          ? "relative inline-flex size-3.5 shrink-0 items-center justify-center"
+          ? "relative inline-flex size-6 shrink-0 items-center justify-center"
           : "relative inline-flex size-6 shrink-0 items-center justify-center rounded-full border border-border/70 bg-muted ring-2 ring-background",
         className,
       )}
@@ -241,10 +264,10 @@ function SubagentAvatar({
           showBadge={showBadge}
           size="compact"
           className={cn("z-auto", plain && color.className)}
-          iconClassName="size-3.5"
+          iconClassName={plain ? "size-4" : "size-3.5"}
         />
       ) : (
-        <BotIcon className="size-3.5 text-muted-foreground" />
+        <BotIcon className={SUBAGENT_GLYPH_CLS[plain ? "plain" : "avatar"]} />
       )}
       {status && !plain ? (
         <span
@@ -431,8 +454,12 @@ function SubagentTimelineLink(props: {
         : null;
   const liveStatus = agent?.status ?? props.status;
   const status = props.event ? props.event.status : liveStatus;
-  const running = isSubagentRunning(liveStatus);
-  const statusLabel = props.event?.label ?? subagentStatusLabel(liveStatus);
+  const t = useT();
+  const requests = use(TimelineRowCtx)?.subagentRequests;
+  const request = !props.event && threadId ? requests?.get(threadId) : undefined;
+  const attention =
+    request === "approval" ? t("Needs approval") : request ? t("Needs input") : null;
+  const statusLabel = props.event?.label ?? attention ?? subagentStatusLabel(liveStatus);
   const failed = status === "failed";
   const timing = {
     status: liveStatus,
@@ -445,8 +472,10 @@ function SubagentTimelineLink(props: {
       result: agent?.result ?? props.result,
       progress: agent?.progress ?? props.progress,
     }) ?? workflowAgents;
-  const content = (
-    <>
+  const row = {
+    "data-v2-item-type": "subagent",
+    "aria-description": statusLabel,
+    icon: (
       <EnvironmentSubagentAvatar
         plain
         environmentId={props.parentRef.environmentId}
@@ -454,59 +483,63 @@ function SubagentTimelineLink(props: {
         driver={props.driver}
         remote={remote}
       />
-      <span className="min-w-0 max-w-[60%] shrink-0 truncate text-body text-(--t2)">
-        {props.title}
-      </span>
-      {failed ? <span className="shrink-0 text-body text-(--stop-ink)">{statusLabel}</span> : null}
-      {running && !props.event ? (
-        <span className={cn("shrink-0 text-body tabular-nums", RUNNING_INK_CLS)}>
-          <SubagentElapsed agent={timing} />
+    ),
+    label: (
+      <span className="flex min-w-0 items-baseline gap-2">
+        <span className={SUBAGENT_TITLE_CLS} dir={textDirection(props.title)}>
+          {props.title}
         </span>
-      ) : null}
-      <span className="min-w-0 flex-1 truncate text-body text-(--houston)">
-        {running ? null : (preview ?? (failed ? null : statusLabel))}
+        {remote !== undefined ? (
+          <span className={SUBAGENT_MACHINE_CLS}>
+            {t("on {environment}", { environment: remote.label })}
+          </span>
+        ) : null}
+        {attention ? (
+          <span className={SUBAGENT_ATTENTION_CLS}>{attention}</span>
+        ) : preview !== null && preview !== props.title && preview !== statusLabel ? (
+          <span className={cn("min-w-0 flex-1 truncate", failed && SUBAGENT_FAILED_CLS)}>
+            {preview}
+          </span>
+        ) : null}
       </span>
-      {remote !== undefined ? (
-        <span className="shrink-0 text-xs text-muted-foreground">on {remote.label}</span>
-      ) : null}
-      {props.event ? (
-        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          {props.event.timestamp}
-        </span>
-      ) : null}
-      {open !== null ? (
-        <ChevronRightIcon
-          aria-hidden
-          className="size-3.25 shrink-0 text-(--houston) opacity-0 group-hover/subagent:opacity-100 group-focus-visible/subagent:opacity-100 pointer-coarse:opacity-100"
-        />
-      ) : null}
-    </>
-  );
-  const className =
-    "group/subagent flex min-h-7 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left max-phone:px-0";
+    ),
+    trailing: (
+      <span className={SUBAGENT_STATUS_CLS}>
+        {props.event ? (
+          <>
+            <span className={cn(failed && SUBAGENT_FAILED_CLS)}>{statusLabel}</span>
+            {props.event.timestamp}
+          </>
+        ) : (
+          <>
+            <AgentElapsed agent={timing} />
+            {failed ? (
+              <XIcon aria-hidden className={SUBAGENT_FAILED_GLYPH_CLS} />
+            ) : liveStatus === "completed" ? (
+              <CheckIcon aria-hidden className={SUBAGENT_DONE_GLYPH_CLS} />
+            ) : isSubagentRunning(liveStatus) ? (
+              <Spinner size="sm" tone="muted" aria-label={statusLabel} />
+            ) : (
+              <CircleStopIcon aria-hidden className="size-3.5" />
+            )}
+          </>
+        )}
+      </span>
+    ),
+  };
   return (
     <Tooltip>
       <TooltipTrigger
         delay={200}
         render={
           open === null ? (
-            <div data-v2-item-type="subagent" aria-description={statusLabel} className={className}>
-              {content}
-            </div>
+            <WorkLogRow {...row} tabIndex={0} />
           ) : (
-            <button
-              type="button"
-              data-v2-item-type="subagent"
-              aria-label={`Open ${props.title}`}
-              aria-description={statusLabel}
+            <WorkLogButton
+              {...row}
+              aria-label={t("Open {title}", { title: props.title })}
               onClick={open}
-              className={cn(
-                className,
-                "cursor-pointer transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-              )}
-            >
-              {content}
-            </button>
+            />
           )
         }
       />

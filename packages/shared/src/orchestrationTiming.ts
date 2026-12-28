@@ -19,6 +19,13 @@ export function deriveSubagentElapsedMs(
   return Number.isFinite(start) && Number.isFinite(end) ? Math.max(0, end - start) : null;
 }
 
+/** A finished turn's time, in the same whole seconds its running timer counted. */
+export function formatWholeSecondsDuration(durationMs: number): string {
+  const totalSeconds =
+    Number.isFinite(durationMs) && durationMs > 0 ? Math.floor(durationMs / 1_000) : 0;
+  return totalSeconds < 60 ? `${totalSeconds}s` : formatDuration(totalSeconds * 1_000);
+}
+
 export function formatDuration(durationMs: number): string {
   if (!Number.isFinite(durationMs) || durationMs < 0) return "0ms";
   if (durationMs < 1_000) return `${Math.max(1, Math.round(durationMs))}ms`;

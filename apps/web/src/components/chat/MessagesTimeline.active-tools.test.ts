@@ -32,12 +32,12 @@ describe("long active tool groups", () => {
         supportsConversationRollback: false,
         expandedWorkGroupIds: new Set(expanded ? ["work-group:work-entry-0"] : []),
       });
-      const live = rows.find((row) => row.kind === "working")?.live;
-      expect(live?.entries.map(({ id }) => id)).toEqual(["work-999"]);
-      expect(liveWorkEntryLabel(live!.entries[0]!, undefined, true)).toContain("999");
-      expect(rows.at(-1)?.kind).toBe("working");
-      const finished = rows.flatMap((row) => (row.kind === "work-toggle" ? [row.hiddenCount] : []));
-      expect(finished).toEqual([999]);
+      const live = rows.find((row) => row.kind === "work-live");
+      expect(live?.groupedEntries.map(({ id }) => id)).toEqual(
+        timelineEntries.map(({ entry }) => entry.id),
+      );
+      expect(live?.entry.id).toBe("work-999");
+      expect(liveWorkEntryLabel(live!.entry, undefined, true)).toContain("999");
       const details = rows.filter((row) => row.kind === "work" && row.isExpandedToolGroup);
       expect(details).toHaveLength(expanded ? 1 : 0);
     },

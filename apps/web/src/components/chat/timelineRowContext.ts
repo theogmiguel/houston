@@ -30,7 +30,6 @@ import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./Messages
 import { type TimestampFormat } from "@houston-app/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
-import type { ThreadStatusPill } from "../Sidebar.logic";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 
 /** The reviewer choices and review threads a turn can start and show. */
@@ -74,6 +73,8 @@ export interface TimelineRowSharedState {
   workspaceRoot: string | undefined;
   skills: ReadonlyArray<ServerProviderSkill>;
   runs: ReadonlyArray<HandoffTimelineRun>;
+  /** What each child thread asks of the user, by child thread. */
+  subagentRequests?: ReadonlyMap<ThreadId, "approval" | "user_input"> | undefined;
   activeThreadEnvironmentId: EnvironmentId;
   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
   onUseArtifactTemplate: (template: CodexArtifactTemplate) => void;
@@ -121,8 +122,6 @@ export interface TimelineRowActivityState {
   isCompacting: boolean;
   isRevertingCheckpoint: boolean;
   awaitingUser: boolean;
-  /** The thread's status as the sidebar derives it; drives the live row's mark. */
-  threadStatusPill: ThreadStatusPill | null;
   isPreparingWorktree: boolean;
   latestRunId: RunId | null;
   backgroundWorktreeSetup: WorktreeSetupSnapshot | null;
@@ -139,8 +138,6 @@ export interface WorkGroupViewState {
 }
 
 export const WorkGroupViewCtx = createContext<{
-  /** The group header's time. */
-  createdAt: string;
   state: WorkGroupViewState;
   onToggleEntry: (collapsed: boolean) => void;
 } | null>(null);

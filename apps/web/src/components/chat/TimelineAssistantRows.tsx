@@ -2,25 +2,24 @@ import { shouldPreserveAssistantLineBreaks } from "@houston-app/shared/markdownP
 import { type RunId } from "@houston-app/contracts";
 import { canForkProjectedAssistantItem } from "@houston-app/client-runtime/state/thread-workflows";
 import { useAtomValue } from "@effect/atom-react";
-import { memo, use, useState } from "react";
-import { type ChatMessage, type TurnDiffSummary } from "../../types";
+import { use, useState } from "react";
+import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import {
   ASSISTANT_FOOTER_CLS,
-  ASSISTANT_FOOTER_LATEST_CLS,
   ASSISTANT_MODEL_CLS,
   ASSISTANT_STATUS_CLS,
   ASSISTANT_TIME_CLS,
+  ASSISTANT_FORK_BUSY_CLS,
+  ASSISTANT_FOOTER_SHOWN_CLS,
 } from "../ui/assistant-footer-recipes";
 import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
-import { TimelineTouchedFiles } from "./TimelineChangesRow";
-import { useFileContextMenuHandler } from "../../fileContextMenu";
-import { useAssistantMessageText, useProject, useThreadShell } from "../../state/entities";
+import { useAssistantMessageText } from "../../state/entities";
 import { CopyButton } from "../ui/copy-button";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
@@ -46,14 +45,6 @@ import {
 import { MessagesSquareIcon } from "lucide-react";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { SecondOpinionReviewCard } from "./SecondOpinionReviewCard";
-
-/**
- * The hover footer closes a turn. Its 6px lead, 24px buttons less the 8px they hang below it,
- * and the 2px row padding make up 24px; `FOOTER_GAP_CLASS` and `FOOTER_TURN_GAP_CLASS` in
- * `timelineSpacing` add the gap below the buttons, and the footer takes its room whether or not
- * it is showing.
- */
-const ASSISTANT_TURN_FOOTER_CLASS_NAME = "mt-1.5 -mb-2 h-6";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
@@ -97,21 +88,14 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             previousRunId={row.previousAnswerRunId ?? null}
           />
         ) : null}
-        {ctx.onOpenTurnDiff ? (
-          <AssistantChangedFilesSection
-            turnSummary={row.assistantTurnDiffSummary}
-            onOpenTurnDiff={ctx.onOpenTurnDiff}
-          />
-        ) : null}
         {row.showAssistantMeta ? (
           <AssistantMessageMeta
-            className={ASSISTANT_TURN_FOOTER_CLASS_NAME}
+            className="mt-1.5"
             projectedItem={row.projectedItem}
             message={row.message}
             showCopyButton={row.showAssistantCopyButton}
             copyStreaming={row.assistantCopyStreaming}
             modelRunId={row.message.runId ?? null}
-            alwaysVisible={row.assistantMetaAlwaysVisible === true}
           />
         ) : null}
         <SecondOpinionCardForRun runId={row.message.runId} />
@@ -288,7 +272,7 @@ function AssistantForkButton({
           />
         }
       >
-        <GitForkIcon className={cn(busy && "animate-pulse")} />
+        <GitForkIcon className={cn(busy && ASSISTANT_FORK_BUSY_CLS)} />
       </TooltipTrigger>
       <TooltipPopup side="top">{t("Fork from this response")}</TooltipPopup>
     </Tooltip>
@@ -349,7 +333,7 @@ export function AssistantMetaTimelineRow({
         message={row.message}
         showCopyButton={row.showAssistantCopyButton}
         copyStreaming={row.assistantCopyStreaming}
-        alwaysVisible={row.alwaysVisible === true}
+        alwaysVisible
       />
     </div>
   );
@@ -386,7 +370,7 @@ function AssistantMessageMeta({
   return (
     <div
       data-assistant-meta-footer=""
-      className={cn(ASSISTANT_FOOTER_CLS, alwaysVisible && ASSISTANT_FOOTER_LATEST_CLS, className)}
+      className={cn(ASSISTANT_FOOTER_CLS, alwaysVisible && ASSISTANT_FOOTER_SHOWN_CLS, className)}
     >
       {projectedItem && projectedItem.item.status !== "completed" ? (
         <span className={ASSISTANT_STATUS_CLS}>{projectedItem.item.status}</span>
@@ -515,76 +499,6 @@ export function McpAppTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
         onSendMessage={ctx.onSendAppMessage}
         awaitingUser={awaitingUser}
         onFullscreenChange={(fullscreen) => ctx.onAppFullscreenChange(row.id, fullscreen)}
-      />
-    </div>
-  );
-}
-
-/** Subscribes directly to the UI state store for expand/collapse state,
- *  so toggling re-renders only this component — not the entire list. */
-const AssistantChangedFilesSection = memo(function AssistantChangedFilesSection({
-  turnSummary,
-  onOpenTurnDiff,
-}: {
-  turnSummary: TurnDiffSummary | undefined;
-  displayThreadKey?: string;
-  onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
-}) {
-  if (!turnSummary) return null;
-  const checkpointFiles = turnSummary.files;
-  if (checkpointFiles.length === 0) return null;
-
-  return (
-    <AssistantChangedFilesSectionInner
-      turnSummary={turnSummary}
-      checkpointFiles={checkpointFiles}
-      onOpenTurnDiff={onOpenTurnDiff}
-    />
-  );
-});
-
-function AssistantChangedFilesSectionInner({
-  turnSummary,
-  checkpointFiles,
-  onOpenTurnDiff,
-}: {
-  turnSummary: TurnDiffSummary;
-  checkpointFiles: TurnDiffSummary["files"];
-  displayThreadKey?: string;
-  onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
-}) {
-  const ctx = use(TimelineRowCtx);
-  const thread = useThreadShell(ctx.threadRef);
-  const activeProject = useProject(
-    thread && thread.projectId
-      ? { environmentId: thread.environmentId, projectId: thread.projectId }
-      : null,
-  );
-  const onFileContextMenu = useFileContextMenuHandler(ctx.activeThreadEnvironmentId);
-
-  return (
-    <div className="mt-3">
-      <TimelineTouchedFiles
-        files={checkpointFiles}
-        resolvedTheme={ctx.resolvedTheme}
-        workspaceRoot={ctx.workspaceRoot}
-        {...(ctx.threadRef === null ? {} : { threadRef: ctx.threadRef })}
-        onOpenDiff={() => onOpenTurnDiff(turnSummary.runId, checkpointFiles[0]?.path)}
-        onOpenFile={(filePath) => onOpenTurnDiff(turnSummary.runId, filePath)}
-        onFileContextMenu={(filePath, event) =>
-          onFileContextMenu(
-            {
-              environmentId: ctx.activeThreadEnvironmentId,
-              filePath,
-              workspaceRoot: ctx.workspaceRoot,
-              repositoryRoot:
-                thread?.worktreePath == null
-                  ? activeProject?.repositoryIdentity?.rootPath
-                  : undefined,
-            },
-            event,
-          )
-        }
       />
     </div>
   );

@@ -7,7 +7,6 @@ import "~/index.css";
 import { render } from "../../../test/render";
 import { backgroundWorkNowItem } from "./ThreadActivityBanners";
 import { ThreadNow } from "./ThreadNow";
-import { IN_TURN_GAP_ABOVE_CLASS } from "./timelineSpacing";
 
 const THREAD_ID = "thread-parent" as ThreadId;
 const capturesEnabled = import.meta.env.VITE_HOUSTON_CAPTURES === "1";
@@ -53,10 +52,9 @@ function line(container: HTMLElement): HTMLElement {
   return element;
 }
 
-it("leaves the in-turn gap above the row", async () => {
+it("leaves 12px above the row", async () => {
   await using screen = await mount(THREE_SUBAGENTS);
   const row = line(screen.container);
-  expect(IN_TURN_GAP_ABOVE_CLASS).toBe("pt-3");
   expect(parseFloat(getComputedStyle(row).paddingTop)).toBe(12);
 });
 

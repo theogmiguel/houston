@@ -3984,7 +3984,6 @@ export default function ChatView(props: ChatViewProps) {
                         activePendingUserInput?.requestId ??
                         null
                       }
-                      threadStatusPill={activeThreadStatusPill}
                       activeTurnStartedAt={activeWorkStartedAt}
                       worktreeSetup={worktreeSetup}
                       onCancelWorktreeSetup={onCancelWorktreeSetupStable}
