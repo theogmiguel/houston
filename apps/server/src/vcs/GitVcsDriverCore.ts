@@ -43,6 +43,7 @@ import { parseHoustonProjectFile } from "@houston-app/shared/houstonProjectFile"
 import { resolveProjectFileBackedSetting } from "@houston-app/shared/projectSettings";
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { SharedGitReadRequest, shareGitRead, sharedReadScopeOf } from "./sharedGitReads.ts";
 import { removeEmptyDirectory } from "./removeEmptyDirectory.ts";
 import { confinedGitEnv } from "../houston/confinedGit.ts";
 import { redactSecrets } from "../houston/mergeQueue/redact.ts";
@@ -69,6 +70,10 @@ const branchBaseConfigKey = (branch: string) => `branch.${branch}.houston-merge-
 const legacyBranchBaseConfigKey = (branch: string) => `branch.${branch}.gh-merge-base`;
 const gitProcesses = Semaphore.makeUnsafe(8);
 const backgroundGitProcesses = Semaphore.makeUnsafe(2);
+// Refreshes of status and branch hold at most this many of the foreground lane's 8 processes, so
+// a commit, a branch switch or a diff the user asks for always finds one free.
+const REFRESH_GIT_PROCESS_PERMITS = 6;
+const refreshGitProcesses = Semaphore.makeUnsafe(REFRESH_GIT_PROCESS_PERMITS);
 const WORKTREE_REMOVE_TIMEOUT_MS = Duration.toMillis(Duration.minutes(5));
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
@@ -1229,7 +1234,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     );
 
-  const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) =>
+  const executeUnshared: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) =>
     executeRaw(input).pipe(
       withMetrics({
         counter: gitCommandsTotal,
@@ -1242,10 +1247,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         input.timeoutMs === null || (input.timeoutMs ?? DEFAULT_TIMEOUT_MS) > DEFAULT_TIMEOUT_MS
           ? execution
           : Effect.gen(function* () {
-              const lane = (yield* GitVcsDriver.BackgroundGitWork)
-                ? backgroundGitProcesses
-                : gitProcesses;
-              return yield* lane.withPermits(1)(execution);
+              if (yield* GitVcsDriver.BackgroundGitWork) {
+                return yield* backgroundGitProcesses.withPermits(1)(execution);
+              }
+              // A refresh queues for its own permits before the shared lane's, so it never holds a
+              // shared permit while waiting for one.
+              if ((yield* SharedGitReadRequest) !== null) {
+                return yield* refreshGitProcesses.withPermits(1)(
+                  gitProcesses.withPermits(1)(execution),
+                );
+              }
+              return yield* gitProcesses.withPermits(1)(execution);
             }),
       Effect.withSpan(input.operation, {
         kind: "client",
@@ -1259,6 +1271,32 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       (execution) =>
         input.writesSharedConfig ? withSharedConfigLock(input.cwd, execution) : execution,
     );
+
+  // Where a repository-wide read is keyed: the directory Git is told to use, else the repository's
+  // common directory, so worktrees of one repository share the read.
+  const sharedReadDirectory = (input: GitVcsDriver.ExecuteGitInput) => {
+    const [first, second] = input.args;
+    if ((first === "-C" || first === "--git-dir") && second !== undefined) {
+      return Effect.succeed(path.resolve(input.cwd, second));
+    }
+    return resolveRepositoryPaths(input.cwd).pipe(
+      Effect.map((repositoryPaths) => repositoryPaths?.gitCommonDir ?? input.cwd),
+      Effect.orElseSucceed(() => input.cwd),
+    );
+  };
+
+  const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) => {
+    const scope = sharedReadScopeOf(input);
+    if (scope === undefined) return executeUnshared(input);
+    return Effect.gen(function* () {
+      // Outside a refresh every read runs on its own.
+      if ((yield* SharedGitReadRequest) === null) return yield* executeUnshared(input);
+      const directory = path.resolve(
+        scope.repositoryWide ? yield* sharedReadDirectory(input) : input.cwd,
+      );
+      return yield* shareGitRead(input, directory, executeUnshared(input));
+    });
+  };
 
   const executeGit = (
     operation: string,
@@ -3239,18 +3277,21 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
 
     // Warm the repository-paths cache with everything the batched read learned, so a later read
-    // starts no rev-parse for the index path. A refs invalidation in between discards it.
+    // starts no rev-parse for the index path (even if listRefs populated the entry first without
+    // one). A refs invalidation in between discards it.
     if (batchedPaths !== null && repositoryPaths?.worktreeRoot) {
       const { gitCommonDir, worktreeRoot } = repositoryPaths;
-      if (!(yield* Cache.has(repositoryPathsCache, repositoryPathsCacheKey))) {
-        const isAtRepositoryRoot = yield* fileSystem.realPath(cwd).pipe(
-          Effect.map((physicalCwd) => path.relative(worktreeRoot, physicalCwd) === ""),
-          Effect.orElseSucceed(() => undefined),
-        );
-        if (
-          currentListRefsGeneration(gitCommonDir) === refsGeneration &&
-          !(yield* Cache.has(repositoryPathsCache, repositoryPathsCacheKey))
-        ) {
+      const existing = (yield* Cache.has(repositoryPathsCache, repositoryPathsCacheKey))
+        ? yield* Cache.get(repositoryPathsCache, repositoryPathsCacheKey)
+        : null;
+      if (existing === null || (existing.indexPath === undefined && indexPath !== undefined)) {
+        const isAtRepositoryRoot =
+          existing?.isAtRepositoryRoot ??
+          (yield* fileSystem.realPath(cwd).pipe(
+            Effect.map((physicalCwd) => path.relative(worktreeRoot, physicalCwd) === ""),
+            Effect.orElseSucceed(() => undefined),
+          ));
+        if (currentListRefsGeneration(gitCommonDir) === refsGeneration) {
           yield* Cache.set(repositoryPathsCache, repositoryPathsCacheKey, {
             gitCommonDir,
             worktreeRoot,
