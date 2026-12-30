@@ -69,6 +69,7 @@ export function isOrchestrationV2TurnItemVisible(input: {
   });
 }
 
+// A hidden kind added here must also reach the SQL counts of apps/server/src/houston/threadHistoryBoundedRead.ts.
 export function createOrchestrationV2TurnItemVisibility(input: {
   readonly runs: ReadonlyArray<TimelineRun>;
   readonly attempts: ReadonlyArray<TimelineRunAttempt>;

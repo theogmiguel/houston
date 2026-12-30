@@ -23,6 +23,17 @@ import {
 } from "../orchestration-v2/threadHistoryPaging.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { replayedTurnEvents } from "./shellReads.testkit.ts";
+import {
+  command,
+  cursorAt,
+  reply,
+  seedThread,
+  stopResult,
+  times,
+  turn,
+  user,
+  wake,
+} from "./threadHistory.testkit.ts";
 
 const TIMELINE_INDEX = "houston_turn_items_timeline_idx";
 const CONVERSATION_INDEX = "houston_turn_items_conversation_idx";
@@ -328,6 +339,65 @@ describe("item reads filtered by status or type use their partial index", () => 
           .filter((item) => item.status === "running" || item.status === "failed")
           .map((item) => item.id),
       );
+    }).pipe(Effect.provide(layer)),
+  );
+});
+
+describe("the bounded history read names indexes that exist and that its plans use", () => {
+  it.effect("every statement with an index hint plans through the indexes it names", () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      // Hidden rows before the page, a notification inside it and work that folds, so that every
+      // statement of the bounded read runs: the counts of hidden rows, the notification's
+      // stand-in lookup and the grouping facts of the deferred work view.
+      const { threadId, itemIds } = yield* seedThread("plans", [
+        ...times(4, () => turn(2)),
+        { status: "rolled_back", items: [user(), command, reply] },
+        { status: "cancelled", items: [user("queued_turn"), command] },
+        {
+          superseded: true,
+          items: [user(), { ...stopResult, firstAttempt: true }, command, reply],
+        },
+        { items: [user(), ...times(200, () => command), reply] },
+        { items: [wake, reply] },
+        ...times(30, () => turn(2)),
+      ]);
+      const cursor = cursorAt(threadId, itemIds.at(-1)!, itemIds.length - 1);
+      const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+      const record: Statement.Transformer = (statement) => {
+        const compiled = statement.compile();
+        if (compiled[0].includes("INDEXED BY")) statements.push(compiled);
+        return Effect.succeed(statement);
+      };
+      yield* store
+        .getThreadHistoryPage(threadId, cursor, undefined, false, "deferred")
+        .pipe(Effect.provideService(Statement.CurrentTransformer, record));
+      const hinted = new Set<string>();
+      for (const [query, params] of statements) {
+        // A hint at an index that does not exist fails here, as it does for a history page.
+        const plan = (yield* sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${query}`,
+          params,
+        )).map((row) => row.detail.trim());
+        for (const [, index] of query.matchAll(/INDEXED BY (\w+)/g)) {
+          hinted.add(index!);
+          assert.isTrue(
+            plan.some((detail) => detail.includes(` INDEX ${index} `)),
+            `${index}: ${plan.join(" | ")}`,
+          );
+        }
+      }
+      // The statements that look runs up, count hidden rows and read the run's work.
+      assert.deepEqual(
+        [...hinted].sort(),
+        [
+          TIMELINE_INDEX,
+          "orchestration_v2_projection_turn_items_run_ordinal_idx",
+          "orchestration_v2_projection_turn_items_thread_run_idx",
+        ].sort(),
+      );
+      assert.isAtLeast(statements.length, 7);
     }).pipe(Effect.provide(layer)),
   );
 });
