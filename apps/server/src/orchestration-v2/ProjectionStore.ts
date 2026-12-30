@@ -111,6 +111,17 @@ import {
   recordNativeSession,
 } from "../houston/nativeSessionHistory.ts";
 import {
+  timelineIndexColumns,
+  timelineIndexJoins,
+  toTimelineIndexItem,
+  type TimelineIndexItem as BaseTimelineIndexItem,
+  type TimelineIndexSqlRow,
+} from "../houston/timelineIndexRows.ts";
+import {
+  BoundedHistoryRead,
+  readBoundedHistorySelection,
+} from "../houston/threadHistoryBoundedRead.ts";
+import {
   isThreadHistoryUserTurn,
   isConversationHistoryItem,
   DEFERRED_WORK_ITEM_TYPES,
@@ -125,6 +136,8 @@ import {
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
+  type SelectTimelinePageResult,
+  type ThreadHistoryPagePolicy,
 } from "./threadHistoryPaging.ts";
 
 export class ProjectionStoreApplyEventError extends Schema.TaggedError<ProjectionStoreApplyEventError>()(
@@ -6520,20 +6533,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ),
         );
 
-    type TimelineIndexItem = Pick<
-      OrchestrationV2TurnItem,
-      "id" | "threadId" | "runId" | "nodeId" | "parentItemId" | "type" | "status" | "ordinal"
-    > & {
-      readonly inputIntent?: Extract<
-        OrchestrationV2TurnItem,
-        { type: "user_message" }
-      >["inputIntent"];
-      readonly createdBy?: "user" | "agent" | "system";
-      readonly messageId?: MessageId;
-      readonly runStatus?: string | undefined;
-      readonly attemptId?: string | null;
-      readonly attemptStatus?: string | null;
-      readonly persistentOutput?: boolean;
+    type TimelineIndexItem = BaseTimelineIndexItem & {
       readonly deferredWork?: OrchestrationV2TurnItem["deferredWork"];
     };
     type TimelineIndexRow = {
@@ -6651,21 +6651,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         pageFieldsOnly = false,
       ) {
         const records = yield* readTimelineRecords(threadId);
-        type IndexRow = {
-          turn_item_id: string;
-          run_id: string | null;
-          node_id: string | null;
-          parent_item_id: string | null;
-          type: OrchestrationV2TurnItem["type"];
-          input_intent: NonNullable<TimelineIndexItem["inputIntent"]> | null;
-          created_by: "user" | "agent" | "system" | null;
-          message_id: string | null;
-          status: OrchestrationV2TurnItem["status"];
-          ordinal: number;
-          persistent_output: number;
-          attempt_id: string | null;
-          attempt_status: string | null;
-        };
+        type IndexRow = TimelineIndexSqlRow;
         // Houston: a page needs no payload key except a cancelled queued turn's inputIntent, so it
         // reads the covering timeline index (houston/projectionReadModels.ts) and fetches only those.
         const rows: ReadonlyArray<IndexRow> = pageFieldsOnly
@@ -6673,46 +6659,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               threadId,
               records.runs.flatMap((run) => (run.status === "cancelled" ? [run.id] : [])),
             )
-          : yield* sql<IndexRow>`SELECT item.turn_item_id, item.run_id, item.node_id, item.parent_item_id, item.type, item.status, item.ordinal,
-          ${includePersistentOutput ? sql`attempt.attempt_id` : sql`NULL`} AS attempt_id,
-          ${includePersistentOutput ? sql`attempt.status` : sql`NULL`} AS attempt_status,
-          ${
-            includePersistentOutput ? sql`CASE WHEN ${inlineWorkOutput} THEN 1 ELSE 0 END` : sql`0`
-          } AS persistent_output,
-          CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.inputIntent') END AS input_intent,
-          CASE WHEN item.type = 'user_message' THEN json_extract(item.payload_json, '$.createdBy') END AS created_by,
-          CASE WHEN item.type IN ('user_message', 'assistant_message') THEN json_extract(item.payload_json, '$.messageId') END AS message_id
+          : yield* sql<IndexRow>`SELECT ${timelineIndexColumns(sql, { includePersistentOutput, inlineWorkOutput })}
         FROM orchestration_v2_projection_turn_items AS item
-        ${
-          includePersistentOutput
-            ? sql`LEFT JOIN orchestration_v2_projection_nodes AS node ON node.node_id = item.node_id
-        LEFT JOIN orchestration_v2_projection_run_attempts AS attempt ON attempt.attempt_id = (
-          SELECT attempt_id FROM orchestration_v2_projection_run_attempts
-          WHERE run_id = item.run_id AND root_node_id = COALESCE(node.root_node_id, item.node_id)
-          ORDER BY attempt_ordinal DESC LIMIT 1
-        )`
-            : sql``
-        }
+        ${timelineIndexJoins(sql, includePersistentOutput)}
         WHERE item.thread_id = ${threadId}
         ORDER BY item.ordinal ASC, item.turn_item_id ASC`;
         const runStatuses = new Map(records.runs.map((run) => [String(run.id), run.status]));
-        const items: Array<TimelineIndexItem> = rows.map((row) => ({
-          id: TurnItemId.make(row.turn_item_id),
-          threadId,
-          runId: row.run_id === null ? null : RunId.make(row.run_id),
-          nodeId: row.node_id === null ? null : NodeId.make(row.node_id),
-          parentItemId: row.parent_item_id === null ? null : TurnItemId.make(row.parent_item_id),
-          type: row.type,
-          status: row.status,
-          ordinal: row.ordinal,
-          runStatus: row.run_id === null ? undefined : runStatuses.get(row.run_id),
-          attemptId: row.attempt_id,
-          attemptStatus: row.attempt_status,
-          persistentOutput: row.persistent_output === 1,
-          ...(row.input_intent === null ? {} : { inputIntent: row.input_intent }),
-          ...(row.created_by === null ? {} : { createdBy: row.created_by }),
-          ...(row.message_id === null ? {} : { messageId: MessageId.make(row.message_id) }),
-        }));
+        const items: Array<TimelineIndexItem> = rows.map((row) =>
+          toTimelineIndexItem(row, threadId, runStatuses),
+        );
         const local: Array<TimelineIndexRow> = items.map((item) => ({
           sourceThreadId: threadId,
           sourceItemId: item.id,
@@ -6793,6 +6748,122 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       readTimelineIndex(threadId, new Set()).pipe(Effect.map((index) => index.visible)),
     );
 
+    type HistoryPageRow = TimelineIndexRow & {
+      readonly position: number;
+      readonly canonicalPosition: number;
+    };
+    // What a history page is built from: the page chosen among the visible rows, and the reads
+    // that depend on the rest of the thread.
+    type HistoryPageSource = {
+      readonly snapshotSequence: number;
+      readonly policy: ThreadHistoryPagePolicy;
+      readonly page: SelectTimelinePageResult<HistoryPageRow>;
+      readonly hasUserTurns: boolean;
+      readonly interruptRequests: (
+        bounded: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+      ) => Effect.Effect<ReadonlyArray<HistoryPageRow>, ProjectionStoreV2Error>;
+    };
+    const readHistorySnapshotSequence = (threadId: ThreadId) =>
+      sql<{
+        sequence: number;
+      }>`SELECT COALESCE(MAX(sequence), 0) AS sequence
+          FROM orchestration_events WHERE application_event_version = 2
+          AND aggregate_kind = 'thread' AND stream_id = ${threadId}`.pipe(
+        Effect.map((revisions) => revisions[0]?.sequence ?? 0),
+      );
+    // Houston: the plain older page reads only the rows near the page
+    // (houston/threadHistoryBoundedRead.ts); anything else gets null and the full read.
+    const readBoundedHistoryPageSource = Effect.fn("ProjectionStore.readBoundedHistoryPageSource")(
+      function* (threadId: ThreadId, cursor: string, deferred: boolean) {
+        const records = yield* readTimelineRecords(threadId);
+        if (records.thread.deletedAt !== null || inheritedRunFork(records.thread) !== null)
+          return null;
+        const snapshotSequence = yield* readHistorySnapshotSequence(threadId);
+        const selection = yield* readBoundedHistorySelection({
+          sql,
+          threadId,
+          cursor,
+          snapshotSequence,
+          records,
+          deferred,
+          inlineWorkOutput,
+        }).pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
+        if (selection === null) return null;
+        return {
+          snapshotSequence,
+          policy: selection.policy,
+          page: selection.page,
+          hasUserTurns: selection.hasUserTurns,
+          interruptRequests: Effect.fn("ProjectionStore.interruptRequests")(function* (bounded) {
+            const runIds = bounded.flatMap((row) =>
+              row.item.type === "run_interrupt_result" && row.item.runId != null
+                ? [String(row.item.runId)]
+                : [],
+            );
+            const candidates = yield* selection
+              .readInterruptRequests(runIds)
+              .pipe(Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })));
+            return missingInterruptRequests(candidates, bounded);
+          }),
+        } satisfies HistoryPageSource;
+      },
+    );
+    // The read of every item of the thread: the bounded read must return what it returns.
+    const readFullHistoryPageSource = Effect.fn("ProjectionStore.readFullHistoryPageSource")(
+      function* (
+        threadId: ThreadId,
+        cursor: string,
+        throughEntryId: string | undefined,
+        workMode: "deferred" | "work" | undefined,
+      ) {
+        const index = yield* readTimelineIndex(threadId, new Set(), workMode !== undefined);
+        if (index.records.thread.deletedAt !== null)
+          return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+        const snapshotSequence = yield* readHistorySnapshotSequence(threadId);
+        const indexed = index.visible.map((row, position) => ({
+          ...row,
+          position,
+          canonicalPosition: position,
+        }));
+        const historyItems = workMode === "deferred" ? deferWorkHistoryRows(indexed) : indexed;
+        const selection = yield* Effect.try({
+          try: () => {
+            const policy = olderHistoryPagePolicy({ items: indexed, cursor, throughEntryId });
+            const page =
+              workMode === "work"
+                ? selectDeferredWorkPage({
+                    items: indexed,
+                    cursor,
+                    throughEntryId,
+                    snapshotSequence,
+                    rowEncodedBytes: () => 0,
+                  })
+                : selectHistoryPageFromCursor({
+                    items: historyItems,
+                    cursor,
+                    snapshotSequence,
+                    rowEncodedBytes: () => 0,
+                    policy,
+                  });
+            return { policy, page };
+          },
+          catch: (cause) => new ProjectionStoreReadError({ threadId, cause }),
+        });
+        const { page } = selection;
+        const end = (page.items.at(-1)?.canonicalPosition ?? -1) + 1;
+        return {
+          snapshotSequence,
+          policy: workMode === "work" ? THREAD_HISTORY_PAGE_POLICY : selection.policy,
+          page,
+          hasUserTurns: index.visible
+            .slice(0, end)
+            .some((row) => isThreadHistoryUserTurn(row.item)),
+          interruptRequests: (bounded) =>
+            Effect.succeed(workMode === "work" ? [] : missingInterruptRequests(indexed, bounded)),
+        } satisfies HistoryPageSource;
+      },
+    );
+
     const getThreadHistoryPage: ProjectionStoreV2Shape["getThreadHistoryPage"] = (
       threadId,
       cursor,
@@ -6803,52 +6874,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       sql
         .withTransaction(
           Effect.gen(function* () {
-            const index = yield* readTimelineIndex(threadId, new Set(), workMode !== undefined);
-            if (index.records.thread.deletedAt !== null)
-              return yield* new ProjectionStoreThreadNotFoundError({ threadId });
-            const revisions = yield* sql<{
-              sequence: number;
-            }>`SELECT COALESCE(MAX(sequence), 0) AS sequence
-          FROM orchestration_events WHERE application_event_version = 2
-          AND aggregate_kind = 'thread' AND stream_id = ${threadId}`;
-            const snapshotSequence = revisions[0]?.sequence ?? 0;
-            const indexed = index.visible.map((row, position) => ({
-              ...row,
-              position,
-              canonicalPosition: position,
-            }));
-            const historyItems = workMode === "deferred" ? deferWorkHistoryRows(indexed) : indexed;
-            const selection = yield* Effect.try({
-              try: () => {
-                const policy = olderHistoryPagePolicy({ items: indexed, cursor, throughEntryId });
-                const page =
-                  workMode === "work"
-                    ? selectDeferredWorkPage({
-                        items: indexed,
-                        cursor,
-                        throughEntryId,
-                        snapshotSequence,
-                        rowEncodedBytes: () => 0,
-                      })
-                    : selectHistoryPageFromCursor({
-                        items: historyItems,
-                        cursor,
-                        snapshotSequence,
-                        rowEncodedBytes: () => 0,
-                        policy,
-                      });
-                return { policy, page };
-              },
-              catch: (cause) => new ProjectionStoreReadError({ threadId, cause }),
-            });
-            const { page } = selection;
-            const policy = workMode === "work" ? THREAD_HISTORY_PAGE_POLICY : selection.policy;
-            const end = (page.items.at(-1)?.canonicalPosition ?? -1) + 1;
-            const hasUserTurns = index.visible
-              .slice(0, end)
-              .some((row) => isThreadHistoryUserTurn(row.item));
+            const bounded = yield* BoundedHistoryRead;
+            const source: HistoryPageSource =
+              (bounded && workMode !== "work" && throughEntryId === undefined
+                ? yield* readBoundedHistoryPageSource(threadId, cursor, workMode === "deferred")
+                : null) ??
+              (yield* readFullHistoryPageSource(threadId, cursor, throughEntryId, workMode));
+            const { snapshotSequence, page, policy, hasUserTurns } = source;
             const materialize = Effect.fn("ProjectionStore.materializeHistoryRows")(function* (
-              rows: ReadonlyArray<(typeof indexed)[number]>,
+              rows: ReadonlyArray<HistoryPageRow>,
             ) {
               if (rows.length === 0) return [];
               const sources = yield* encodeTimelineSources(
@@ -6895,12 +6929,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ? page.items.filter((row) => isConversationHistoryItem(row.item))
                 : page.items,
             );
-            const bounded = selectRecentTimelineWindow({ items, snapshotSequence, policy });
-            const requests =
-              workMode === "work"
-                ? []
-                : yield* materialize(missingInterruptRequests(indexed, bounded.items));
-            const pageItems = [...requests, ...bounded.items].map((row, position) => ({
+            const rebounded = selectRecentTimelineWindow({ items, snapshotSequence, policy });
+            const requests = yield* materialize(yield* source.interruptRequests(rebounded.items));
+            const pageItems = [...requests, ...rebounded.items].map((row, position) => ({
               ...row,
               position,
             }));
@@ -6944,8 +6975,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               snapshotSequence,
               items: returnedItems,
               checkpoints,
-              nextCursor: bounded.hasMoreHistory ? bounded.nextCursor : page.nextCursor,
-              hasMoreHistory: bounded.hasMoreHistory || page.hasMoreHistory,
+              nextCursor: rebounded.hasMoreHistory ? rebounded.nextCursor : page.nextCursor,
+              hasMoreHistory: rebounded.hasMoreHistory || page.hasMoreHistory,
             };
           }),
         )

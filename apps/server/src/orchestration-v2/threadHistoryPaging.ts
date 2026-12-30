@@ -190,12 +190,37 @@ export const DEFERRED_WORK_ITEM_TYPES = [
   "dynamic_tool",
 ] as const;
 
-function isDeferrableWorkItem(item: HistoryRow["item"]): boolean {
+export function isDeferrableWorkItem(item: HistoryRow["item"]): boolean {
   return (
     item.status === "completed" &&
     item.persistentOutput !== true &&
     DEFERRED_WORK_ITEM_TYPES.some((type) => type === item.type)
   );
+}
+
+/** The first row of a folded group of work, carrying the cursor of its last row and its size. */
+export function deferredWorkAnchor<Row extends HistoryRow>(
+  first: Row,
+  last: Pick<HistoryRow, "sourceThreadId" | "sourceItemId"> & { readonly ordinal: number },
+  itemCount: number,
+): Row {
+  return {
+    ...first,
+    item: {
+      ...first.item,
+      deferredWork: {
+        cursor: encodeThreadHistoryCursor({
+          snapshotSequence: 0,
+          sourceThreadId: last.sourceThreadId,
+          sourceItemId: last.sourceItemId,
+          position: last.ordinal,
+          inclusive: true,
+        }),
+        itemCount,
+        lastOrdinal: last.ordinal,
+      },
+    },
+  };
 }
 
 export function deferWorkHistoryRows<Row extends HistoryRow>(items: ReadonlyArray<Row>): Row[] {
@@ -231,25 +256,20 @@ export function deferWorkHistoryRows<Row extends HistoryRow>(items: ReadonlyArra
   for (const group of groups.values()) {
     if (group.length <= THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT) continue;
     const first = group[0]!;
-    const last = group.at(-1)!;
     for (const row of group.slice(1)) omitted.add(row);
-    anchors.set(first, {
-      ...first,
-      item: {
-        ...first.item,
-        deferredWork: {
-          cursor: encodeThreadHistoryCursor({
-            snapshotSequence: 0,
-            sourceThreadId: last.sourceThreadId,
-            sourceItemId: last.sourceItemId,
-            position: last.item.ordinal ?? last.position,
-            inclusive: true,
-          }),
-          itemCount: group.length,
-          lastOrdinal: last.item.ordinal ?? last.position,
+    const last = group.at(-1)!;
+    anchors.set(
+      first,
+      deferredWorkAnchor(
+        first,
+        {
+          sourceThreadId: last.sourceThreadId,
+          sourceItemId: last.sourceItemId,
+          ordinal: last.item.ordinal ?? last.position,
         },
-      },
-    });
+        group.length,
+      ),
+    );
   }
   return items.flatMap((row) => (omitted.has(row) ? [] : [anchors.get(row) ?? row]));
 }
