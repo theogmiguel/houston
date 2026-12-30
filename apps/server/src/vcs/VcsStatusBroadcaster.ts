@@ -31,6 +31,7 @@ import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { withSharedGitReads } from "./sharedGitReads.ts";
 
 const VCS_STATUS_REFRESH_FAILURE_BASE_DELAY = Duration.seconds(30);
 const VCS_STATUS_REFRESH_FAILURE_MAX_DELAY = Duration.minutes(15);
@@ -439,19 +440,17 @@ export const make = Effect.gen(function* () {
   const loadLocalStatus = Effect.fn("VcsStatusBroadcaster.loadLocalStatus")(function* (
     cwd: string,
   ) {
-    const local = yield* workflow.localStatus({ cwd });
+    const local = yield* workflow.localStatus({ cwd }).pipe(withSharedGitReads);
     return yield* updateCachedLocalStatus(cwd, local);
   });
 
   const getOrLoadLocalStatus = Effect.fn("VcsStatusBroadcaster.getOrLoadLocalStatus")(function* (
     cwd: string,
   ) {
+    // A cached status costs no git: a checkout is published by the refresh that follows it, and
+    // asking git for the branch on every subscription ran a process per open panel.
     const cached = yield* getCachedStatus(cwd);
-    if (cached?.local) {
-      const branch = yield* workflow.currentBranch(cwd);
-      if (branch === cached.local.value.refName) return cached.local.value;
-      return yield* refreshLocalStatusCore(cwd);
-    }
+    if (cached?.local) return cached.local.value;
     return yield* loadLocalStatus(cwd);
   });
 
@@ -499,18 +498,23 @@ export const make = Effect.gen(function* () {
     function* (cwd: string, options?: { readonly reuseConfigSnapshot?: boolean }) {
       const requestedAt = (localRefreshRequests.get(cwd) ?? 0) + 1;
       localRefreshRequests.set(cwd, requestedAt);
-      return yield* localRefreshLocks.withLock(
-        cwd,
-        Effect.gen(function* () {
-          const shared = localRefreshResults.get(cwd);
-          if (shared !== undefined && shared.startedAt >= requestedAt) return shared.local;
-          const startedAt = localRefreshRequests.get(cwd) ?? requestedAt;
-          yield* workflow.invalidateLocalStatus(cwd);
-          const local = yield* workflow.localStatus({ cwd }, options);
-          localRefreshResults.set(cwd, { startedAt, local });
-          return yield* updateCachedLocalStatus(cwd, local, { publish: true });
-        }),
-      );
+      return yield* localRefreshLocks
+        .withLock(
+          cwd,
+          Effect.gen(function* () {
+            const shared = localRefreshResults.get(cwd);
+            if (shared !== undefined && shared.startedAt >= requestedAt) return shared.local;
+            // Threads that end in the same instant ask before the first of them starts reading, and
+            // all of them are served by that one read.
+            yield* Effect.yieldNow;
+            const startedAt = localRefreshRequests.get(cwd) ?? requestedAt;
+            yield* workflow.invalidateLocalStatus(cwd);
+            const local = yield* workflow.localStatus({ cwd }, options);
+            localRefreshResults.set(cwd, { startedAt, local });
+            return yield* updateCachedLocalStatus(cwd, local, { publish: true });
+          }),
+        )
+        .pipe(withSharedGitReads);
     },
   );
 
@@ -578,7 +582,11 @@ export const make = Effect.gen(function* () {
       yield* workflow.pullCurrentBranch(cwd);
       yield* workflow.invalidateStatus(cwd);
       yield* refreshLocalStatusCore(cwd, { reuseConfigSnapshot: true });
-      const refreshedRemote = yield* readRemoteStatus(cwd, { refreshUpstream: false });
+      // Start a fresh shared-read scope after the pull so post-pull remote reads cannot reuse
+      // pre-pull divergence or HEAD identity even if another refresh is still in flight.
+      const refreshedRemote = yield* readRemoteStatus(cwd, { refreshUpstream: false }).pipe(
+        withSharedGitReads,
+      );
       yield* updateCachedRemoteStatus(cwd, refreshedRemote, { publish: true });
       return yield* getStatusParts(cwd);
     }).pipe(
@@ -609,7 +617,9 @@ export const make = Effect.gen(function* () {
     return yield* withRemoteWriteLock(
       cwd,
       Effect.gen(function* () {
-        const remoteRead = yield* readRemoteStatus(cwd, options);
+        const remoteRead = yield* readRemoteStatus(cwd, options).pipe(withSharedGitReads);
+        // Run auto-pull outside the pre-pull shared-read scope so pullCurrentBranch runs unshared
+        // and post-pull reads never reuse pre-pull state.
         const pulled =
           options?.refreshUpstream === false
             ? null
@@ -664,12 +674,24 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const pullRequestRefreshRequests = new Map<string, number>();
+  const pullRequestRefreshResults = new Map<
+    string,
+    { readonly startedAt: number; readonly remote: VcsStatusRemoteResult | null }
+  >();
   const refreshPullRequestStatus: VcsStatusBroadcaster["Service"]["refreshPullRequestStatus"] =
     Effect.fn("VcsStatusBroadcaster.refreshPullRequestStatus")(function* (rawCwd) {
       const cwd = yield* withFileSystem(normalizeCwd(rawCwd));
+      const requestedAt = (pullRequestRefreshRequests.get(cwd) ?? 0) + 1;
+      pullRequestRefreshRequests.set(cwd, requestedAt);
       return yield* withRemoteWriteLock(
         cwd,
         Effect.gen(function* () {
+          // As with the local read, a refresh that began after a request serves it.
+          const shared = pullRequestRefreshResults.get(cwd);
+          if (shared !== undefined && shared.startedAt >= requestedAt) return shared.remote;
+          yield* Effect.yieldNow;
+          const startedAt = pullRequestRefreshRequests.get(cwd) ?? requestedAt;
           const cached = yield* getCachedStatus(cwd);
           if (!cached?.local || cached.remote?.value === null) return null;
           // Turn completion must update divergence even when background polling is paused.
@@ -677,8 +699,10 @@ export const make = Effect.gen(function* () {
             refreshUpstream: false,
             refreshMissingPullRequest: true,
           });
-          return yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
-        }),
+          const remote = yield* updateCachedRemoteStatus(cwd, remoteRead, { publish: true });
+          pullRequestRefreshResults.set(cwd, { startedAt, remote });
+          return remote;
+        }).pipe(withSharedGitReads),
       );
     });
 
