@@ -28,6 +28,7 @@ import {
 import { waitForHttpReady as waitForHttpReadyShared } from "@houston-app/shared/httpReadiness";
 
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import { markStartupOnce } from "../app/DesktopStartupTrace.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
 
@@ -1051,6 +1052,9 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           onDesktopTelemetryControl: (message) =>
             desktopTelemetryPublisher.handleControlForSource(spec.id, message),
           onStarted: Effect.fn("desktop.backendInstance.onStarted")(function* (pid) {
+            if (spec.id === PRIMARY_INSTANCE_ID) {
+              markStartupOnce("server.spawn", { pid: Number(pid) });
+            }
             yield* updateActiveRun(runId, (run) => ({
               ...run,
               pid: Option.some(pid),

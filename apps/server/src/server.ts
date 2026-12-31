@@ -30,8 +30,10 @@ import { withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
 import {
   guardHttpResponseWriteErrors,
+  observeFirstHttpAnswer,
   rejectRequestsUntilServing,
 } from "./httpResponseErrorGuard.ts";
+import { markServerStartupOnce } from "./startupTrace.ts";
 import { fixPath } from "./os-jank.ts";
 import * as Ws from "./ws.ts";
 import * as AgentScopeLive from "./process/agentScope.ts";
@@ -362,8 +364,9 @@ const layerHttpServer = Layer.unwrap(
     yield* ManagedLimits.closeTailscaleServeTo(policy, { host: bindHost, port: config.port });
     return NodeHttpServer.layer(
       () => {
-        const server = rejectRequestsUntilServing(
-          guardHttpResponseWriteErrors(NodeHttp.createServer()),
+        const server = observeFirstHttpAnswer(
+          rejectRequestsUntilServing(guardHttpResponseWriteErrors(NodeHttp.createServer())),
+          () => markServerStartupOnce("server.http.firstAnswer"),
         );
         if (config.privateNetworkOnly) {
           const logRejectedConnection = makePrivateNetworkRejectionLogger();

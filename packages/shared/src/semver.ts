@@ -140,7 +140,7 @@ export function compareSemverVersions(left: string, right: string): number {
   return 0;
 }
 
-/** Keep plain JavaScript: SSH startup stringifies this for remote Node versions without known TS support. */
+/** Plain JavaScript range matcher kept in parity with the SSH remote Node engine check script. */
 export const satisfiesSemverRange: (rawVersion: string, range: string) => boolean =
   function satisfiesSemverRange(rawVersion, range) {
     const normalizedVersion = String(rawVersion).trim().replace(/^v/, "");
