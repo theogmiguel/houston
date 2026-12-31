@@ -91,11 +91,15 @@ export default mergeConfig(
       plugins: [keepLicenceComments()],
       outputOptions: {
         // V8 keeps each loaded script's source in memory, at two bytes per character once a file
-        // holds one outside Latin-1. Names stay as written so stack traces remain readable.
+        // holds one outside Latin-1. Keep function and class names so stack traces remain readable.
         charset: "ascii",
         // Licence notices stay in the bundle: the server archive ships no other copy of them.
         comments: { legal: true, annotation: false, jsdoc: false },
-        minify: { compress: false, mangle: false, codegen: { removeWhitespace: true } },
+        minify: {
+          compress: { keepNames: { function: true, class: true } },
+          mangle: { keepNames: { function: true, class: true } },
+          codegen: { removeWhitespace: true, asciiOnly: true },
+        },
         // TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
         // SEA can only resolve built-ins; keep dynamic imports inside its one module.
         ...(packExecutable ? { codeSplitting: false } : {}),

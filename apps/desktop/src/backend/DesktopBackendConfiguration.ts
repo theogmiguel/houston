@@ -20,6 +20,7 @@ import * as DesktopBootstrapSecret from "./DesktopBootstrapSecret.ts";
 import { launcherEnvPatch, scrubLauncherEnv } from "./DesktopEnvHygiene.ts";
 import * as DesktopCliShim from "../app/DesktopCliShim.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import { markStartupOnce } from "../app/DesktopStartupTrace.ts";
 import { resolveDesktopBaseDir } from "../app/DesktopStatePaths.ts";
 import * as DesktopServerExposure from "./DesktopServerExposure.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
@@ -644,6 +645,7 @@ export const make = Effect.gen(function* () {
   // One secret per base directory so a restarted app reuses the running server's key.
   const getOrCreateBootstrapSecret = Effect.gen(function* () {
     const value = yield* secretStore.resolve;
+    markStartupOnce("bootstrap-secret.read");
     yield* Option.match(value.warning, {
       onNone: () => Effect.void,
       onSome: (warning) => Effect.logWarning(warning),

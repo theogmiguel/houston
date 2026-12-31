@@ -5,17 +5,20 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-const directory = process.env.HOUSTON_STARTUP_PROFILE_DIR?.trim();
-const traceDirectory = directory !== undefined && directory.length > 0 ? directory : undefined;
+function resolveTraceDirectory(): string | undefined {
+  const directory = process.env.HOUSTON_STARTUP_PROFILE_DIR?.trim();
+  return directory !== undefined && directory.length > 0 ? directory : undefined;
+}
 
-export const startupTraceEnabled = traceDirectory !== undefined;
-const traceFile =
-  traceDirectory === undefined
-    ? undefined
-    : NodePath.join(traceDirectory, `desktop-${process.pid}.jsonl`);
+export const startupTraceEnabled = resolveTraceDirectory() !== undefined;
+
+let lastTraceDirectory: string | undefined;
+const seenMarks = new Set<string>();
 
 export function markStartup(name: string, detail?: Record<string, unknown>): void {
-  if (!startupTraceEnabled || traceDirectory === undefined || traceFile === undefined) return;
+  const traceDirectory = resolveTraceDirectory();
+  if (traceDirectory === undefined) return;
+  const traceFile = NodePath.join(traceDirectory, `desktop-${process.pid}.jsonl`);
   try {
     NodeFS.mkdirSync(traceDirectory, { recursive: true });
     NodeFS.appendFileSync(
@@ -30,6 +33,18 @@ export function markStartup(name: string, detail?: Record<string, unknown>): voi
   } catch {
     // Best effort: a failed profile write is not a startup failure.
   }
+}
+
+export function markStartupOnce(name: string, detail?: Record<string, unknown>): void {
+  const traceDirectory = resolveTraceDirectory();
+  if (traceDirectory === undefined) return;
+  if (traceDirectory !== lastTraceDirectory) {
+    lastTraceDirectory = traceDirectory;
+    seenMarks.clear();
+  }
+  if (seenMarks.has(name)) return;
+  seenMarks.add(name);
+  markStartup(name, detail);
 }
 
 /** Renderer absolute epoch for a `performance` entry relative to that renderer's origin. */

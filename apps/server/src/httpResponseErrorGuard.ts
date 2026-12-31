@@ -49,3 +49,55 @@ export function rejectRequestsUntilServing<T extends NodeHttp.Server>(server: T)
   });
   return server;
 }
+
+/**
+ * Invokes `onFirstAnswer` once when the first HTTP response finishes after a downstream
+ * `request` or `checkContinue` listener attaches (such as `NodeHttpServer`'s listeners).
+ * Install after `rejectRequestsUntilServing` so it does not trigger the handoff early.
+ */
+export function observeFirstHttpAnswer<T extends NodeHttp.Server>(
+  server: T,
+  onFirstAnswer: () => void,
+): T {
+  let answered = false;
+  let observingRequest = false;
+  let observingCheckContinue = false;
+
+  const detach = () => {
+    server.off("newListener", onNewListener);
+    if (observingRequest) {
+      observingRequest = false;
+      server.off("request", onResponse);
+    }
+    if (observingCheckContinue) {
+      observingCheckContinue = false;
+      server.off("checkContinue", onResponse);
+    }
+  };
+
+  const onResponse = (_request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
+    response.once("finish", () => {
+      if (answered) return;
+      answered = true;
+      detach();
+      onFirstAnswer();
+    });
+  };
+
+  function onNewListener(event: string | symbol, listener: (...args: Array<unknown>) => void) {
+    if (answered || listener === onResponse) return;
+    if (event === "request" && !observingRequest) {
+      observingRequest = true;
+      server.on("request", onResponse);
+    } else if (event === "checkContinue" && !observingCheckContinue) {
+      observingCheckContinue = true;
+      server.on("checkContinue", onResponse);
+    }
+    if (observingRequest && observingCheckContinue) {
+      server.off("newListener", onNewListener);
+    }
+  }
+
+  server.on("newListener", onNewListener);
+  return server;
+}

@@ -1,7 +1,11 @@
+// @effect-diagnostics nodeBuiltinImport:off - verifies the generated remote Node script by running node.
+import * as NodeChildProcess from "node:child_process";
+
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@houston-app/shared/Net";
+import { satisfiesSemverRange } from "@houston-app/shared/semver";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -651,6 +655,164 @@ describe("ssh port forwarding", () => {
       }).pipe(Effect.provide(layer), Effect.scoped);
     }),
   );
+
+  it("builds a self-contained remote Node engine check script that validates versions in node", () => {
+    const envScript = SshTunnel.buildRemoteNodeEnvScript({ nodeEngineRange: ">=20.19" });
+    const match = envScript.match(
+      /node - "\$HOUSTON_NODE_ENGINE_RANGE" <<'NODE'\r?\n([\s\S]*?)\r?\nNODE/,
+    );
+    assert.isNotNull(match);
+    const checkScript = match![1]!;
+    const runWithVersion = (version: string, range: string) =>
+      NodeChildProcess.spawnSync(process.execPath, ["-", range], {
+        input: `Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(version)}, configurable: true });\n${checkScript}`,
+        encoding: "utf8",
+      });
+
+    const passing = runWithVersion("v20.19.0", ">=20.19");
+    assert.strictEqual(passing.status, 0);
+    assert.strictEqual(passing.stderr, "");
+
+    const failing = runWithVersion("v18.0.0", ">=20.19");
+    assert.strictEqual(failing.status, 1);
+    assert.strictEqual(
+      failing.stderr,
+      "Remote node v18.0.0 does not satisfy required range >=20.19.\n",
+    );
+  });
+
+  it("matches satisfiesSemverRange across the range matrix in the embedded remote Node check script", () => {
+    const envScript = SshTunnel.buildRemoteNodeEnvScript({ nodeEngineRange: ">=20.19" });
+    const match = envScript.match(
+      /node - "\$HOUSTON_NODE_ENGINE_RANGE" <<'NODE'\r?\n([\s\S]*?)\r?\nNODE/,
+    );
+    assert.isNotNull(match);
+    const checkScript = match![1]!;
+
+    const versions = [
+      "0.0.3",
+      "0.0.4",
+      "0.2.3",
+      "0.2.9",
+      "0.3.0",
+      "18.0.0",
+      "v18.0.0",
+      "20",
+      "20.19",
+      "20.19.0",
+      "v20.19.0",
+      "20.19.0-rc.1",
+      "v22.15.9",
+      "22.16.0",
+      "23.10.9",
+      "23.11.1",
+      "24.9.9",
+      "24.10.0",
+      "v24.10.0-nightly.1",
+      "24.22.0",
+      "26.12.1",
+      "20.19.0+build.1",
+      "invalid",
+      "v",
+      "",
+    ];
+    const ranges = [
+      ">=20.19",
+      ">=24.10.0",
+      ">20.19.0",
+      ">24.9.9",
+      "<=20.19.0",
+      "<=22.16",
+      "<20.19.0",
+      "<24.10",
+      "^22.16",
+      "^0.2.3",
+      "^0.0.3",
+      "~20.19",
+      "~20.19.0",
+      "^22.16 || ^23.11 || >=24.10",
+      ">=18 <19 || >=24.10",
+      ">=20 <23",
+      ">=24.0 <24.10",
+      ">20.18.0 <=20.19.0",
+      "20.19.0",
+      "=20.19.0",
+      "v20.19.0",
+      "",
+      "   ",
+      "||",
+      "not-a-range",
+      ">=abc",
+    ];
+    const cases = versions.flatMap((version) => ranges.map((range) => ({ version, range })));
+
+    const runner = `
+      const fs = require("node:fs");
+      const vm = require("node:vm");
+      const { script, cases } = JSON.parse(fs.readFileSync(0, "utf8"));
+      const compiled = new vm.Script(script);
+      const exitSentinel = Symbol("exit");
+      const results = cases.map(({ version, range }) => {
+        let exitCode = 0;
+        let stderr = "";
+        const fakeProcess = {
+          argv: ["node", "-", range],
+          versions: { node: version },
+          version,
+          stderr: {
+            write(chunk) {
+              stderr += String(chunk);
+              return true;
+            },
+          },
+          exit(code) {
+            exitCode = code ?? 0;
+            throw exitSentinel;
+          },
+        };
+        try {
+          compiled.runInNewContext({ process: fakeProcess });
+        } catch (error) {
+          if (error !== exitSentinel) throw error;
+        }
+        return { exitCode, stderr };
+      });
+      process.stdout.write(JSON.stringify(results));
+    `;
+    const run = NodeChildProcess.spawnSync(process.execPath, ["-e", runner], {
+      input: JSON.stringify({ script: checkScript, cases }),
+      encoding: "utf8",
+    });
+    assert.strictEqual(run.status, 0, run.stderr);
+    const results = JSON.parse(run.stdout) as ReadonlyArray<{
+      readonly exitCode: number;
+      readonly stderr: string;
+    }>;
+    assert.strictEqual(results.length, cases.length);
+
+    let passCount = 0;
+    let failCount = 0;
+    for (let index = 0; index < cases.length; index += 1) {
+      const { version, range } = cases[index]!;
+      const result = results[index]!;
+      const expected = satisfiesSemverRange(version, range);
+      if (expected) {
+        passCount += 1;
+        assert.strictEqual(result.exitCode, 0, `expected pass for ${version} vs ${range}`);
+        assert.strictEqual(result.stderr, "", `expected empty stderr for ${version} vs ${range}`);
+      } else {
+        failCount += 1;
+        assert.strictEqual(result.exitCode, 1, `expected fail for ${version} vs ${range}`);
+        assert.strictEqual(
+          result.stderr,
+          `Remote node ${version} does not satisfy required range ${range}.\n`,
+          `unexpected stderr for ${version} vs ${range}`,
+        );
+      }
+    }
+    assert.isAbove(passCount, 0);
+    assert.isAbove(failCount, 0);
+  });
 
   it("recognizes the ssh bind failure that makes another port worth trying", () => {
     assert.isTrue(

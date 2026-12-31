@@ -6,6 +6,7 @@
  */
 import { isEntrypoint } from "./entrypoint.ts";
 import { enableCliCompileCache } from "./cliCompileCache.ts";
+import { markServerStartupOnce } from "./startupTrace.ts";
 
 if (
   isEntrypoint({
@@ -55,7 +56,9 @@ if (
       const importStart = performance.now();
       const { runCli } = await import("./binCli.ts");
       if (process.env.HOUSTON_STARTUP_PROFILE_DIR) {
+        const durationMs = performance.now() - importStart;
         performance.measure("server.import.binCli", { start: importStart });
+        markServerStartupOnce("server.import.binCli", { durationMs });
       }
       runCli();
     }
