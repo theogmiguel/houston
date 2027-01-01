@@ -95,6 +95,10 @@ interface DebUpdaterInternals {
 // refused. electron-updater's apt-get fallback would only ask for the password a second time.
 const PKEXEC_AUTHORIZATION_EXIT_CODES: ReadonlySet<number> = new Set([126, 127]);
 
+// pkexec visits every descriptor below the soft limit; an inherited limit near 1e9 stalls it for
+// minutes. The shell lowers only a higher limit, and installs anyway if it cannot.
+const LIMIT_INSTALL_OPEN_FILES = '[ "$(ulimit -n)" -le 1024 ] 2>/dev/null || ulimit -S -n 1024;';
+
 const isPkexecAuthorizationExit = (command: string, exitCode: number | null): boolean =>
   command === "pkexec" && exitCode !== null && PKEXEC_AUTHORIZATION_EXIT_CODES.has(exitCode);
 
@@ -170,7 +174,7 @@ const runWithSudoInBackground = (
   const { cmd, args } = resolved;
   updater._logger.info(`Executing: ${cmd} with args: ${args}`);
   return new Promise<void>((resolve, reject) => {
-    const child = NodeChildProcess.spawn(cmd, args, {
+    const child = NodeChildProcess.spawn(`${LIMIT_INSTALL_OPEN_FILES} ${cmd}`, args, {
       env: { ...process.env, PATH: updater.sanitizeEnvPath(process.env.PATH ?? "") },
       shell: true,
       stdio: ["ignore", "ignore", "pipe"],
