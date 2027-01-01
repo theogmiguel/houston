@@ -12608,13 +12608,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             }),
             driver: adapter.driver,
             providerInstanceId: state.run.providerInstanceId,
-            providerSessionId:
-              state.providerThread.providerSessionId ??
-              (yield* providerSessionIdFor({
-                adapter,
-                providerInstanceId: state.run.providerInstanceId,
-                threadId: command.threadId,
-              }).pipe(mapDispatchError(command))),
+            // Never the old thread's id: a one-thread-per-session provider would keep the
+            // conversation the fresh run left. A multi-thread provider gets its shared id.
+            providerSessionId: yield* providerSessionIdFor({
+              adapter,
+              providerInstanceId: state.run.providerInstanceId,
+              threadId: command.threadId,
+            }).pipe(mapDispatchError(command)),
             appThreadId: command.threadId,
             ownerNodeId: null,
             nativeThreadRef: null,

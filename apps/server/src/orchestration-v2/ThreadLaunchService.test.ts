@@ -1409,6 +1409,108 @@ it.effect("a held deferred run overtaken by a fresh send prepares on the fresh t
   }).pipe(Effect.provide(harness.layer));
 });
 
+// A retried preparation can start after a fresh send on another provider moved the context
+// boundary. Claude hosts one native thread per session, so reusing the session of the old
+// provider thread would keep the old conversation alive.
+it.effect("a run prepared across a fresh-context boundary gets its own provider session", () => {
+  const harness = makeHarness({ adapters: [adapter, claudeAdapter] });
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const threadId = ThreadId.make("thread:fresh-retry:one-session");
+    yield* threads.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create:fresh-retry"),
+      threadId,
+      projectId,
+      title: "Retried preparation",
+      modelSelection: claudeModelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:fresh-retry:first"),
+      threadId,
+      messageId: MessageId.make("message:fresh-retry:first"),
+      text: "Build the feature",
+      attachments: [],
+      dispatchMode: { type: "defer_start", workspaceStrategy: { type: "root" } },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const preparing = yield* threads.getThreadProjection(threadId);
+    const oldRun = preparing.runs[0]!;
+    const oldThread = preparing.providerThreads.find(
+      (candidate) => candidate.id === oldRun.providerThreadId,
+    )!;
+    assert.isNotNull(oldThread.providerSessionId);
+
+    yield* threads.dispatch({
+      type: "prepared-run.fail",
+      commandId: CommandId.make("fail:fresh-retry"),
+      threadId,
+      runId: oldRun.id,
+      failure: {
+        class: "validation_error",
+        message: "setup failed",
+        code: null,
+        retryable: false,
+      },
+    });
+    yield* threads.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("send:fresh-retry:fresh"),
+      threadId,
+      messageId: MessageId.make("message:fresh-retry:fresh"),
+      text: "Start over",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      deliveryIntent: "auto",
+      freshContext: true,
+      modelSelection,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const freshRun = (yield* threads.getThreadProjection(threadId)).runs.find(
+      (run) => run.freshContext === true,
+    )!;
+    assert.equal(freshRun.status, "starting");
+    yield* threads.dispatch({
+      type: "run.interrupt",
+      commandId: CommandId.make("interrupt:fresh-retry"),
+      threadId,
+      runId: freshRun.id,
+    });
+
+    yield* threads.dispatch({
+      type: "prepared-run.retry",
+      commandId: CommandId.make("retry:fresh-retry"),
+      threadId,
+      runId: oldRun.id,
+    });
+    yield* threads.dispatch({
+      type: "prepared-run.release",
+      commandId: CommandId.make("release:fresh-retry"),
+      threadId,
+      runId: oldRun.id,
+    });
+
+    const released = yield* threads.getThreadProjection(threadId);
+    const retried = released.runs.find((run) => run.id === oldRun.id)!;
+    assert.equal(retried.status, "starting");
+    const newThread = released.providerThreads.find(
+      (candidate) => candidate.id === retried.providerThreadId,
+    )!;
+    assert.notEqual(newThread.id, oldThread.id);
+    assert.isNotNull(newThread.providerSessionId);
+    assert.notEqual(newThread.providerSessionId, oldThread.providerSessionId);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("a discarded held child never prepares a workspace", () => {
   const harness = makeHarness({
     serverSettings: { snoozeLimitedThreads: true, holdUnlimitedThreads: true },
