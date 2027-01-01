@@ -65,4 +65,5 @@ is sent until you send that message.
 
 When a merge, rebase or cherry-pick stops part-way, Changes shows a banner naming the
 operation and its conflicted files. **Resolve with agent** opens a thread with the conflict
-brief; the banner leaves once Git no longer reports the operation.
+brief; the banner leaves once Git no longer reports the operation. Committing is refused while
+a conflicted file still holds conflict markers, and the message names the files.
