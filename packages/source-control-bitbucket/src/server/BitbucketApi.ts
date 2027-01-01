@@ -831,6 +831,22 @@ export const make = Effect.gen(function* () {
 
   const notFound = makeBitbucketNotFoundMemory();
 
+  // Repositories that answered a read sent without a credential, and one turn each to ask.
+  const readable = new Set<string>();
+  const asking = new Map<string, Semaphore.Semaphore>();
+  const repositoriesUrl = apiUrl("/repositories/");
+
+  /** The repository a URL reads inside of; null for the repository itself and anything else. */
+  const repositoryAround = (url: string): string | null => {
+    if (!url.startsWith(repositoriesUrl)) return null;
+    const path = url.slice(repositoriesUrl.length).split(QUERY_OR_FRAGMENT, 1)[0] ?? "";
+    const [workspace, repoSlug, resource] = path.split("/");
+    // Bitbucket ignores case here, and a remote and a link may not agree on it.
+    return resource === undefined
+      ? null
+      : `${repositoriesUrl}${`${workspace}/${repoSlug}`.toLowerCase()}`;
+  };
+
   /**
    * A read Bitbucket answered 404 is not sent again until its wait passes, the credential
    * changes, or a write succeeds. A user waiting on the answer still asks the host, and a good
@@ -869,7 +885,11 @@ export const make = Effect.gen(function* () {
         error._tag === "BitbucketResponseError" && error.status === 404
           ? Clock.currentTimeMillis.pipe(
               Effect.tap((now) =>
-                Effect.sync(() => notFound.record(signature, path, now, input.credential === null)),
+                Effect.sync(() => {
+                  notFound.record(signature, path, now, input.credential === null);
+                  // The repository may have turned private, so ask about it again.
+                  if (input.credential === null) readable.delete(repositoryAround(path) ?? "");
+                }),
               ),
             )
           : Effect.void,
@@ -895,6 +915,19 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  const refuseWhileHeld = Effect.fnUntraced(function* (operation: BitbucketApiOperation) {
+    const now = yield* Clock.currentTimeMillis;
+    if (anonymousHold.retryAt > now) {
+      return yield* new BitbucketResponseError({
+        operation,
+        status: 429,
+        responseBodyLength: 0,
+        retryAt: anonymousHold.retryAt,
+        anonymous: true,
+      });
+    }
+  });
+
   /**
    * Every request waits for one of the shared slots and honors the pause a 429 starts for the
    * host, so queued lookups do not each spend a 429. A background read fails while paused; a write
@@ -911,23 +944,17 @@ export const make = Effect.gen(function* () {
     // A local settings read, not a host call: it stays outside the request timeout, which
     // bounds only the request itself.
     const credential = yield* currentCredential;
-    if (!interactive && method === "GET" && credential === null) {
-      const now = yield* Clock.currentTimeMillis;
-      if (anonymousHold.retryAt > now) {
-        return yield* new BitbucketResponseError({
-          operation,
-          status: 429,
-          responseBodyLength: 0,
-          retryAt: anonymousHold.retryAt,
-          anonymous: true,
-        });
-      }
-    }
-    // Before the wait, a paused host fails at once; again with the slot held, since a pause can
-    // start while a read queues.
+    const heldCheck =
+      !interactive && method === "GET" && credential === null
+        ? refuseWhileHeld(operation)
+        : Effect.void;
+    // Before the wait, a paused host fails at once; again with the slot held, since a pause or a
+    // hold can start while a read queues.
+    yield* heldCheck;
     yield* limits.check(rateLimitKey, options);
     return yield* slots.withPermit(
-      limits.check(rateLimitKey, options).pipe(
+      heldCheck.pipe(
+        Effect.andThen(limits.check(rateLimitKey, options)),
         Effect.flatMap((lease) =>
           use(credential).pipe(
             Effect.tap(() =>
@@ -979,23 +1006,27 @@ export const make = Effect.gen(function* () {
     request: HttpClientRequest.HttpClientRequest,
     schema: S,
   ): Effect.Effect<S["Type"], BitbucketApiError, S["DecodingServices"]> =>
-    throttled(request.method, operation, (credential) => {
-      const authed = authorize(credential, request.pipe(HttpClientRequest.acceptJson));
-      return remembering(
-        { method: request.method, url: request.url, operation, credential },
-        httpClient.execute(authed.request).pipe(
-          Effect.mapError((cause) => new BitbucketRequestError({ operation, cause })),
-          Effect.flatMap((response) =>
-            decodeResponse(operation, schema, response, authed.anonymous),
-          ),
-        ),
-      ).pipe(
-        Effect.timeout(BITBUCKET_API_REQUEST_TIMEOUT),
-        Effect.catchTags({
-          TimeoutError: (cause) => Effect.fail(new BitbucketRequestError({ operation, cause })),
+    askRepositoryFirst(request.method, request.url).pipe(
+      Effect.andThen(
+        throttled(request.method, operation, (credential) => {
+          const authed = authorize(credential, request.pipe(HttpClientRequest.acceptJson));
+          return remembering(
+            { method: request.method, url: request.url, operation, credential },
+            httpClient.execute(authed.request).pipe(
+              Effect.mapError((cause) => new BitbucketRequestError({ operation, cause })),
+              Effect.flatMap((response) =>
+                decodeResponse(operation, schema, response, authed.anonymous),
+              ),
+            ),
+          ).pipe(
+            Effect.timeout(BITBUCKET_API_REQUEST_TIMEOUT),
+            Effect.catchTags({
+              TimeoutError: (cause) => Effect.fail(new BitbucketRequestError({ operation, cause })),
+            }),
+          );
         }),
-      );
-    });
+      ),
+    );
 
   const resolveRepository = Effect.fn("BitbucketApi.resolveRepository")(function* (input: {
     readonly cwd: string;
@@ -1340,7 +1371,7 @@ export const make = Effect.gen(function* () {
     RequestResolver.setDelay(BACKGROUND_BRANCH_LOOKUP_BATCH_WINDOW),
   );
 
-  const request: BitbucketApi["Service"]["request"] = (input) =>
+  const sendRequest: BitbucketApi["Service"]["request"] = (input) =>
     throttled(input.method, "request", (credential) =>
       remembering(
         {
@@ -1385,6 +1416,33 @@ export const make = Effect.gen(function* () {
             Effect.fail(new BitbucketRequestError({ operation: "request", cause })),
         }),
       ),
+    );
+
+  /**
+   * Without a credential a private repository answers 404 to everything in it. So a read inside
+   * one first asks about the repository, one caller at a time: its refusal is held by the 404
+   * memory and answers every pull request and branch lookup there until the wait passes.
+   */
+  const askRepositoryFirst = Effect.fnUntraced(function* (method: string, url: string) {
+    const repository = method === "GET" ? repositoryAround(url) : null;
+    if (repository === null || readable.has(repository)) return;
+    if ((yield* currentCredential) !== null) return;
+    const turn = asking.get(repository) ?? Semaphore.makeUnsafe(1);
+    asking.set(repository, turn);
+    yield* turn.withPermit(
+      Effect.suspend(() =>
+        readable.has(repository)
+          ? Effect.void
+          : sendRequest({ method: "GET", url: repository }).pipe(
+              Effect.tap(() => Effect.sync(() => readable.add(repository))),
+            ),
+      ),
+    );
+  });
+
+  const request: BitbucketApi["Service"]["request"] = (input) =>
+    askRepositoryFirst(input.method, trustedUrl(input.url) ?? input.url).pipe(
+      Effect.andThen(sendRequest(input)),
     );
 
   return BitbucketApi.of({
