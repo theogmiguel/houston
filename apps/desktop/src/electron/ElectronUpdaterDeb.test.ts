@@ -8,6 +8,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { autoUpdater, DebUpdater } from "electron-updater";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import { vi } from "vite-plus/test";
 
@@ -92,6 +93,22 @@ const fakeDebInstall = (tools: {
     });
     return { dir, debPath };
   });
+
+/** Sets this process's soft open-file limit, which the install commands inherit, then restores it. */
+const withSoftOpenFileLimit = (limit: number) => {
+  const prlimit = (...args: Array<string>) =>
+    NodeChildProcess.execFileSync("prlimit", [`--pid=${process.pid}`, ...args], {
+      encoding: "utf8",
+    });
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      const previous = prlimit("--nofile", "--noheadings", "--output=SOFT").trim();
+      prlimit(`--nofile=${limit}:`);
+      return previous;
+    }),
+    (previous) => Effect.sync(() => prlimit(`--nofile=${previous}:`)),
+  );
+};
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
   "ElectronUpdater .deb install",
@@ -274,6 +291,39 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
         assert.include(String((error.cause as Error).message), "no polkit authentication agent");
         assert.include(String((error.cause as Error).message), "No authentication agent found");
       }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
+    );
+
+    // pkexec visits every descriptor below the soft limit. Setting the inherited one here keeps
+    // the assertion meaningful on a machine whose own limit is already 1024.
+    it.live.each([
+      { inherited: 4096, expected: 1024 },
+      { inherited: 512, expected: 512 },
+    ])(
+      "runs both install commands with $expected open files when $inherited are inherited",
+      ({ inherited, expected }) =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { dir } = yield* fakeDebInstall({
+            pkexec:
+              'ulimit -Sn >> "$(dirname "$0")/../limits"\n[ "$1" = --disable-internal-agent ] && shift\nexec "$@"',
+            dpkg: () =>
+              'echo "dpkg: dependency problems prevent configuration of houston:" >&2\nexit 1',
+            aptGet: () => "exit 0",
+          });
+          yield* withSoftOpenFileLimit(inherited);
+          const quit = yield* Deferred.make<void>();
+          electronApp.onQuit = () => Deferred.doneUnsafe(quit, Effect.void);
+
+          const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
+          yield* electronUpdater.quitAndInstall({ isSilent: true, isForceRunAfter: true });
+          yield* Deferred.await(quit);
+
+          assert.strictEqual(
+            yield* fileSystem.readFileString(path.join(dir, "limits")),
+            `${expected}\n${expected}\n`,
+          );
+        }).pipe(Effect.provide([ElectronUpdater.layer, NodeServices.layer])),
     );
   },
 );
