@@ -76,6 +76,8 @@ export interface EventLoopReadings {
   readonly sqlite?: StatementTimings | undefined;
   /** The child process whose launch held the main thread longest in the same window. */
   readonly slowestSpawn?: SpawnTiming | undefined;
+  /** Every child process launched in the same window, absent when there was none. */
+  readonly spawnTotals?: SpawnTotals | undefined;
 }
 
 export type SpawnLabel = "claude" | "git" | "env" | "shell" | "other";
@@ -83,6 +85,12 @@ export type SpawnLabel = "claude" | "git" | "env" | "shell" | "other";
 export interface SpawnTiming {
   readonly label: SpawnLabel;
   readonly durationMs: number;
+}
+
+export interface SpawnTotals {
+  readonly count: number;
+  /** Synchronous launch time of all of them. */
+  readonly totalMs: number;
 }
 
 const SHELLS: ReadonlySet<string> = new Set([
@@ -113,6 +121,8 @@ const watchSpawns = Effect.acquireRelease(
   Effect.sync(() => {
     let current: { readonly label: SpawnLabel; readonly startedAt: number } | undefined;
     let slowest: SpawnTiming | undefined;
+    let count = 0;
+    let totalMs = 0;
     const onStart = (message: unknown) => {
       const file = (message as { options?: { file?: unknown } }).options?.file;
       current = {
@@ -124,6 +134,8 @@ const watchSpawns = Effect.acquireRelease(
     const onDone = () => {
       if (current === undefined) return;
       const durationMs = NodePerfHooks.performance.now() - current.startedAt;
+      count += 1;
+      totalMs += durationMs;
       if (slowest === undefined || durationMs > slowest.durationMs) {
         slowest = { label: current.label, durationMs };
       }
@@ -139,8 +151,13 @@ const watchSpawns = Effect.acquireRelease(
     }
     return {
       take: () => {
-        const taken = slowest;
+        const taken = {
+          slowestSpawn: slowest,
+          spawnTotals: count === 0 ? undefined : { count, totalMs },
+        };
         slowest = undefined;
+        count = 0;
+        totalMs = 0;
         return taken;
       },
       unsubscribe: () => {
@@ -235,7 +252,7 @@ export const makeNodeSampler = Effect.gen(function* () {
       loadAverage: NodeOS.loadavg()[0] || undefined,
       cpuCount: NodeOS.availableParallelism(),
       sqlite: takeStatementTimings(),
-      slowestSpawn: spawns.take(),
+      ...spawns.take(),
     };
     histogram.reset();
     elu = nextElu;
@@ -290,10 +307,18 @@ const sqliteFields = (window: StatementTimings | undefined) => {
   };
 };
 
-const spawnFields = (spawn: SpawnTiming | undefined) =>
-  spawn === undefined
+// The total shows a run of short launches that no single one would.
+const spawnFields = ({ slowestSpawn, spawnTotals }: EventLoopReadings) => ({
+  ...(spawnTotals === undefined
     ? {}
-    : { spawnSlowestMs: Math.round(spawn.durationMs), spawnSlowestLabel: spawn.label };
+    : { spawnCount: spawnTotals.count, spawnTotalMs: Math.round(spawnTotals.totalMs) }),
+  ...(slowestSpawn === undefined
+    ? {}
+    : {
+        spawnSlowestMs: Math.round(slowestSpawn.durationMs),
+        spawnSlowestLabel: slowestSpawn.label,
+      }),
+});
 
 const encodeStallLine = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
@@ -382,7 +407,7 @@ export const layerWith = (
             time: detectedAt,
             ...attributes,
             ...sqliteFields(readings.sqlite),
-            ...spawnFields(readings.slowestSpawn),
+            ...spawnFields(readings),
           }).pipe(
             Effect.flatMap((line) => Effect.try(() => stallSink.write(`${line}\n`))),
             Effect.catch(() =>
