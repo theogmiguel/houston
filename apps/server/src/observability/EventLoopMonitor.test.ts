@@ -255,6 +255,42 @@ describe("EventLoopMonitor", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("counts the window's spawns and sums their time, starting over at each sample", () =>
+    Effect.gen(function* () {
+      const sample = yield* EventLoopMonitor.makeNodeSampler;
+      assert.isUndefined((yield* sample).spawnTotals);
+      publishSpawn("/usr/bin/git", 10);
+      publishSpawn("/usr/local/bin/claude", 30, "error");
+      publishSpawn("/bin/sh", 10);
+      const { spawnTotals } = yield* sample;
+      assert.strictEqual(spawnTotals?.count, 3);
+      assert.isAtLeast(spawnTotals!.totalMs, 45);
+      assert.isUndefined((yield* sample).spawnTotals);
+      publishSpawn("/usr/bin/git", 1);
+      assert.strictEqual((yield* sample).spawnTotals?.count, 1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("writes the spawn count and total beside the slowest, and neither without one", () =>
+    Effect.gen(function* () {
+      const idle = { ...stalled, delayMaxNs: 0 };
+      const [busy] = yield* stallLogFor([
+        idle,
+        {
+          ...stalled,
+          slowestSpawn: { label: "git", durationMs: 34.6 },
+          spawnTotals: { count: 204, totalMs: 4_812.6 },
+        },
+      ]);
+      assert.equal(busy?.spawnSlowestMs, 35);
+      assert.equal(busy?.spawnCount, 204);
+      assert.equal(busy?.spawnTotalMs, 4_813);
+      const [quiet] = yield* stallLogFor([idle, stalled]);
+      assert.notProperty(quiet!, "spawnCount");
+      assert.notProperty(quiet!, "spawnTotalMs");
+    }),
+  );
+
   it.effect("sees the spawns Node makes and stops listening when its scope closes", () =>
     Effect.gen(function* () {
       const start = NodeDiagnosticsChannel.channel("tracing:child_process.spawn:start");
