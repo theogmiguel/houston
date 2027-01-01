@@ -23,6 +23,8 @@ import type * as SourceControlHost from "@houston-app/source-control-core/server
 import * as TestSourceControlHost from "@houston-app/source-control-testing/TestSourceControlHost";
 
 import * as BitbucketApi from "./BitbucketApi.ts";
+import * as BitbucketPullRequestApi from "./BitbucketPullRequestApi.ts";
+import * as BitbucketPullRequestProvider from "./BitbucketPullRequestProvider.ts";
 
 type HostGit = SourceControlHost.SourceControlHost["Service"]["git"];
 
@@ -1043,7 +1045,7 @@ it.effect("holds anonymous background reads after a 429 without a shared pause",
     const bitbucket = yield* BitbucketApi.BitbucketApi;
     const read = bitbucket.request({
       method: "GET",
-      url: "/repositories/acme/web/pullrequests/1",
+      url: "/repositories/acme/web",
     });
 
     const first = yield* Effect.flip(read);
@@ -1088,7 +1090,7 @@ it.effect("doubles the anonymous fallback cooldown when Bitbucket names no retry
     const bitbucket = yield* BitbucketApi.BitbucketApi;
     const read = bitbucket.request({
       method: "GET",
-      url: "/repositories/acme/web/pullrequests/1",
+      url: "/repositories/acme/web",
     });
 
     // No retry-after: the fallback cooldown is 30 s, then doubles to 60 s. The first error
@@ -1721,9 +1723,14 @@ it.effect("does not repeat a read Bitbucket answered 404 until its backoff passe
     }
     assert.strictEqual(execute.mock.calls.length, 1);
 
-    // A different pull request is a different question.
+    // Without a credential the repository was refused, so another of its pull requests is too.
     yield* bitbucket
       .request({ method: "GET", url: "/repositories/acme/private/pullrequests/8" })
+      .pipe(Effect.flip);
+    assert.strictEqual(execute.mock.calls.length, 1);
+    // A different repository is a different question.
+    yield* bitbucket
+      .request({ method: "GET", url: "/repositories/acme/other/pullrequests/8" })
       .pipe(Effect.flip);
     assert.strictEqual(execute.mock.calls.length, 2);
 
@@ -1925,5 +1932,153 @@ it.effect("does not send a queued background read after another request starts a
     if (queued !== undefined && Exit.isSuccess(queued)) {
       assert.strictEqual(queued.value._tag, "SourceControlRateLimitPausedError");
     }
+  }).pipe(Effect.provide(layer));
+});
+
+const ANONYMOUS_ENV = { HOUSTON_BITBUCKET_API_BASE_URL: "https://api.test.local/2.0" };
+const REPOSITORY_URL = "https://api.test.local/2.0/repositories/acme/web";
+
+/** What the pull request sync reads for each linked pull request. */
+const readPullRequests = (numbers: ReadonlyArray<number>) =>
+  Effect.gen(function* () {
+    const provider = yield* BitbucketPullRequestProvider.make.pipe(
+      Effect.provide(BitbucketPullRequestApi.layer),
+    );
+    return yield* Effect.forEach(
+      numbers,
+      (number) =>
+        Effect.result(
+          provider.getChangeRequest({
+            cwd: "/repo",
+            repository: "acme/web",
+            host: "bitbucket.org",
+            number,
+          }),
+        ),
+      { concurrency: "unbounded" },
+    );
+  });
+
+const pullRequestResponse = (request: HttpClientRequest.HttpClientRequest) =>
+  /\/pullrequests\/\d+$/u.test(request.url.split("?")[0] ?? "")
+    ? Response.json({ ...bitbucketPullRequest, created_on: "2026-01-01T00:00:00.000Z" })
+    : Response.json({ values: [] });
+
+const requestedUrls = (execute: ReturnType<typeof makeLayer>["execute"]) =>
+  execute.mock.calls.map(([request]) => request.url.split("?")[0]);
+
+it.effect("asks once about a repository Bitbucket hides without a credential", () => {
+  const { execute, layer } = makeLayer({
+    response: () => Response.json({ type: "error" }, { status: 404 }),
+    env: ANONYMOUS_ENV,
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const round = () =>
+      Effect.gen(function* () {
+        const pullRequests = yield* readPullRequests([1, 2, 3, 4, 5]);
+        const branch = yield* Effect.result(
+          afterBatchWindow(
+            bitbucket.listPullRequests({
+              cwd: "/repo",
+              context: bitbucketContext("Acme/Web"),
+              headSelector: "feature",
+              state: "all",
+            }),
+          ),
+        );
+        for (const read of pullRequests) {
+          assert.isTrue(Result.isFailure(read));
+          // Reported as the missing credential it is, not as a missing pull request.
+          if (Result.isFailure(read)) assert.strictEqual(read.failure.reason, "missing-tool");
+        }
+        assert.isTrue(Result.isFailure(branch));
+      });
+
+    yield* round();
+    yield* round();
+    assert.deepStrictEqual(requestedUrls(execute), [REPOSITORY_URL]);
+
+    yield* TestClock.adjust("1 minute");
+    yield* round();
+    assert.deepStrictEqual(requestedUrls(execute), [REPOSITORY_URL, REPOSITORY_URL]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("asks about a hidden repository again as soon as a credential is saved", () => {
+  const { execute, layer } = makeLayer({
+    response: (request) =>
+      request.headers.authorization === undefined
+        ? Response.json({ type: "error" }, { status: 404 })
+        : pullRequestResponse(request),
+    env: ANONYMOUS_ENV,
+  });
+
+  return Effect.gen(function* () {
+    const settings = yield* TestSourceControlHost.TestSourceControlHostSettings;
+    assert.isTrue((yield* readPullRequests([1, 2, 3])).every(Result.isFailure));
+    const anonymousRequests = execute.mock.calls.length;
+
+    yield* settings.update({
+      sourceControlHosts: { bitbucket: { accessToken: "saved-access-token" } },
+    });
+    assert.isTrue((yield* readPullRequests([1, 2, 3])).every(Result.isSuccess));
+    assert.isTrue(
+      execute.mock.calls
+        .slice(anonymousRequests)
+        .every(([request]) => request.headers.authorization !== undefined),
+    );
+    assert.notInclude(requestedUrls(execute).slice(anonymousRequests), REPOSITORY_URL);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect.each([
+  { access: "with a credential", env: undefined },
+  { access: "without one, on a public repository", env: ANONYMOUS_ENV },
+])("keeps reading a repository where one pull request is missing $access", ({ env }) => {
+  const { execute, layer } = makeLayer({
+    response: (request) =>
+      request.url.includes("/pullrequests/7")
+        ? Response.json({ type: "error" }, { status: 404 })
+        : pullRequestResponse(request),
+    ...(env === undefined ? {} : { env }),
+  });
+
+  return Effect.gen(function* () {
+    const [missing] = yield* readPullRequests([7]);
+    assert.isTrue(missing !== undefined && Result.isFailure(missing));
+    // Nothing is asked about a pull request that could not be read itself.
+    assert.deepStrictEqual(
+      requestedUrls(execute).filter((url) => url?.includes("/pullrequests/7")),
+      [`${REPOSITORY_URL}/pullrequests/7`],
+    );
+    assert.isTrue((yield* readPullRequests([8, 9])).every(Result.isSuccess));
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("does not send queued anonymous reads after a 429", () => {
+  const { execute, layer } = makeLayer({
+    response: () =>
+      new Response("Rate limit exceeded", { status: 429, headers: { "retry-after": "60" } }),
+    // The four reads holding the slots are answered together, once the rest have queued.
+    answer: (response) => Effect.as(Effect.sleep("1 second"), response),
+    env: ANONYMOUS_ENV,
+  });
+
+  return Effect.gen(function* () {
+    const bitbucket = yield* BitbucketApi.BitbucketApi;
+    const reads = yield* Effect.forEach(
+      [1, 2, 3, 4, 5, 6, 7, 8],
+      (id) =>
+        bitbucket.request({ method: "GET", url: `/repositories/acme/web-${id}` }).pipe(Effect.flip),
+      { concurrency: "unbounded" },
+    ).pipe(Effect.forkChild);
+    yield* TestClock.adjust("1 second");
+    yield* TestClock.adjust("1 second");
+    for (const error of yield* Fiber.join(reads)) {
+      assert.deepInclude(error, { status: 429, anonymous: true });
+    }
+    assert.strictEqual(execute.mock.calls.length, 4);
   }).pipe(Effect.provide(layer));
 });

@@ -16,6 +16,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationProjectShell,
+  DEFAULT_SERVER_SETTINGS,
   type PullRequestRef,
   type PullRequestStack,
   type PullRequestSummary,
@@ -40,6 +41,7 @@ import { TestClock } from "effect/testing";
 import * as GitManager from "../git/GitManager.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerActivation from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as PullRequestSyncReactor from "./PullRequestSyncReactor.ts";
@@ -186,6 +188,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
   const stackCalls = yield* Ref.make<ReadonlyArray<PullRequestRef>>([]);
   const domainEvents = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
   const stateChanges = yield* Queue.unbounded<ThreadPullRequestKey>();
+  const settingsChanges = yield* Queue.unbounded<typeof DEFAULT_SERVER_SETTINGS>();
 
   const summary: PullRequestService.PullRequestService["Service"]["summary"] = (
     input,
@@ -267,6 +270,11 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
     }),
     Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
     Layer.succeed(SecureRandom.SecureRandom, testCrypto),
+    ServerSettings.ServerSettingsService.layerTest(
+      {},
+      undefined,
+      Stream.fromQueue(settingsChanges),
+    ),
   );
 
   return {
@@ -280,6 +288,7 @@ const makeHarness = Effect.fn("makePullRequestSyncHarness")(function* (options: 
     stackCalls,
     domainEvents,
     stateChanges,
+    settingsChanges,
     layer: PullRequestSyncReactor.layer.pipe(Layer.provide(layerDependencies)),
   };
 });
@@ -1631,6 +1640,39 @@ describe("PullRequestSyncReactor", () => {
           yield* applyRecordedSyncs(fixture);
           yield* sweepAgain(fixture, reactor);
           assert.strictEqual(yield* reads(), 4, "a found pull request returns to the cadence");
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+  );
+
+  it.effect("reads a failed link again at once when a source control account is saved", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse(NOW));
+        let available = false;
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([makeThread("hidden", { pullRequests: [makeLink(9)] })]),
+          summary: (input) =>
+            available
+              ? Effect.succeed(makeSummary(input, { updatedAt: NOW }))
+              : Effect.fail(
+                  new PullRequestOperationError({ operation: "summary", detail: "not found" }),
+                ),
+        });
+        const reads = () => Ref.get(fixture.summaryCalls).pipe(Effect.map((calls) => calls.length));
+        yield* Effect.gen(function* () {
+          const reactor = yield* startAndSweep(fixture);
+          yield* sweepAgain(fixture, reactor);
+          assert.strictEqual(yield* reads(), 1, "the next sweep waits out the backoff");
+
+          available = true;
+          yield* Queue.offer(fixture.settingsChanges, {
+            ...DEFAULT_SERVER_SETTINGS,
+            sourceControlHosts: { bitbucket: { email: "user@example.com" } },
+          });
+          yield* Queue.take(fixture.snapshotReads);
+          yield* reactor.drain;
+          assert.strictEqual(yield* reads(), 2, "a saved account reads without waiting");
         }).pipe(Effect.provide(fixture.layer));
       }),
     ),

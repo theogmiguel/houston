@@ -238,40 +238,39 @@ export const make = Effect.gen(function* () {
 
     getChangeRequest: (input) => {
       const target = { repository: input.repository, number: input.number };
-      return Effect.all(
-        [
-          api.getPullRequest(target),
-          api.getDiffStat(target),
-          recoverRead(api.getMergeability(target), "unknown" as const),
-          recoverRead(api.listChecks(target), []),
-          recoverRead(api.getRepositoryPermission(target), true),
-        ],
-        { concurrency: 5 },
-      ).pipe(
-        Effect.mapError(fail("getChangeRequest")),
-        Effect.map(
-          ([
-            pullRequest,
-            diffStat,
-            mergeability,
-            checks,
-            canWrite,
-          ]): ProviderChangeRequestDetail => ({
-            ...toChangeRequest(pullRequest),
-            mergeability,
-            additions: diffStat.additions,
-            deletions: diffStat.deletions,
-            changedFiles: diffStat.changedFiles,
-            body: pullRequest.body,
-            mergedAt: pullRequest.state === "merged" ? pullRequest.closedAt : null,
-            closedAt: pullRequest.state === "closed" ? pullRequest.closedAt : null,
-            reviewers: pullRequest.reviewers,
-            checks,
-            // Bitbucket exposes no strategy permissions; unsupported strategies fail at merge.
-            mergeCapabilities: { merge: true, squash: true, rebase: true },
-            viewerPermissions: bitbucketViewerPermissions({ canWrite }),
-          }),
+      // The rest is asked only about a pull request that could be read, so one that cannot
+      // costs a single request, for one more round trip on one that can.
+      return api.getPullRequest(target).pipe(
+        Effect.flatMap((pullRequest) =>
+          Effect.all(
+            [
+              api.getDiffStat(target),
+              recoverRead(api.getMergeability(target), "unknown" as const),
+              recoverRead(api.listChecks(target), []),
+              recoverRead(api.getRepositoryPermission(target), true),
+            ],
+            { concurrency: 4 },
+          ).pipe(
+            Effect.map(
+              ([diffStat, mergeability, checks, canWrite]): ProviderChangeRequestDetail => ({
+                ...toChangeRequest(pullRequest),
+                mergeability,
+                additions: diffStat.additions,
+                deletions: diffStat.deletions,
+                changedFiles: diffStat.changedFiles,
+                body: pullRequest.body,
+                mergedAt: pullRequest.state === "merged" ? pullRequest.closedAt : null,
+                closedAt: pullRequest.state === "closed" ? pullRequest.closedAt : null,
+                reviewers: pullRequest.reviewers,
+                checks,
+                // Bitbucket exposes no strategy permissions; unsupported strategies fail at merge.
+                mergeCapabilities: { merge: true, squash: true, rebase: true },
+                viewerPermissions: bitbucketViewerPermissions({ canWrite }),
+              }),
+            ),
+          ),
         ),
+        Effect.mapError(fail("getChangeRequest")),
       );
     },
 
