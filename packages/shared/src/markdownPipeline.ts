@@ -14,7 +14,11 @@ import {
   CODEX_ARTIFACT_TEMPLATE_HAST_PROPERTIES,
   remarkCodexDirectives,
 } from "./codexMarkdownDirectives.ts";
-import { isWindowsDrivePathHref, normalizeMarkdownLinkDestination } from "./markdownLinks.ts";
+import {
+  isWindowsDrivePathHref,
+  normalizeMarkdownLinkDestination,
+  parseMarkdownFileLink,
+} from "./markdownLinks.ts";
 import { THREAD_LINK_PROTOCOL } from "./threadLinks.ts";
 
 const CLOSING_PATTERN = /^<\/([a-z]+)\s*>$/i;
@@ -466,12 +470,17 @@ function remarkPreserveCodeMeta() {
 function remarkNormalizeLinksAndTagInlineCode() {
   return (tree: MarkdownAstNode) => {
     const visit = (node: MarkdownAstNode, insideLink: boolean) => {
-      if (
-        (node.type === "link" || node.type === "definition") &&
-        typeof node.url === "string" &&
-        WINDOWS_DRIVE_PATH.test(node.url)
-      ) {
-        node.url = `file:///${node.url.replaceAll("\\", "/")}`;
+      if ((node.type === "link" || node.type === "definition") && typeof node.url === "string") {
+        if (WINDOWS_DRIVE_PATH.test(node.url)) {
+          node.url = `file:///${node.url.replaceAll("\\", "/")}`;
+        } else if (
+          !node.url.includes("/") &&
+          !node.url.includes("\\") &&
+          parseMarkdownFileLink(node.url)?.line !== undefined
+        ) {
+          // A bare `notes.md:12` reads as the scheme `notes.md:` and the sanitizer drops its href.
+          node.url = `./${node.url}`;
+        }
       }
       if (node.type === "inlineCode" && !insideLink) {
         node.data = {

@@ -80,10 +80,31 @@ function isSuccessfullyResolved<A, E>(cached: Option.Option<Exit.Exit<A, E>>): b
   });
 }
 
+function availableFaviconPath(
+  cached: Option.Option<
+    Exit.Exit<
+      ProjectFaviconResolver.ProjectFaviconResolution,
+      ProjectFaviconResolver.ProjectFaviconResolutionError
+    >
+  >,
+): string | null {
+  return Option.match(cached, {
+    onNone: () => null,
+    onSome: (exit) =>
+      Exit.match(exit, {
+        onFailure: () => null,
+        onSuccess: (resolution) => (resolution._tag === "Found" ? resolution.path : null),
+      }),
+  });
+}
+
 function isMissingRootExit(
-  result: Exit.Exit<unknown, ProjectFaviconResolver.ProjectFaviconResolutionError>,
-) {
-  return Option.exists(Exit.findErrorOption(result), ProjectFaviconResolver.isMissingWorkspaceRoot);
+  result: Exit.Exit<
+    ProjectFaviconResolver.ProjectFaviconResolution,
+    ProjectFaviconResolver.ProjectFaviconResolutionError
+  >,
+): boolean {
+  return Exit.isSuccess(result) && result.value._tag === "WorkspaceRootMissing";
 }
 
 interface EnrichmentWorkLane {
@@ -117,10 +138,10 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
       timeToLive: Exit.match({
         onFailure: () => DEFAULT_FAILURE_TTL,
         onSuccess: (result) =>
-          Exit.isSuccess(result)
-            ? DEFAULT_FAVICON_TTL
-            : isMissingRootExit(result)
-              ? DEFAULT_MISSING_ROOT_TTL
+          isMissingRootExit(result)
+            ? DEFAULT_MISSING_ROOT_TTL
+            : Exit.isSuccess(result)
+              ? DEFAULT_FAVICON_TTL
               : DEFAULT_FAILURE_TTL,
       }),
     },
@@ -181,7 +202,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
         repositoryIdentityResolved,
         enrichment: {
           repositoryIdentity: availableValue(Option.some(repositoryIdentity)),
-          faviconPath: availableValue(faviconPath),
+          faviconPath: availableFaviconPath(faviconPath),
           repositoryIdentityResolved,
         },
       });
@@ -192,13 +213,6 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     workspaceRoot: string,
   ) {
     const faviconPath = yield* Cache.get(faviconCache, workspaceRoot);
-    const isMissingWorkspaceRoot = Option.exists(
-      Exit.findErrorOption(faviconPath),
-      ProjectFaviconResolver.isMissingWorkspaceRoot,
-    );
-    if (isMissingWorkspaceRoot) {
-      return;
-    }
     yield* logFailure(workspaceRoot, "faviconPath", faviconPath);
   });
 
@@ -251,7 +265,7 @@ export const make = Effect.fn("ProjectEnrichmentService.make")(function* (
     );
     return {
       repositoryIdentity: availableValue(repositoryIdentity),
-      faviconPath: availableValue(faviconPath),
+      faviconPath: availableFaviconPath(faviconPath),
       repositoryIdentityResolved: isSuccessfullyResolved(repositoryIdentity),
     };
   });
