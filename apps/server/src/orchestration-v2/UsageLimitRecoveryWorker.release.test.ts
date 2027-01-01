@@ -295,6 +295,7 @@ it.effect("dispatches the usage-limit continuation for an armed child past its r
                 },
               ]) as never,
             getLimitRecoveryWakeAt: () => Effect.succeed(null),
+            getRecoveryThreadIds: () => Effect.succeed([]),
           }),
           Layer.mock(ThreadManagement.ThreadManagementService)({
             dispatch: (command: OrchestrationV2ServerCommand) =>
