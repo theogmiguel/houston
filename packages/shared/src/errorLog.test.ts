@@ -19,6 +19,7 @@ import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
+import { vi } from "vite-plus/test";
 
 import {
   ERROR_LOG_MAX_BYTES_PER_DAY,
@@ -78,6 +79,46 @@ const parse = (text: string) =>
     .split("\n")
     .filter((line) => line.length > 0)
     .map((line) => decodeEntry(line));
+
+// Every open for writing and the descriptors still open: what a virus scanner is asked about.
+const disk = vi.hoisted(() => ({
+  opens: [] as Array<string>,
+  held: new Map<number, string>(),
+  failWrites: false,
+  unlinked: false,
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    openSync: (...args: Parameters<typeof actual.openSync>) => {
+      const descriptor = actual.openSync(...args);
+      if (args[1] !== "r") {
+        disk.opens.push(String(args[0]));
+        disk.held.set(descriptor, String(args[0]));
+      }
+      return descriptor;
+    },
+    closeSync: (descriptor: number) => {
+      actual.closeSync(descriptor);
+      disk.held.delete(descriptor);
+    },
+    fstatSync: (descriptor: number) => {
+      const stats = actual.fstatSync(descriptor);
+      return disk.unlinked ? Object.assign(stats, { nlink: 0 }) : stats;
+    },
+    // Both open a path they are given out of this mock's sight.
+    appendFileSync: (...args: Parameters<typeof actual.appendFileSync>) => {
+      if (typeof args[0] === "string") disk.opens.push(args[0]);
+      actual.appendFileSync(...args);
+    },
+    writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
+      if (typeof args[0] === "number" && disk.failWrites) throw new Error("ENOSPC: no space left");
+      actual.writeFileSync(...args);
+    },
+  };
+});
 
 /** In-memory files that count every call. */
 const makeFiles = (initial: Record<string, string> = {}) => {
@@ -142,6 +183,7 @@ const makeHarness = Effect.fnUntraced(function* (
     sink: { filePath: "unused", push: () => {}, flush: Effect.void, close: () => Effect.void },
     onFailure: errorLog.recordSpan,
   });
+  yield* Effect.addFinalizer(() => Effect.sync(() => errorLog.close()));
   const run = <A, E>(effect: Effect.Effect<A, E>) =>
     Effect.exit(effect).pipe(
       Effect.provide(
@@ -1132,6 +1174,7 @@ test("error log", (it) => {
           clock: yield* Clock.Clock,
           attributes: () => ({ kept: {} }),
         });
+        yield* Effect.addFinalizer(() => Effect.sync(() => errorLog.close()));
         const filePath = NodePath.join(directory, "server.trace.ndjson");
         const sink = yield* makeTraceSink({
           filePath,
@@ -1192,6 +1235,119 @@ test("error log", (it) => {
           );
           assert.strictEqual(mode & 0o777, 0o600);
         }).pipe(Effect.scoped),
+    );
+
+    const dayFile = (directory: string, day = "2031-03-10") =>
+      NodePath.join(directory, `server.errors-${day}.ndjson`);
+    const namesIn = (filePath: string) =>
+      parse(NodeFS.readFileSync(filePath, "utf8")).map((entry) => entry.name);
+    const opensBelow = (directory: string) =>
+      disk.opens.filter((filePath) => filePath.startsWith(directory));
+    const heldBelow = (directory: string) =>
+      [...disk.held.values()].filter((filePath) => filePath.startsWith(directory));
+
+    it.effect("many entries open the day's file once, and each is on disk at once", () =>
+      Effect.gen(function* () {
+        yield* at(START);
+        const directory = yield* tempDirectory;
+        const { run } = yield* makeHarness({ directory });
+
+        for (let index = 0; index < 40; index++) {
+          yield* run(fail(`job.${index}`));
+          assert.strictEqual(namesIn(dayFile(directory)).at(-1), `job.${index}`);
+        }
+
+        assert.deepStrictEqual(opensBelow(directory), [dayFile(directory)]);
+        assert.lengthOf(namesIn(dayFile(directory)), 40);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("a file deleted or replaced while open is written to at its path again", () =>
+      Effect.gen(function* () {
+        yield* at(START);
+        const directory = yield* tempDirectory;
+        const filePath = dayFile(directory);
+        const { run } = yield* makeHarness({ directory });
+
+        yield* run(fail("first"));
+        NodeFS.rmSync(filePath);
+        yield* run(fail("after.delete"));
+        assert.deepStrictEqual(namesIn(filePath), ["after.delete"]);
+
+        NodeFS.renameSync(filePath, `${filePath}.aside`);
+        NodeFS.writeFileSync(filePath, '{"name":"replacement"}\n');
+        yield* run(fail("after.replace"));
+        assert.deepStrictEqual(namesIn(filePath), ["replacement", "after.replace"]);
+        assert.deepStrictEqual(namesIn(`${filePath}.aside`), ["after.delete"]);
+        assert.deepStrictEqual(heldBelow(directory), [filePath]);
+      }).pipe(Effect.scoped),
+    );
+
+    // Windows without POSIX delete: the path still names a file that goes when its handle closes.
+    it.effect("a deleted file still listed at its path is opened again", () =>
+      Effect.gen(function* () {
+        yield* at(START);
+        const directory = yield* tempDirectory;
+        const { run } = yield* makeHarness({ directory });
+        yield* run(fail("first"));
+
+        disk.unlinked = true;
+        yield* run(fail("after"));
+
+        assert.lengthOf(opensBelow(directory), 2);
+        assert.lengthOf(heldBelow(directory), 1);
+      }).pipe(Effect.scoped, Effect.ensuring(Effect.sync(() => (disk.unlinked = false)))),
+    );
+
+    it.effect("a new day writes a new file and closes the old one", () =>
+      Effect.gen(function* () {
+        yield* at(START);
+        const directory = yield* tempDirectory;
+        const { run } = yield* makeHarness({ directory });
+
+        yield* run(fail("today"));
+        yield* TestClock.adjust(DAY_MS);
+        yield* run(fail("tomorrow"));
+
+        assert.deepStrictEqual(namesIn(dayFile(directory)), ["today"]);
+        assert.deepStrictEqual(namesIn(dayFile(directory, "2031-03-11")), ["tomorrow"]);
+        assert.deepStrictEqual(heldBelow(directory), [dayFile(directory, "2031-03-11")]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("a failed write closes the file, and the log recovers after the pause", () =>
+      Effect.gen(function* () {
+        yield* at(START);
+        const directory = yield* tempDirectory;
+        const { run } = yield* makeHarness({ directory });
+        yield* run(fail("first"));
+
+        disk.failWrites = true;
+        yield* run(fail("lost"));
+        disk.failWrites = false;
+        assert.deepStrictEqual(heldBelow(directory), []);
+        yield* run(fail("paused"));
+        yield* TestClock.adjust(ERROR_LOG_RETRY_MS);
+        yield* run(fail("after"));
+
+        assert.deepStrictEqual(namesIn(dayFile(directory)), ["first", "after"]);
+        assert.lengthOf(opensBelow(directory), 2);
+      }).pipe(Effect.scoped, Effect.ensuring(Effect.sync(() => (disk.failWrites = false)))),
+    );
+
+    it.effect("closing releases the file and loses no later entry", () =>
+      Effect.gen(function* () {
+        yield* at(START);
+        const directory = yield* tempDirectory;
+        const { errorLog, run } = yield* makeHarness({ directory });
+        yield* run(fail("before"));
+
+        errorLog.close();
+        assert.deepStrictEqual(heldBelow(directory), []);
+        yield* run(fail("after"));
+
+        assert.deepStrictEqual(namesIn(dayFile(directory)), ["before", "after"]);
+      }).pipe(Effect.scoped),
     );
 
     it.effect("a path that cannot be a directory never throws", () =>

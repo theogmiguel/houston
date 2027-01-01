@@ -571,6 +571,7 @@ const layerTelemetry = Layer.unwrap(
       clock: yield* Clock.Clock,
       attributes: errorLogAttributes,
     });
+    yield* Effect.addFinalizer(() => Effect.sync(() => errorLog.close()));
     // Unpackaged runs launch a script, so Electron reports its own version.
     const serviceVersion = environment.isPackaged
       ? environment.appVersion

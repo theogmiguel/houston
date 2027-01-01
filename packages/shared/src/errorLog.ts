@@ -1,6 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // The failures that outlive trace rotation: a small file per UTC day, beside the trace files.
-// Entries append synchronously so that the last one before a crash is on disk.
+// Entries append synchronously so that the last one before a crash is on disk. The day's file stays
+// open between them: a virus scanner can hold every open until it has looked, which would stop the
+// event loop once per entry.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
@@ -62,11 +64,13 @@ const SEARCH_MAX_FIELDS = 64;
 
 export interface ErrorLogFiles {
   readonly prepare: (directory: string) => void;
+  /** Written through on return. The file may stay open until `close`, or an append elsewhere. */
   readonly append: (filePath: string, text: string) => void;
   readonly list: (directory: string) => ReadonlyArray<string>;
   /** The file's size, and whether its last line was cut short. A missing file is empty. */
   readonly measure: (filePath: string) => { readonly bytes: number; readonly torn: boolean };
   readonly remove: (filePath: string) => void;
+  readonly close?: () => void;
 }
 
 const NEWLINE = 0x0a;
@@ -82,15 +86,59 @@ const lastByteOf = (filePath: string, bytes: number) => {
   }
 };
 
-const nodeFiles: ErrorLogFiles = {
-  prepare: (directory) => NodeFS.mkdirSync(directory, { recursive: true }),
-  append: (filePath, text) => NodeFS.appendFileSync(filePath, text, { mode: 0o600 }),
-  list: (directory) => NodeFS.readdirSync(directory),
-  measure: (filePath) => {
-    const bytes = NodeFS.statSync(filePath, { throwIfNoEntry: false })?.size ?? 0;
-    return { bytes, torn: bytes > 0 && lastByteOf(filePath, bytes) !== NEWLINE };
-  },
-  remove: (filePath) => NodeFS.rmSync(filePath, { force: true }),
+/** Which file is at a path now. A `stat` opens no file that a scanner would be asked about. */
+const identityOf = (filePath: string) => {
+  try {
+    const { dev, ino } = NodeFS.statSync(filePath, { bigint: true });
+    return `${dev}:${ino}`;
+  } catch {
+    return undefined;
+  }
+};
+
+const makeNodeFiles = (): ErrorLogFiles => {
+  let held:
+    | { readonly path: string; readonly descriptor: number; readonly identity: string | undefined }
+    | undefined;
+
+  const close = () => {
+    if (held === undefined) return;
+    const { descriptor } = held;
+    held = undefined;
+    try {
+      NodeFS.closeSync(descriptor);
+    } catch {
+      // Nothing is buffered here, so a failed close loses no entry.
+    }
+  };
+
+  // A file deleted, moved aside or replaced is no longer the one at its path. Where Windows keeps
+  // a deleted file listed until its last handle closes, only the descriptor's link count tells.
+  const holds = (filePath: string) => {
+    if (held?.path !== filePath || NodeFS.fstatSync(held.descriptor).nlink === 0) return false;
+    const identity = identityOf(filePath);
+    return identity !== undefined && identity === held.identity;
+  };
+
+  return {
+    prepare: (directory) => NodeFS.mkdirSync(directory, { recursive: true }),
+    append: (filePath, text) => {
+      if (!holds(filePath)) {
+        close();
+        const descriptor = NodeFS.openSync(filePath, "a", 0o600);
+        // The same call `holds` compares with, so the two cannot name one file differently.
+        held = { path: filePath, descriptor, identity: identityOf(filePath) };
+      }
+      NodeFS.writeFileSync(held!.descriptor, text);
+    },
+    list: (directory) => NodeFS.readdirSync(directory),
+    measure: (filePath) => {
+      const bytes = NodeFS.statSync(filePath, { throwIfNoEntry: false })?.size ?? 0;
+      return { bytes, torn: bytes > 0 && lastByteOf(filePath, bytes) !== NEWLINE };
+    },
+    remove: (filePath) => NodeFS.rmSync(filePath, { force: true }),
+    close,
+  };
 };
 
 /** Where the running program's code is. */
@@ -123,9 +171,15 @@ export interface ErrorLog {
   readonly recordSpan: (span: Tracer.Span, cause: Cause.Cause<unknown>) => void;
   /** A log record; levels below Error are ignored. */
   readonly recordLog: (options: Logger.Options<unknown>) => void;
+  /** Releases the day's file; an entry recorded later opens it again. */
+  readonly close: () => void;
 }
 
-export const noopErrorLog: ErrorLog = { recordSpan: () => {}, recordLog: () => {} };
+export const noopErrorLog: ErrorLog = {
+  recordSpan: () => {},
+  recordLog: () => {},
+  close: () => {},
+};
 
 type Entry = Readonly<Record<string, unknown>>;
 
@@ -348,7 +402,7 @@ const describeSpan = (span: Tracer.AnySpan): Entry => ({
 });
 
 export const makeErrorLog = (options: ErrorLogOptions): ErrorLog => {
-  const files = options.files ?? nodeFiles;
+  const files = options.files ?? makeNodeFiles();
   const own = ownLocation(options.program ?? defaultProgram);
   const pathOf = (name: string) => NodePath.join(options.directory, name);
   const ownFile = new RegExp(`^${options.process}\\.errors-(\\d{4}-\\d{2}-\\d{2})\\.ndjson$`);
@@ -425,6 +479,7 @@ export const makeErrorLog = (options: ErrorLogOptions): ErrorLog => {
     try {
       body();
     } catch {
+      files.close?.();
       bytes = undefined;
       pausedUntil = now + ERROR_LOG_RETRY_MS;
     }
@@ -460,6 +515,7 @@ export const makeErrorLog = (options: ErrorLogOptions): ErrorLog => {
   guarded(startedAt, () => openDay(startedAt));
 
   return {
+    close: () => files.close?.(),
     recordSpan: (span, cause) =>
       record("span", () => ({
         ...describeSpan(span),
