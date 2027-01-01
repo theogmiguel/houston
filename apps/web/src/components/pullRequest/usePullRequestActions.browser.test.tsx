@@ -1,5 +1,6 @@
 import { EnvironmentId, ProjectId, type PullRequestRef } from "@houston-app/contracts";
 import { sourceControlClients } from "@houston-app/client-runtime/source-control-clients";
+import * as Cause from "effect/Cause";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -71,4 +72,52 @@ it("keeps pending merges with their pull request when navigating between threads
     await secondResult.promise;
   });
   await expect.element(button).toHaveTextContent("Merge");
+});
+
+function ShownMergeButton({
+  reference,
+  onFailure,
+}: {
+  reference: PullRequestRef;
+  onFailure: (action: string) => void;
+}) {
+  const { perform } = usePullRequestActionRunner({
+    environmentId: EnvironmentId.make("environment"),
+    reference,
+    terminology: sourceControlClients.get(undefined).changeRequest,
+    seen: { headSha: "abc123", baseBranch: "main" },
+    onFailure,
+  });
+  return (
+    <button type="button" onClick={() => void perform("merge", "squash")}>
+      Merge
+    </button>
+  );
+}
+
+it("merges only the commit and base it shows, and reports a refusal", async () => {
+  const reference: PullRequestRef = {
+    projectId: ProjectId.make("project"),
+    repository: "owner/repo",
+    number: 1,
+  };
+  state.runAction
+    .mockReset()
+    .mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("refused")) });
+  const onFailure = vi.fn();
+  await using screen = await render(
+    <ShownMergeButton reference={reference} onFailure={onFailure} />,
+  );
+
+  await userEvent.click(screen.getByRole("button"));
+
+  expect(state.runAction).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({
+        expectedHeadSha: "abc123",
+        expectedBaseBranch: "main",
+      }),
+    }),
+  );
+  await expect.poll(() => onFailure.mock.calls).toEqual([["merge"]]);
 });

@@ -685,6 +685,7 @@ export class GitHubPullRequestApi extends Context.Service<
       readonly removeAgentCreditsOnMerge?: boolean;
       readonly mergeMethod?: PullRequestMergeMethod;
       readonly updateMethod?: PullRequestUpdateMethod;
+      readonly expectedHeadSha?: string;
     }) => Effect.Effect<ProviderChangeRequestSummary | void, GitHubPullRequestApiError>;
 
     readonly commentOnPullRequest: (input: {
@@ -2706,7 +2707,8 @@ export const make = Effect.gen(function* () {
         const merge = {
           pullRequestId: state.id,
           mergeMethod: GRAPHQL_MERGE_METHODS[input.mergeMethod ?? "merge"],
-          ...(expectedHead === undefined ? {} : { expectedHeadOid: expectedHead }),
+          // Always pinned: the head the user saw, else the one the message or the route was read at.
+          expectedHeadOid: input.expectedHeadSha ?? expectedHead ?? state.headRefOid,
           ...(body === undefined ? {} : { commitBody: body }),
         };
         return yield* actionSummary(

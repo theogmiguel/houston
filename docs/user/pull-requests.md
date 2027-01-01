@@ -105,6 +105,15 @@ The thread's **Linked pull requests** tab lists requests linked to the thread. *
 links one by URL or number, and **Unlink from thread** removes the association without
 closing the request on the host. Create a new request from the Git menu's create action.
 
+## Merging from the page
+
+**Merge** and auto-merge on a pull request's page, and **Merge** on a thread's pull request
+card, act on what is shown there: the head commit and base branch. If new commits were pushed or
+the base branch changed since, nothing merges, you are told, and it reloads. A check or review
+thread that changed since does not block the merge; it shows after the reload. A workflow's merge
+does the same when it passes `expectedHeadSha` or `expectedBaseBranch`. **Merge** on a row of the
+pull request list shows no commit, so it merges what the host holds at that moment.
+
 ## Merge queue
 
 **Merge queue** lists the open pull requests waiting to merge in the selected project, in

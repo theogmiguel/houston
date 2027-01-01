@@ -360,7 +360,13 @@ export class WorkflowForge extends Context.Service<
       readonly act: (
         pullRequest: PullRequestAddress,
         action: PullRequestAction,
-        options?: { readonly mergeMethod?: PullRequestMergeMethod | undefined },
+        options?: {
+          readonly mergeMethod?: PullRequestMergeMethod | undefined;
+          /** `merge` is refused once the pull request has another head commit. */
+          readonly expectedHeadSha?: string | undefined;
+          /** `merge` is refused once the pull request targets another base branch. */
+          readonly expectedBaseBranch?: string | undefined;
+        },
       ) => Effect.Effect<void, WorkflowForgeError>;
     };
   }
@@ -654,6 +660,12 @@ export const layer = Layer.effect(
               ...ref,
               action,
               ...(options?.mergeMethod === undefined ? {} : { mergeMethod: options.mergeMethod }),
+              ...(options?.expectedHeadSha === undefined
+                ? {}
+                : { expectedHeadSha: options.expectedHeadSha }),
+              ...(options?.expectedBaseBranch === undefined
+                ? {}
+                : { expectedBaseBranch: options.expectedBaseBranch }),
             })
             .pipe(
               Effect.mapError(
