@@ -5821,6 +5821,57 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect("refuses a PR worktree rather than drop the branch's unpushed commits", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("houston-git-manager-");
+      yield* initRepo(repoDir);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/unpushed"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "head.txt"), "head\n");
+      yield* runGit(repoDir, ["add", "head.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "PR head"]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/unpushed"]);
+      yield* runGit(repoDir, ["push", "origin", "HEAD:refs/pull/83/head"]);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "mine.txt"), "mine\n");
+      yield* runGit(repoDir, ["add", "mine.txt"]);
+      yield* runGit(repoDir, ["commit", "-m", "Unpushed"]);
+      const unpushed = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGit(repoDir, ["checkout", "main"]);
+
+      // With and without the host naming the head repository: the two ways a branch is fetched.
+      for (const headRepository of [{}, { headRepositoryNameWithOwner: "owner/base" }]) {
+        const { manager } = yield* makeManager({
+          providerScenario: {
+            pullRequest: {
+              number: 83,
+              title: "Unpushed",
+              url: "https://github.com/owner/base/pull/83",
+              baseRefName: "main",
+              headRefName: "feature/unpushed",
+              state: "open",
+              isCrossRepository: false,
+              ...headRepository,
+            },
+            repositoryCloneUrls: { "owner/base": { url: remoteDir, sshUrl: remoteDir } },
+          },
+        });
+        const error = yield* preparePullRequestThread(manager, {
+          cwd: repoDir,
+          reference: "83",
+          mode: "worktree",
+        }).pipe(Effect.flip);
+        expect(error.message).toContain(
+          "Local branch feature/unpushed has commits that are not on the remote",
+        );
+        expect(
+          (yield* runGit(repoDir, ["rev-parse", "refs/heads/feature/unpushed"])).stdout.trim(),
+        ).toBe(unpushed);
+      }
+    }),
+  );
+
   it.effect("preserves fork upstream tracking when preparing a worktree PR thread", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("houston-git-manager-");

@@ -208,6 +208,12 @@ type StripProgressContext<T> = T extends any ? Omit<T, "actionId" | "cwd" | "act
 type GitActionProgressPayload = StripProgressContext<GitActionProgressEvent>;
 type GitActionProgressEmitter = (event: GitActionProgressPayload) => Effect.Effect<void, never>;
 
+const keepsLocalCommits = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "operation" in error &&
+  error.operation === GitVcsDriver.KEEP_LOCAL_COMMITS_OPERATION;
+
 function isNotGitRepositoryError(error: GitCommandError): boolean {
   return error.message.toLowerCase().includes("not a git repository");
 }
@@ -1051,30 +1057,33 @@ export const make = Effect.gen(function* () {
           // Fall back to a branch fetch only for an open PR in the primary remote's repository.
           // A host can resolve a PR number from another repository, so verify the repository first.
           // Closed PR branches may have moved past the head recorded at closure.
-          Effect.catch((cause) =>
-            pullRequest.isCrossRepository === true || pullRequest.state !== "open"
-              ? Effect.fail(cause)
-              : Effect.gen(function* () {
-                  const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
-                  const remoteUrl = yield* gitCore.readConfigValue(cwd, `remote.${remoteName}.url`);
-                  const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
-                  if (
-                    remoteUrl === null ||
-                    pullRequestKey === null ||
-                    sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey) !==
-                      sourceControlDefinitions.canonicalRepositoryKey(
-                        sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl),
-                      )
-                  ) {
-                    return yield* cause;
-                  }
-                  yield* gitCore.fetchRemoteBranch({
-                    cwd,
-                    remoteName,
-                    remoteBranch: pullRequest.headBranch,
-                    localBranch,
-                  });
-                }),
+          Effect.catchIf(
+            (cause) =>
+              !keepsLocalCommits(cause) &&
+              pullRequest.isCrossRepository !== true &&
+              pullRequest.state === "open",
+            (cause) =>
+              Effect.gen(function* () {
+                const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
+                const remoteUrl = yield* gitCore.readConfigValue(cwd, `remote.${remoteName}.url`);
+                const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
+                if (
+                  remoteUrl === null ||
+                  pullRequestKey === null ||
+                  sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey) !==
+                    sourceControlDefinitions.canonicalRepositoryKey(
+                      sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl),
+                    )
+                ) {
+                  return yield* cause;
+                }
+                yield* gitCore.fetchRemoteBranch({
+                  cwd,
+                  remoteName,
+                  remoteBranch: pullRequest.headBranch,
+                  localBranch,
+                });
+              }),
           ),
         );
         return;
@@ -1121,24 +1130,28 @@ export const make = Effect.gen(function* () {
     localBranch = pullRequest.headBranch,
   ) =>
     materializePullRequestHeadBranchBase(cwd, pullRequest, localBranch).pipe(
-      Effect.catch((primaryCause) =>
-        fetchChangeRequestHeadIntoBranch(cwd, pullRequest.number, localBranch).pipe(
-          Effect.mapError(
-            (fallbackCause) =>
-              new GitPullRequestMaterializationError({
-                cwd,
-                pullRequestNumber: pullRequest.number,
-                headRepository: resolveHeadRepositoryNameWithOwner(pullRequest),
-                headBranch: pullRequest.headBranch,
-                localBranch,
-                cause: new AggregateError(
-                  [primaryCause, fallbackCause],
-                  `Repository-head and pull-request-ref fetches both failed for pull request #${pullRequest.number}.`,
-                  { cause: primaryCause },
-                ),
-              }),
+      // A refusal is the answer, not a failed fetch: no other way of fetching may replace it.
+      Effect.catchIf(
+        (primaryCause) => !keepsLocalCommits(primaryCause),
+        (primaryCause) =>
+          fetchChangeRequestHeadIntoBranch(cwd, pullRequest.number, localBranch).pipe(
+            Effect.mapError((fallbackCause) =>
+              keepsLocalCommits(fallbackCause)
+                ? fallbackCause
+                : new GitPullRequestMaterializationError({
+                    cwd,
+                    pullRequestNumber: pullRequest.number,
+                    headRepository: resolveHeadRepositoryNameWithOwner(pullRequest),
+                    headBranch: pullRequest.headBranch,
+                    localBranch,
+                    cause: new AggregateError(
+                      [primaryCause, fallbackCause],
+                      `Repository-head and pull-request-ref fetches both failed for pull request #${pullRequest.number}.`,
+                      { cause: primaryCause },
+                    ),
+                  }),
+            ),
           ),
-        ),
       ),
     );
   const tempDir = process.env.TMPDIR ?? process.env.TEMP ?? process.env.TMP ?? "/tmp";
