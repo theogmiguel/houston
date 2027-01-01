@@ -85,9 +85,9 @@ page names it and dictation uses the default model.
 
 Click the microphone, beside the send button in the composer, or press
 `Ctrl+Alt+V` (`Cmd+Option+V` on macOS). Press again to finish; `Esc` discards the recording and
-leaves the draft unchanged. Recordings last up to five minutes. Text is inserted at the cursor or
-replaces the selection you had when recording started; the editor is read-only while dictation
-runs.
+leaves the draft unchanged. If a menu, dialog, find bar or the stash drawer is open, `Esc` closes
+it first. Recordings last up to five minutes. Text is inserted at the cursor or replaces the
+selection you had when recording started; the editor is read-only while dictation runs.
 
 Pressing Send, Save, Comment, Reply or Submit review while dictating finishes the recording
 and submits once the transcript is inserted. Cancelling the recording also cancels that
