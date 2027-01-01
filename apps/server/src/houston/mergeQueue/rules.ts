@@ -43,6 +43,10 @@ export interface Facts {
   readonly headSha: string;
   readonly headRef: string;
   readonly baseRef: string | null;
+  /** The base branch's tip; absent on an entry stored before it was read. */
+  readonly baseSha?: string | null;
+  /** The base an entry was queued for, kept while a retarget has it parked. */
+  readonly retargetedFrom?: string;
   readonly title: string | null;
   readonly url: string;
   readonly checks: ReadonlyArray<{
