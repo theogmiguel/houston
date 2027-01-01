@@ -51,6 +51,8 @@ type ShortcutInput = {
   previewFocus?: boolean;
   ownsFocus?: () => boolean;
   targetRef?: RefObject<HTMLElement | null>;
+  /** The editor, when `targetRef` would also claim the chord: a layer around it is not in the way. */
+  editorRef?: RefObject<HTMLElement | null>;
   /** The thread composer that owns the window's shortcuts: the focused layout pane or a standalone view. */
   ownsWindowShortcuts?: boolean;
 };
@@ -151,7 +153,7 @@ export function useDictationShortcut(input: ShortcutInput) {
           target instanceof Element &&
           openLayerOutside(
             target,
-            current.current.targetRef?.current,
+            (current.current.editorRef ?? current.current.targetRef)?.current,
             current.current.modelPickerOpen,
           )
         ) {

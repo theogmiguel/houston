@@ -2274,6 +2274,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     speech: speechInput,
     menuOpen: composerMenuOpen,
     dismissMenu: dismissComposerMenu,
+    editorRef: composerFormRef,
     disabled: dictationDisabled,
     terminalOpen,
     modelPickerOpen: isComposerModelPickerOpen,

@@ -320,6 +320,45 @@ function PlainDictation({ speech }: { speech: ReturnType<typeof createSpeech> })
   );
 }
 
+function SheetComposer({
+  speech,
+  menu,
+}: {
+  speech: ReturnType<typeof createSpeech>;
+  menu: boolean;
+}) {
+  const editorRef = useRef<HTMLFormElement | null>(null);
+  useDictationShortcut({
+    keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
+    speech,
+    disabled: false,
+    terminalOpen: false,
+    modelPickerOpen: false,
+    editorRef,
+  });
+  return (
+    <div data-slot="sheet-popup" data-open="">
+      <form ref={editorRef}>
+        <textarea aria-label="Composer" />
+      </form>
+      {menu ? <div data-slot="menu-popup" data-open="" /> : null}
+    </div>
+  );
+}
+
+it("cancels recording on Escape inside the sheet that holds the composer", async () => {
+  const speech = recordingSpeech();
+  await using screen = await render(<SheetComposer speech={speech} menu />);
+  const composer = screen.getByLabelText("Composer").element() as HTMLElement;
+  await act(async () => composer.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).not.toHaveBeenCalled();
+  await screen.rerender(<SheetComposer speech={speech} menu={false} />);
+  await act(async () => composer.focus());
+  await userEvent.keyboard("{Escape}");
+  expect(speech.cancel).toHaveBeenCalledOnce();
+});
+
 it("cancels recording on Escape when no layer is open", async () => {
   const speech = recordingSpeech();
   await using screen = await render(<PlainDictation speech={speech} />);
