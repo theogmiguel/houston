@@ -113,7 +113,7 @@ export class MotionAnimation {
  * Keyframes held on whole device pixels, one per 8ms, so text is not resampled mid-move. The tail
  * is trimmed once the rounded positions stop changing.
  */
-function steppedKeyframes(
+export function steppedKeyframes(
   motion: MotionAnimation,
   keyframe: (value: number) => Keyframe,
 ): { keyframes: Keyframe[]; durationMs: number } {

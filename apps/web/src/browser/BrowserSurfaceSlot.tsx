@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 import { acquireBrowserSurface } from "./browserSurfaceStore";
 import { observeResize } from "../lib/observeResize";
 import { isLayoutResizing, onLayoutResizeEnd } from "../motion/layoutResize";
+import { onSlideFrame, spillsFromSlide } from "../motion/slide";
 
 export function BrowserSurfaceSlot(props: {
   readonly tabId: string;
@@ -31,6 +32,8 @@ export function BrowserSurfaceSlot(props: {
     const update = () => {
       const rect = element.getBoundingClientRect();
       const presentation = presentationRef.current;
+      // A page its sliding pane cannot clip is left out for those frames.
+      const shown = presentation.visible && !spillsFromSlide(element);
       const presented = lease.present(
         {
           x: Math.round(rect.x),
@@ -38,11 +41,11 @@ export function BrowserSurfaceSlot(props: {
           width: Math.max(1, Math.round(rect.width)),
           height: Math.max(1, Math.round(rect.height)),
         },
-        presentation.visible && rect.width > 0 && rect.height > 0,
+        shown && rect.width > 0 && rect.height > 0,
         presentation.cornerRadius,
         presentation.zIndex,
       );
-      if (presentation.visible && !presented) {
+      if (shown && !presented) {
         lease.release();
         lease = acquireBrowserSurface(tabId, fitSourceContent);
         lease.present(
@@ -73,6 +76,8 @@ export function BrowserSurfaceSlot(props: {
       update();
     });
     update();
+    // A sliding pane moves the slot without resizing or scrolling it.
+    const stopFollowingSlides = onSlideFrame(updateFromLayout);
     const observed: Element[] = [element];
     // Inline shells animate without resizing the slot, so observe the shell too.
     const panel = element.closest('[data-preview-panel-mode="inline"]');
@@ -85,6 +90,7 @@ export function BrowserSurfaceSlot(props: {
     return () => {
       stopObserving();
       stopWatchingLayoutResize();
+      stopFollowingSlides();
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
       if (updateRef.current === update) updateRef.current = null;

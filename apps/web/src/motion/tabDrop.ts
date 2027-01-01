@@ -22,3 +22,24 @@ export function takeTabDrop(
   drop = null;
   return performance.now() - taken.at <= LIFETIME_MS ? taken : null;
 }
+
+/** A dropped tab's slide as its bar started it, in case its pane is about to move under it. */
+interface DroppedSlide {
+  readonly element: HTMLElement;
+  /** Where on screen the tab starts from. */
+  readonly left: number;
+  readonly top: number;
+  readonly onfinish: Animation["onfinish"];
+}
+
+let dropped: DroppedSlide | null = null;
+
+export function noteDroppedSlide(slide: DroppedSlide): void {
+  dropped = slide;
+}
+
+export function takeDroppedSlide(): DroppedSlide | null {
+  const taken = dropped;
+  dropped = null;
+  return taken;
+}
