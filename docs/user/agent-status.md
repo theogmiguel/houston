@@ -46,8 +46,10 @@ own while its thread is idle, Houston records the background work it took with i
 that was waiting on that work gets a message naming it so the agent can restart what it still
 needs. Houston records the same when it releases an idle agent session with background tasks
 still running: the message says Houston released the idle session instead of saying the process
-exited. **Settings ▸ Threads ▸ While running ▸ Continue threads after restarts** turns these messages off
-along with the one sent after a restart; work nobody waited on is mentioned with the next
+exited. A delegated Claude agent waiting for its usage limit to reset is not reported as having
+lost work when its idle session is released. **Settings ▸ Threads ▸ While running ▸ Continue
+threads after restarts** turns these messages off along with the one sent after a restart; work
+nobody waited on is mentioned with the next
 message instead.
 
 After **Stop**, **Resume** in the composer asks the agent to continue with "Continue where

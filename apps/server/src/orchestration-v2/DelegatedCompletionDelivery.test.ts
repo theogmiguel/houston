@@ -2584,6 +2584,45 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
           limitRecovery: arm.limitRecovery,
         });
         yield* TestClock.adjust("1 minute");
+        // The child's provider session was released while it waited: it has no live
+        // session, but its provider thread is still the thread's active one.
+        const providerThreadId = ProviderThreadId.make("provider-thread:limit-resume-child");
+        const childThread = (yield* orchestrator.getThreadProjection(child.childThreadId)).thread;
+        yield* eventSink.write({
+          commandId: reconcileCommandId("limit-resume-child-released"),
+          events: [
+            {
+              id: EventId.make("event:limit-resume-child-pt"),
+              type: "provider-thread.updated",
+              threadId: child.childThreadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                id: providerThreadId,
+                driver,
+                providerInstanceId: modelSelection.instanceId,
+                providerSessionId: null,
+                appThreadId: child.childThreadId,
+                ownerNodeId: null,
+                nativeThreadRef: null,
+                nativeConversationHeadRef: null,
+                status: "idle",
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 1,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make("event:limit-resume-child-active-pt"),
+              type: "thread.metadata-updated",
+              threadId: child.childThreadId,
+              occurredAt: yield* DateTime.now,
+              payload: { ...childThread, activeProviderThreadId: providerThreadId },
+            },
+          ],
+        });
         const resume = limitRecoveryCommand(
           (yield* childShell)!,
           true,
@@ -2594,6 +2633,11 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
 
         const resumed = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs.find(
           (run) => run.userMessageId === resume.messageId,
+        );
+        assert.equal(
+          resumed?.providerThreadId,
+          providerThreadId,
+          "the resume at the reset starts on the child's same provider thread",
         );
         assert.isDefined(resumed?.delegatedTaskId);
         // Replaying the same resume command starts no second continuation.
