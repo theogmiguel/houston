@@ -194,6 +194,9 @@ const IMAGE_SRC_PROTOCOLS = [...(defaultSchema.protocols?.src ?? []), "file", "h
 
 const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
   ...defaultSchema,
+  // Unwrapping a disallowed tag can lift a nested `<source>` into its `<picture>`, where its
+  // `srcset` loads unasked. A theme's source has already moved onto the `<img>`.
+  tagNames: (defaultSchema.tagNames ?? []).filter((tag) => tag !== "source"),
   attributes: {
     ...defaultSchema.attributes,
     "*": (defaultSchema.attributes?.["*"] ?? []).filter((attribute) => attribute !== "title"),

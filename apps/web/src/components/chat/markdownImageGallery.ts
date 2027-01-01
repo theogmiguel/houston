@@ -3,6 +3,7 @@ import { mediaUrlReference } from "@houston-app/client-runtime/media-reference";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { resolveExternalWebLinkHost } from "./externalLinkContextMenu";
 import { resolveProtocolRelativeMediaUrl } from "../media/mediaContent";
+import { isRemoteMediaHeld } from "../media/RemoteMediaGate";
 
 export const markdownImageItems = new WeakMap<Element, ExpandedImageItem>();
 
@@ -19,8 +20,10 @@ export function markdownImageGallery(
     const link = image.closest("a");
     const href = link?.getAttribute("href") ?? "";
     if (link && mediaKindFromPath(href) !== "image") continue;
-    const linkedSource =
+    const webHref =
       resolveExternalWebLinkHost(href) !== null ? resolveProtocolRelativeMediaUrl(href) : null;
+    // Stepping through the gallery is not a choice of the address a thumbnail links to.
+    const linkedSource = webHref !== null && !isRemoteMediaHeld(webHref) ? webHref : null;
     const reference = mediaUrlReference(href);
     const item = linkedSource
       ? {

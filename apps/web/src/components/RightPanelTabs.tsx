@@ -103,6 +103,7 @@ import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 
 import { PreviewPanelShell, type PreviewPanelMode } from "./preview/PreviewPanelShell";
 import { FaviconImage } from "./preview/PreviewFaviconIcon";
+import { useWebsiteIconSource } from "~/websiteIcons";
 import { previewBridge } from "./preview/previewBridge";
 import {
   ThreadStatusKindGlyph,
@@ -651,8 +652,14 @@ function surfaceTitle(
   }
 }
 
-function PreviewFavicon({ capturedUrl, url }: { capturedUrl: string | null; url: string | null }) {
-  const publicProviderUrl = faviconUrlForOrigin(url, 32);
+export function PreviewFavicon({
+  capturedUrl,
+  url,
+}: {
+  capturedUrl: string | null;
+  url: string | null;
+}) {
+  const publicProviderUrl = useWebsiteIconSource()(faviconUrlForOrigin(url, 32));
   return (
     <FaviconImage
       sources={[capturedUrl, publicProviderUrl]}

@@ -239,6 +239,7 @@ export function ZoomableImage({
           src={src}
           alt={name}
           draggable={false}
+          referrerPolicy="no-referrer"
           className="block max-w-none select-none"
           style={
             naturalSize.width ? { width, height } : { maxWidth: "var(--media-width)", maxHeight }

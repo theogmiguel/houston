@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { useAssetUrlState } from "../../assets/assetUrls";
 import { cn } from "~/lib/utils";
+import { useWebsiteIconSource } from "~/websiteIcons";
 import { TimelineRowCtx } from "./timelineRowContext";
 
 export const failedToolIconClassName = "text-tool-error-icon/40";
@@ -83,12 +84,13 @@ export function ToolActivityIconView(props: {
   muted: boolean;
 }) {
   const { resolvedTheme } = use(TimelineRowCtx);
+  const websiteIconSource = useWebsiteIconSource();
   const fallbackClassName = cn(props.className, props.muted && "opacity-70 light:brightness-60");
   if (!props.icon) {
     return <WorkEntryIcon name={props.fallbackName} className={fallbackClassName} />;
   }
   if (props.icon._tag === "website") {
-    const src = toolActivityFaviconUrl(props.icon, resolvedTheme, 32);
+    const src = websiteIconSource(toolActivityFaviconUrl(props.icon, resolvedTheme, 32));
     return src ? (
       <ToolActivityImageIcon
         key={src}
@@ -103,11 +105,12 @@ export function ToolActivityIconView(props: {
     );
   }
   if (props.icon._tag === "themed-logo") {
-    const src =
+    const src = websiteIconSource(
       resolvedTheme === "dark"
         ? (props.icon.logoUrlDark ?? props.icon.logoUrl)
-        : props.icon.logoUrl;
-    return (
+        : props.icon.logoUrl,
+    );
+    return src ? (
       <ToolActivityImageIcon
         key={src}
         cacheKey={src}
@@ -116,6 +119,8 @@ export function ToolActivityIconView(props: {
         className={props.className}
         muted={props.muted}
       />
+    ) : (
+      <WorkEntryIcon name={props.fallbackName} className={fallbackClassName} />
     );
   }
   return (

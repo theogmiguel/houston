@@ -315,6 +315,56 @@ export function AppearanceSettingsPanel() {
             }
           />
           <SettingsRow
+            {...searchableSetting("web-media")}
+            description="Off, an image, video or audio file from the web in a message loads only when you click it, so its host learns nothing until then."
+            resetAction={
+              settings.autoLoadWebMedia !== DEFAULT_UNIFIED_SETTINGS.autoLoadWebMedia ? (
+                <SettingResetButton
+                  label="web media"
+                  onClick={() =>
+                    updateSettings({
+                      autoLoadWebMedia: DEFAULT_UNIFIED_SETTINGS.autoLoadWebMedia,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.autoLoadWebMedia}
+                onCheckedChange={(checked) =>
+                  updateSettings({ autoLoadWebMedia: Boolean(checked) })
+                }
+                aria-label={t("Load web images and media automatically")}
+              />
+            }
+          />
+          <SettingsRow
+            {...searchableSetting("website-icons")}
+            description="Show each site's icon beside links, preview tabs and tool calls. Icons come from Google or from the site itself; off, a generic icon shows and none is requested."
+            resetAction={
+              settings.websiteIconsEnabled !== DEFAULT_UNIFIED_SETTINGS.websiteIconsEnabled ? (
+                <SettingResetButton
+                  label="website icons"
+                  onClick={() =>
+                    updateSettings({
+                      websiteIconsEnabled: DEFAULT_UNIFIED_SETTINGS.websiteIconsEnabled,
+                    })
+                  }
+                />
+              ) : null
+            }
+            control={
+              <Switch
+                checked={settings.websiteIconsEnabled}
+                onCheckedChange={(checked) =>
+                  updateSettings({ websiteIconsEnabled: Boolean(checked) })
+                }
+                aria-label={t("Website icons")}
+              />
+            }
+          />
+          <SettingsRow
             {...searchableSetting("composer-context")}
             description="Keep branch and worktree controls below the composer after a thread starts."
             resetAction={
