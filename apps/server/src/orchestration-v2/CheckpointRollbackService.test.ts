@@ -18,6 +18,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
+  GitCommandError,
 } from "@houston-app/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -173,12 +174,34 @@ it.effect.each(["initial", "waiting"])(
   },
 );
 
-it.effect.each([
+it.effect.each<{
+  readonly order: string;
+  readonly restoreFiles: boolean;
+  readonly unmanaged?: boolean;
+  readonly branchGone?: boolean;
+  /** Another folder that Git still lists for the branch: there, or gone. */
+  readonly elsewhere?: "there" | "gone";
+  readonly refuses?: string;
+}>([
   { order: "cleanup-first", restoreFiles: true },
   { order: "rollback-first", restoreFiles: true },
   { order: "cleanup-first", restoreFiles: false, unmanaged: true },
-])("locks rollback with %s", ({ order, restoreFiles, unmanaged = false }) =>
-  Effect.gen(function* () {
+  {
+    order: "cleanup-first",
+    restoreFiles: true,
+    branchGone: true,
+    refuses: " Check that the branch still exists.",
+  },
+  {
+    order: "cleanup-first",
+    restoreFiles: true,
+    elsewhere: "there",
+    refuses: " Git has the branch checked out at '/elsewhere/mine'.",
+  },
+  { order: "cleanup-first", restoreFiles: true, elsewhere: "gone" },
+])("locks rollback with %s", (options) => {
+  const { order, restoreFiles, unmanaged = false, branchGone = false } = options;
+  return Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const workspaceRoot = yield* fileSystem.realPath(
@@ -200,6 +223,7 @@ it.effect.each([
     const release = Deferred.makeUnsafe<void>();
     const openEntered = Deferred.makeUnsafe<void>();
     const calls: string[] = [];
+    const written: string[] = [];
     let cleanupEntered = false;
     const providerThread = { id: providerThreadId, providerSessionId, providerInstanceId };
     const projection = {
@@ -237,19 +261,35 @@ it.effect.each([
             },
           }),
           Layer.mock(GitWorkflow.GitWorkflowService)({
-            pruneWorktrees: (input) =>
+            forgetMissingWorktree: (input) =>
               Effect.sync(() => {
-                assert.deepEqual(input, { cwd: workspaceRoot });
-                calls.push("prune");
+                assert.deepEqual(input, { cwd: workspaceRoot, path: worktreePath });
+                calls.push("forget");
               }),
-            createWorktree: (input) =>
+            resolveCommit: () => Effect.succeed({ commitSha: "0123456789abcdef" }),
+            listLocalBranchNames: () => Effect.succeed(branchGone ? [] : [branch]),
+            branchCheckouts: () =>
+              Effect.succeed({
+                force: options.elsewhere === "gone",
+                inUseAt: options.elsewhere === "there" ? "/elsewhere/mine" : undefined,
+              }),
+            createWorktree: (input, createOptions) =>
               Effect.gen(function* () {
                 assert.deepEqual(input, {
                   cwd: workspaceRoot,
                   refName: branch,
                   path: worktreePath,
                 });
+                assert.deepEqual(createOptions, { force: options.elsewhere === "gone" });
                 calls.push("create");
+                if (branchGone) {
+                  return yield* new GitCommandError({
+                    operation: "GitVcsDriver.createWorktree",
+                    command: "git worktree add",
+                    cwd: workspaceRoot,
+                    detail: "fatal: invalid reference",
+                  });
+                }
                 yield* fileSystem.makeDirectory(worktreePath).pipe(Effect.orDie);
                 return {} as never;
               }),
@@ -262,14 +302,21 @@ it.effect.each([
               }),
           }),
           Layer.mock(EventSink.EventSinkV2)({
-            write: () =>
+            write: ({ events }) =>
               Effect.sync(() => {
-                calls.push("projection");
+                const notices = events.flatMap((event) =>
+                  event.type === "turn-item.updated" && event.payload.type === "system_notice"
+                    ? [event.payload.message]
+                    : [],
+                );
+                written.push(...notices);
+                if (notices.length === 0) calls.push("projection");
                 return [];
               }),
           }),
           IdAllocator.layer,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getNextTurnItemOrdinal: () => Effect.succeed(1),
             getThread: () => Effect.succeed(projection.thread),
             getCheckpointRollbackContext: () => Effect.succeed(projection),
             getShellSnapshot: () =>
@@ -335,7 +382,20 @@ it.effect.each([
         assert.deepEqual(calls, ["cleanup"]);
         return;
       }
+      if (options.refuses !== undefined) {
+        const error = yield* Fiber.join(rollback).pipe(Effect.flip);
+        assert.equal(
+          CheckpointRollbackService.rollbackFailureClientMessage(error),
+          `The thread's worktree folder is missing and could not be made again from branch 'feature/rollback', so nothing was rewound.${options.refuses}`,
+        );
+        assert.deepEqual(written, []);
+        return;
+      }
       yield* Fiber.join(rollback);
+      if (order === "cleanup-first")
+        assert.deepEqual(written, [
+          "Uncommitted work is not here: the missing worktree was made again from 'feature/rollback' at 012345678.",
+        ]);
       if (laterCleanup !== undefined) yield* Fiber.join(laterCleanup);
       const rollbackCalls = restoreFiles
         ? ["session", "files", "projection"]
@@ -343,12 +403,12 @@ it.effect.each([
       assert.deepEqual(
         calls,
         order === "cleanup-first"
-          ? ["cleanup", "prune", "create", ...rollbackCalls]
+          ? ["cleanup", "forget", "create", ...rollbackCalls]
           : [...rollbackCalls, "cleanup"],
       );
     }).pipe(Effect.provide(testLayer));
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+});
 
 it.effect("names every repository the rewind could not restore after the others are restored", () =>
   Effect.gen(function* () {

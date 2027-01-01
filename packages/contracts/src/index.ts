@@ -59,6 +59,7 @@ export * from "./houston/mcpSignIn.ts";
 export * from "./houston/agentTools.ts";
 export * from "./houston/delegatedConnectors.ts";
 export * from "./houston/mcpOAuth.ts";
+export * from "./houston/worktreeContents.ts";
 export * from "./houston/projects.ts";
 export * from "./houston/projectFolderSearch.ts";
 export * from "./houston/skillBody.ts";

@@ -3,7 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "./types";
 import { makeThreadFixture } from "./test-fixtures";
-import { getOrphanedWorktreePathForThread } from "./worktreeCleanup";
+import { translate } from "./i18n/translate";
+import { describeWorktreeContents, getOrphanedWorktreePathForThread } from "./worktreeCleanup";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
 
@@ -34,6 +35,45 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     ...overrides,
   });
 }
+
+describe("describeWorktreeContents", () => {
+  const t = (source: string, params?: Record<string, string | number>) =>
+    translate("en", source, params);
+  const none = { count: 0, names: [] };
+  const empty = {
+    changed: none,
+    untracked: none,
+    ignored: none,
+    nestedRepositories: none,
+    commitsOnNoBranch: 0,
+    complete: true,
+  };
+
+  it("lists what a removal would take, and marks names left out", () => {
+    expect(
+      describeWorktreeContents(t, {
+        ...empty,
+        changed: { count: 1, names: ["a.txt"] },
+        ignored: { count: 6, names: [".env", "data/"] },
+        commitsOnNoBranch: 2,
+      }),
+    ).toEqual([
+      "It holds:",
+      "• 1 changed file: a.txt",
+      "• 6 ignored files or folders: .env, data/, …",
+      "• 2 commits on no branch",
+    ]);
+  });
+
+  it("never words an unread or partly read worktree as empty", () => {
+    const unread = "Its content could not be checked. It may hold work that exists nowhere else.";
+    expect(describeWorktreeContents(t, null)).toEqual([unread]);
+    expect(describeWorktreeContents(t, { ...empty, complete: false })).toEqual([unread]);
+    expect(describeWorktreeContents(t, empty)).toEqual([
+      "It holds no uncommitted or ignored files, and no commit outside a branch.",
+    ]);
+  });
+});
 
 describe("getOrphanedWorktreePathForThread", () => {
   it("returns null when another thread links to the same worktree", () => {

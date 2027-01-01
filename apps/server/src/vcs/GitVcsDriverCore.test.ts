@@ -5918,6 +5918,57 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("removes nothing while a program is inside the worktree on Windows", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        const pathService = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const executable = yield* HostProcess.ExecutablePath;
+        const windows = yield* HostProcess.isWindows;
+        const worktreePath = pathService.join(yield* makeTmpDir("git-worktrees-"), "held");
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        yield* driver.createWorktree({
+          cwd,
+          path: worktreePath,
+          refName: initialBranch,
+          newRefName: "feature/held",
+        });
+        const tools = pathService.join(worktreePath, "tools");
+        NodeFS.mkdirSync(tools);
+        yield* writeTextFile(tools, "open.txt", "in use\n");
+
+        // Windows refuses to delete or rename a folder a process is standing in.
+        const result = yield* Effect.scoped(
+          spawner
+            .spawn(
+              ChildProcess.make(executable, ["-e", "setInterval(() => {}, 1000)"], { cwd: tools }),
+            )
+            .pipe(
+              Effect.andThen(
+                TestClock.withLive(
+                  Effect.result(driver.removeWorktree({ cwd, path: worktreePath, force: true })),
+                ),
+              ),
+            ),
+        );
+
+        if (windows) {
+          assert.isTrue(Result.isFailure(result));
+          assert.deepEqual(NodeFS.readdirSync(worktreePath).sort(), [".git", "README.md", "tools"]);
+          assert.deepEqual(NodeFS.readdirSync(tools), ["open.txt"]);
+          assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), "feature/held");
+          // Once the program is gone, the same removal goes through.
+          yield* TestClock.withLive(
+            driver.removeWorktree({ cwd, path: worktreePath, force: true }),
+          );
+        } else {
+          assert.isTrue(Result.isSuccess(result));
+        }
+        assert.deepEqual(NodeFS.readdirSync(pathService.dirname(worktreePath)), []);
+      }),
+    );
+
     it.effect("prunes stale registrations when removing an already-gone worktree", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

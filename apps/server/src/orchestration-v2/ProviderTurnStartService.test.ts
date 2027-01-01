@@ -33,6 +33,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as HostProcess from "@houston-app/shared/HostProcess";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -140,14 +141,15 @@ function startWithMissingWorktree(
     Effect.succeed({ committed: true, storedEvents: [] } as never),
   );
   const startRootRun = vi.fn(() => Effect.void);
-  const pruneWorktrees = vi.fn(() => Effect.void);
   const createWorktree = vi.fn(() => Effect.succeed({} as never));
   const listLocalBranchNames = vi.fn(() => Effect.succeed(["feature/restore"]));
+  const forgetMissingWorktree = vi.fn(() => Effect.void);
+  const write = vi.fn(() => Effect.succeed([]));
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
-        Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
+        Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent, write }),
         IdAllocator.layer,
         Layer.succeed(FileSystem.FileSystem, {
           exists: () => Effect.succeed(false),
@@ -165,9 +167,11 @@ function startWithMissingWorktree(
         } as never),
         layerWorktreeLocation(),
         Layer.mock(GitWorkflow.GitWorkflowService)({
-          pruneWorktrees,
+          forgetMissingWorktree,
           createWorktree,
           listLocalBranchNames,
+          branchCheckouts: () => Effect.succeed({ force: false, inUseAt: undefined }),
+          resolveCommit: () => Effect.succeed({ commitSha: "0123456789abcdef" }),
         }),
         Layer.mock(ProjectService.ProjectService)({
           getById: () =>
@@ -216,7 +220,7 @@ function startWithMissingWorktree(
   }).pipe(Effect.provide(layer), Effect.runPromise);
   return {
     start,
-    pruneWorktrees,
+    forgetMissingWorktree,
     createWorktree,
     writeIfRunCurrent,
     startRootRun,
@@ -983,8 +987,10 @@ function makeLocalCommandHarness(input: {
           : Layer.succeed(FileSystem.FileSystem, input.fileSystem),
         input.gitWorkflow === undefined
           ? Layer.mock(GitWorkflow.GitWorkflowService)({
-              pruneWorktrees: () => Effect.void,
+              forgetMissingWorktree: () => Effect.void,
+              resolveCommit: () => Effect.succeed({ commitSha: "0123456789abcdef" }),
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
+              branchCheckouts: () => Effect.succeed({ force: false, inUseAt: undefined }),
               createWorktree,
             })
           : Layer.succeed(GitWorkflow.GitWorkflowService, input.gitWorkflow),
@@ -1158,6 +1164,25 @@ effectIt.effect(
       yield* git(workspaceRoot, ["tag", "project-current", threadTip]);
       yield* git(workspaceRoot, ["tag", "origin/feature/restore", threadTip]);
 
+      // The user's own worktree, on a disk that is away: recovery must not drop it.
+      const usersOwn = path.join(root, "users-own");
+      yield* git(workspaceRoot, ["worktree", "add", "-b", "users-own", usersOwn]);
+      yield* fileSystem.rename(usersOwn, `${usersOwn}-away`);
+      const short = (sha: string) => sha.slice(0, 9);
+      const fromBranch = (tip: string) =>
+        `Uncommitted work is not here: the missing worktree was made again from 'feature/restore' at ${short(tip)}.`;
+      const fromPushed = `Unpushed work is not here: the worktree and branch were missing, and were made again from 'origin/feature/restore' at ${short(threadTip)}.`;
+      const fromBase = (base: string, tip: string) =>
+        `Earlier work may be missing: the worktree and branch were gone. New 'feature/restore' starts from ${base} at ${short(tip)}.`;
+      const expectedNotices = {
+        retained: fromBranch(threadTip),
+        deleted: fromBase("'project-current'", projectTip),
+        pushed: fromPushed,
+        "pushed-detached": fromPushed,
+        detached: fromBase("'origin/HEAD'", baseTip),
+        "detached-no-remote": fromBase("the project's HEAD", projectTip),
+      };
+
       const expectedTips = {
         retained: { tip: threadTip, file: "thread.txt", upstream: null, base: "" },
         deleted: { tip: projectTip, file: "project.txt", upstream: null, base: "project-current" },
@@ -1239,7 +1264,119 @@ effectIt.effect(
           }),
         );
         expect(harness.projection().runs.at(-1)?.status).toBe("running");
+        expect(
+          harness.projection().turnItems.filter((item) => item.type === "system_notice"),
+        ).toMatchObject([{ message: expectedNotices[scenario] }]);
+        // Later scenarios prune by hand, as a user deleting the branch would have to.
+        if (scenario === "retained") {
+          expect(yield* git(workspaceRoot, ["worktree", "list", "--porcelain"])).toContain(
+            "users-own",
+          );
+        }
       }
+    }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
+);
+
+effectIt.effect(
+  "makes the worktree again over registrations of folders that are gone, never of one that is there",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const gitWorkflow = yield* GitWorkflow.GitWorkflowService;
+      const driver = yield* GitVcsDriver.GitVcsDriver;
+      const root = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "houston-recreate-held-" }),
+      );
+      const workspaceRoot = path.join(root, "project");
+      const git = (cwd: string, args: ReadonlyArray<string>) =>
+        driver
+          .execute({ operation: "test.worktreeRecovery", cwd, args })
+          .pipe(Effect.map((result) => result.stdout.trim()));
+      yield* fileSystem.makeDirectory(workspaceRoot);
+      yield* git(workspaceRoot, ["init", "-b", "main"]);
+      yield* git(workspaceRoot, ["config", "user.name", "Test"]);
+      yield* git(workspaceRoot, ["config", "user.email", "test@example.com"]);
+      yield* git(workspaceRoot, ["commit", "--allow-empty", "-m", "base"]);
+      yield* git(workspaceRoot, ["branch", "feature/restore"]);
+      const turn = (worktreesDir: string) =>
+        Effect.gen(function* () {
+          const worktreePath = path.join(worktreesDir, "project", "restore");
+          const harness = makeLocalCommandHarness({
+            text: "Continue",
+            workspaceRoot,
+            worktreePath,
+            worktreesDir,
+            fileSystem,
+            gitWorkflow,
+            failReadsAfterRunning: true,
+          });
+          yield* harness.start;
+          return {
+            worktreePath,
+            status: harness.projection().runs.at(-1)?.status,
+            said: harness
+              .projection()
+              .turnItems.flatMap((item) => [
+                ...(item.type === "system_notice" ? [item.message] : []),
+                ...(item.type === "error" ? [item.failure.message] : []),
+              ]),
+          };
+        });
+      // Remove the thread's folder and check its branch out in a folder of the user's.
+      const elsewhere = (worktreePath: string, name: string) =>
+        Effect.gen(function* () {
+          const folder = path.join(root, name);
+          yield* git(workspaceRoot, ["worktree", "remove", "--force", worktreePath]);
+          yield* git(workspaceRoot, ["worktree", "add", folder, "feature/restore"]);
+          yield* fileSystem.writeFileString(path.join(folder, "staged.txt"), "staged");
+          yield* git(folder, ["add", "."]);
+          return folder;
+        });
+
+      const worktreesDir = path.join(root, "worktrees");
+      const first = yield* turn(worktreesDir);
+      const mine = yield* elsewhere(first.worktreePath, "mine");
+
+      // The folder that holds the branch has vanished: an unplugged disk, or deleted.
+      yield* fileSystem.rename(mine, `${mine}-away`);
+      const recovered = yield* turn(worktreesDir);
+      expect(recovered.status).toBe("running");
+      expect(recovered.said.join()).toContain("Uncommitted work is not here");
+      yield* fileSystem.rename(`${mine}-away`, mine);
+      expect(yield* git(mine, ["status", "--porcelain"])).toBe("A  staged.txt");
+      yield* git(workspaceRoot, ["worktree", "remove", "--force", recovered.worktreePath]);
+
+      const refused = yield* turn(worktreesDir);
+      expect(refused.status).toBe("failed");
+      expect(refused.said.join()).toContain("Git has the branch checked out at");
+      expect(refused.said.join()).toContain("mine");
+      expect(yield* fileSystem.exists(refused.worktreePath)).toBe(false);
+
+      yield* git(workspaceRoot, ["worktree", "lock", mine]);
+      yield* fileSystem.rename(mine, `${mine}-away`);
+      const locked = yield* turn(worktreesDir);
+      expect(locked.status).toBe("failed");
+      expect(locked.said.join()).toContain("mine");
+      yield* git(workspaceRoot, ["worktree", "unlock", mine]);
+      yield* git(workspaceRoot, ["worktree", "prune"]);
+
+      // Git records the real path, and cannot match it once the parent folder is gone.
+      if ((yield* HostProcess.Platform) === "win32") return;
+      const linked = path.join(root, "linked-worktrees");
+      yield* fileSystem.makeDirectory(path.join(root, "real-worktrees"));
+      yield* fileSystem.symlink(path.join(root, "real-worktrees"), linked);
+      yield* git(workspaceRoot, [
+        "worktree",
+        "add",
+        path.join(linked, "project", "restore"),
+        "feature/restore",
+      ]);
+      yield* fileSystem.remove(path.join(linked, "project"), { recursive: true });
+      const relinked = yield* turn(linked);
+      expect(relinked.status).toBe("running");
+      const registered = yield* git(workspaceRoot, ["worktree", "list", "--porcelain"]);
+      expect(registered.match(/^worktree .*\/restore$/gm)).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(layerRealGit)),
 );
 
@@ -1595,11 +1732,10 @@ effectIt.effect.each(["cleanup-first", "startup-first"])(
       yield* Fiber.join(startup);
       if (laterCleanup !== undefined) yield* Fiber.join(laterCleanup);
       if (order === "cleanup-first") {
-        expect(harness.createWorktree).toHaveBeenCalledWith({
-          cwd: "/tmp/native-account-project",
-          refName: "feature/restore",
-          path: worktreePath,
-        });
+        expect(harness.createWorktree).toHaveBeenCalledWith(
+          { cwd: "/tmp/native-account-project", refName: "feature/restore", path: worktreePath },
+          { force: false },
+        );
       }
       expect(harness.resolveRuntimePolicy).toHaveBeenCalledWith(
         expect.objectContaining({

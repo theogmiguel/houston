@@ -256,6 +256,51 @@ it.effect("preserves files that exist only in the task folder and leaves reposit
   ),
 );
 
+it.effect("keeps a repository Git refuses to remove, and a file beside it", () =>
+  withWorkspace(({ join, taskFolders, store }) =>
+    Effect.gen(function* () {
+      yield* initRepository(join("project", "group", "api"));
+      yield* initRepository(join("project", "group", "web"));
+      const repositories = [
+        { key: "group/api", projectPath: join("project", "group", "api") },
+        { key: "group/web", projectPath: join("project", "group", "web") },
+      ];
+      const plan = yield* taskFolders.plan({
+        projectId,
+        projectRoot: join("project"),
+        repositories,
+      });
+      const folder = yield* taskFolders.create({
+        plan: plan!,
+        branch: "houston/worktree-task",
+        startRef: "HEAD",
+        baseRefName: "HEAD",
+        startFromOrigin: false,
+      });
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const notes = path.join(folder.folderPath, "group", "notes.md");
+      yield* fs.writeFileString(notes, "only here\n");
+      const refused = folder.repositories[0]!.worktreePath;
+      yield* fs.writeFileString(path.join(refused, "uncommitted.txt"), "mine\n");
+
+      const removal = yield* taskFolders.remove({
+        folderPath: folder.folderPath,
+        force: false,
+        deleteBranch: false,
+        preserveExistingFiles: true,
+      });
+      assert.isTrue(yield* fs.exists(path.join(refused, "uncommitted.txt")));
+      assert.isTrue(yield* fs.exists(notes));
+      assert.include(
+        removal.kept.find((entry) => entry.path === folder.folderPath)?.reason,
+        "group/notes.md",
+      );
+      assert.isNotNull(yield* store.findByPath(folder.folderPath));
+    }),
+  ),
+);
+
 it.effect("removes every worktree it created when a later repository fails", () =>
   withWorkspace(({ join, taskFolders, store }) =>
     Effect.gen(function* () {

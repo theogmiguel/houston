@@ -1,5 +1,7 @@
+import type { HoustonWorktreeContents } from "@houston-app/contracts";
 import { normalizeProjectPathForComparison } from "@houston-app/shared/path";
 
+import type { Translate } from "./i18n/useT";
 import type { ThreadShell } from "./types";
 
 export function getOrphanedWorktreePathForThread(
@@ -42,4 +44,53 @@ export function formatWorktreePathForDisplay(worktreePath: string): string {
   const parts = normalized.split("/");
   const lastPart = parts[parts.length - 1]?.trim() ?? "";
   return lastPart.length > 0 ? lastPart : trimmed;
+}
+
+/** The lines of the delete question that say what the worktree holds; null when unread. */
+export function describeWorktreeContents(
+  t: Translate,
+  contents: HoustonWorktreeContents | null,
+): string[] {
+  if (contents === null) {
+    return [t("Its content could not be checked. It may hold work that exists nowhere else.")];
+  }
+  const { commitsOnNoBranch: commits } = contents;
+  const lines = [
+    [contents.changed, t("{count} changed file"), t("{count} changed files")] as const,
+    [
+      contents.untracked,
+      t("{count} untracked file or folder"),
+      t("{count} untracked files or folders"),
+    ] as const,
+    [
+      contents.ignored,
+      t("{count} ignored file or folder"),
+      t("{count} ignored files or folders"),
+    ] as const,
+    [
+      contents.nestedRepositories,
+      t("{count} nested repository"),
+      t("{count} nested repositories"),
+    ] as const,
+  ].flatMap(([{ count, names }, one, many]) => {
+    if (count === 0) return [];
+    const label = (count === 1 ? one : many).replace("{count}", String(count));
+    const listed = count > names.length ? [...names, "…"] : names;
+    return [`• ${label}: ${listed.join(", ")}`];
+  });
+  if (commits > 0) {
+    const label =
+      commits === 1 ? t("{count} commit on no branch") : t("{count} commits on no branch");
+    lines.push(`• ${label.replace("{count}", String(commits))}`);
+  }
+  if (lines.length > 0) {
+    return [
+      t("It holds:"),
+      ...lines,
+      ...(contents.complete ? [] : [t("Not all of it could be checked.")]),
+    ];
+  }
+  return contents.complete
+    ? [t("It holds no uncommitted or ignored files, and no commit outside a branch.")]
+    : [t("Its content could not be checked. It may hold work that exists nowhere else.")];
 }

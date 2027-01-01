@@ -483,3 +483,35 @@ describe("side threads reach the renderer's reads", () => {
     ),
   );
 });
+
+describe("the threads of a worktree, as the delete question reads them", () => {
+  it.effect("counts an archived thread as still using the worktree", () =>
+    withWs(
+      Effect.gen(function* () {
+        const harness = yield* makeHarness("ws-worktree-threads");
+        yield* runWith(harness, (context) =>
+          withRuntimeReads(
+            Effect.gen(function* () {
+              yield* context.createThread({ threadId: "kept", driver: "codex" });
+              const archived = yield* context.createThread({
+                threadId: "archived",
+                driver: "codex",
+              });
+              yield* context.dispatch({
+                type: "thread.archive",
+                commandId: CommandId.make("archive"),
+                threadId: archived,
+              });
+              const client = yield* makeWsClient();
+              yield* client.request("ids", ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds, {
+                worktreePath: harness.cwd,
+              });
+              const reply = (yield* Queue.take(client.responses)) as { threadIds: string[] };
+              assert.deepEqual(reply.threadIds.toSorted(), ["archived", "kept"]);
+            }),
+          ),
+        );
+      }),
+    ),
+  );
+});

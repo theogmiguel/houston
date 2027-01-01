@@ -71,7 +71,11 @@ import { clearThreadPreviewState } from "../previewStateStore";
 import { useRightPanelStore } from "../rightPanelStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
-import { formatWorktreePathForDisplay, getOrphanedWorktreePathForThread } from "../worktreeCleanup";
+import {
+  describeWorktreeContents,
+  formatWorktreePathForDisplay,
+  getOrphanedWorktreePathForThread,
+} from "../worktreeCleanup";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { getClientSettings, useClientSettings } from "./useSettings";
 import { translateCurrent } from "~/i18n/locale";
@@ -81,6 +85,9 @@ import { showThreadUndoNotice } from "./showThreadUndoNotice";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
+
+/** How long the delete question waits to learn what the worktree holds. */
+const WORKTREE_CONTENTS_WAIT_MS = 15_000;
 
 export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveBlockedError>()(
   "ThreadArchiveBlockedError",
@@ -354,6 +361,9 @@ export function useThreadActions() {
   const removeWorktree = useAtomCommand(vcsEnvironment.removeWorktree, {
     reportFailure: false,
   });
+  const loadWorktreeContents = useAtomCommand(vcsEnvironment.worktreeContents, {
+    reportFailure: false,
+  });
   const loadSessionState = useAtomQueryRunner(environmentSession.sessionStateAtom, {
     reportFailure: false,
   });
@@ -561,12 +571,25 @@ export function useThreadActions() {
     const automaticWorktreeCleanup = environmentSettings
       ? resolveWorktreeCleanup(environmentSettings, thread.projectId).worktreeOnDelete
       : false;
-    if (canDeleteWorktree && localApi && !automaticWorktreeCleanup) {
+    if (canDeleteWorktree && localApi && !automaticWorktreeCleanup && orphanedWorktreePath) {
+      // Asked before the question, so it can name what a yes would delete.
+      const contents =
+        environmentConfig?.worktreeContents === true
+          ? await Promise.race([
+              loadWorktreeContents({
+                environmentId: threadRef.environmentId,
+                input: { path: orphanedWorktreePath },
+              }).then((result) => (result._tag === "Success" ? result.value : null)),
+              new Promise<null>((resolve) => setTimeout(resolve, WORKTREE_CONTENTS_WAIT_MS, null)),
+            ])
+          : null;
       const confirmationResult = await settlePromise(() =>
         localApi.dialogs.confirm(
           [
             t("This thread is the only one linked to this worktree:"),
             displayWorktreePath ?? orphanedWorktreePath,
+            "",
+            ...describeWorktreeContents(t, contents),
             "",
             t("Delete the worktree too?"),
           ].join("\n"),

@@ -284,6 +284,11 @@ import {
   ReviewLineAnchor,
 } from "./houston/reviewState.ts";
 import {
+  HoustonWorktreeContents,
+  HoustonWorktreeContentsError,
+  HoustonWorktreeContentsInput,
+} from "./houston/worktreeContents.ts";
+import {
   HoustonOpenResumeSessionInput,
   HoustonOpenResumeSessionResult,
   HoustonResumeSessionError,
@@ -763,6 +768,7 @@ export const WS_METHODS = {
   reviewGetDiffPreview: "review.getDiffPreview",
   reviewGetDiffFileContents: "review.getDiffFileContents",
   houstonReviewFilesViewed: "houston.review.filesViewed",
+  houstonWorktreeContents: "houston.worktrees.contents",
   houstonReviewSetFilesViewed: "houston.review.setFilesViewed",
   houstonReviewAnchorLines: "houston.review.anchorLines",
   houstonReviewMapAnchors: "houston.review.mapAnchors",
@@ -2407,6 +2413,12 @@ const WsReviewGetDiffFileContentsRpc = Rpc.make(WS_METHODS.reviewGetDiffFileCont
   error: Schema.Union([ReviewDiffPreviewError, EnvironmentAuthorizationError]),
 });
 
+const WsHoustonWorktreeContentsRpc = Rpc.make(WS_METHODS.houstonWorktreeContents, {
+  payload: HoustonWorktreeContentsInput,
+  success: HoustonWorktreeContents,
+  error: Schema.Union([HoustonWorktreeContentsError, EnvironmentAuthorizationError]),
+});
+
 const WsHoustonReviewFilesViewedRpc = Rpc.make(WS_METHODS.houstonReviewFilesViewed, {
   payload: HoustonReviewFilesViewedInput,
   success: HoustonReviewFilesViewedResult,
@@ -3612,6 +3624,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsListRefsRpc,
   WsVcsCreateWorktreeRpc,
   WsVcsRemoveWorktreeRpc,
+  WsHoustonWorktreeContentsRpc,
   WsVcsCreateRefRpc,
   WsVcsSwitchRefRpc,
   WsVcsInitRpc,

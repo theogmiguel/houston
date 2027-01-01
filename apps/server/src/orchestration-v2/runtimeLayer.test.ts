@@ -127,6 +127,8 @@ const layerCheckpointStoreTest = CheckpointStore.layer.pipe(
 );
 const layerGitWorkflowTest = Layer.mock(GitWorkflow.GitWorkflowService)({
   pruneWorktrees: () => Effect.void,
+  forgetMissingWorktree: () => Effect.void,
+  branchCheckouts: () => Effect.succeed({ force: false, inUseAt: undefined }),
   createWorktree: () => Effect.succeed({} as never),
   isRepository: () => Effect.succeed(true),
 });
