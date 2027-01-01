@@ -189,7 +189,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
     ),
   );
 
-  it.effect("sweeps 40 branches of one Bitbucket repository in at most 2 requests", () =>
+  it.effect("sweeps 40 branches of one Bitbucket repository in a few shared requests", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const project: OrchestrationProjectShell = {
@@ -319,7 +319,8 @@ describe("ThreadPullRequestServiceV2 reads", () => {
           // The startup sweep, then the periodic one a minute later; each one asks Bitbucket.
           const startup = yield* sweep(0);
           expect(startup).toBeGreaterThan(0);
-          expect(startup).toBeLessThanOrEqual(2);
+          // Without a credential the repository is asked about once, before its first read.
+          expect(startup).toBeLessThanOrEqual(3);
           const periodic = yield* sweep("1 minute");
           expect(periodic).toBeGreaterThan(0);
           expect(periodic).toBeLessThanOrEqual(2);

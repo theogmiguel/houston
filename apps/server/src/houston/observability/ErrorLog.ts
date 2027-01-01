@@ -72,10 +72,12 @@ const writtenAttributes = (
 
 export const make = Effect.gen(function* () {
   const { logsDir } = yield* ServerConfig.ServerConfig;
-  return SharedErrorLog.makeErrorLog({
+  const errorLog = SharedErrorLog.makeErrorLog({
     directory: logsDir,
     process: "server",
     clock: yield* Clock.Clock,
     attributes: writtenAttributes,
   });
+  yield* Effect.addFinalizer(() => Effect.sync(() => errorLog.close()));
+  return errorLog;
 });
