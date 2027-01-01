@@ -113,6 +113,7 @@ export const layerIssueService = (
 
 export const layerWorkspacePaths = Layer.succeed(WorkspacePaths.WorkspacePaths, {
   normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
+  normalizeWorkspaceRootIfExists: (workspaceRoot) => Effect.succeedSome(workspaceRoot),
   resolveRelativePathWithinRoot: ({ workspaceRoot, relativePath }) =>
     Effect.succeed({ absolutePath: `${workspaceRoot}/${relativePath}`, relativePath }),
 });
@@ -123,7 +124,7 @@ export const layerProjectMetadata = Layer.merge(
   }),
   Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
     invalidate: () => Effect.void,
-    resolvePath: () => Effect.succeed(null),
+    resolvePath: () => Effect.succeed({ _tag: "NotFound" as const }),
   }),
 );
 

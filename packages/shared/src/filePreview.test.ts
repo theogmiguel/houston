@@ -33,6 +33,36 @@ describe("workspace file previews", () => {
   it("previews a TypeScript file the OS labels as MPEG transport stream as text", () => {
     expect(filePreviewKind({ name: "clamp.ts", mimeType: "video/mp2t" })).toBe("text");
   });
+  it.each([
+    "setup.cfg",
+    "build.ninja",
+    "BUILD.gn",
+    "Android.bp",
+    "rules.MAK",
+    "Main.scala",
+    "build.groovy",
+    "Program.fs",
+    "module.mli",
+    "Main.elm",
+    "core.cljs",
+    "deps.edn",
+    "paper.tex",
+    "refs.bib",
+    "README.rst",
+    "guide.adoc",
+    "notes.org",
+  ])("previews common text/build file %s as text", (name) => {
+    expect(filePreviewKind({ name, mimeType: "application/octet-stream" })).toBe("text");
+    expect(filePreviewKind({ name, mimeType: "" })).toBe("text");
+  });
+  it("previews APNG images as images", () => {
+    expect(filePreviewKind({ name: "animation.apng", mimeType: "application/octet-stream" })).toBe(
+      "image",
+    );
+    expect(isWorkspaceImagePreviewPath("assets/animation.apng")).toBe(true);
+    expect(isWorkspacePreviewEntryPath("assets/animation.apng")).toBe(true);
+    expect(hostPreviewMimeTypeFromExtension(".apng")).toBe("image/apng");
+  });
   it("recognizes compound archives and MIME aliases", () => {
     expect(filePreviewKind({ name: "archive.tar.gz" })).toBe("archive");
     expect(filePreviewKind({ name: "download", mimeType: "application/x-gzip" })).toBe("archive");

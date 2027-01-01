@@ -238,6 +238,30 @@ describe("layout sync", () => {
     }
   });
 
+  it("names the limit a refused workspace passes instead of the server's schema error", async () => {
+    const server = fakeServer([record("a", 0, "ta")]);
+    const stop = startLayoutSync({
+      store,
+      watchServer: server.watch,
+      put: async () => {
+        throw new Error("Schema validation failed");
+      },
+      reorder: server.reorder,
+      delete: server.delete,
+      now: () => NOW,
+      report: (message) => reports.push(message),
+    });
+    try {
+      for (let index = 0; index < 50; index += 1)
+        store.getState().openKeptTab(chat(`over-${index}`));
+      await settle();
+      expect(reports.join("\n")).toContain("A pane's tabs holds at most 50, got 51.");
+      expect(reports.join("\n")).not.toContain("Schema validation failed");
+    } finally {
+      stop();
+    }
+  });
+
   it("gives up after repeated conflicts, names the workspace and shows the server's copy", async () => {
     const server = fakeServer([record("a", 0, "ta")]);
     let revision = 1;

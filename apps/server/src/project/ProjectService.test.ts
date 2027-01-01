@@ -39,6 +39,8 @@ import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
 const layerWorkspacePaths = Layer.succeed(WorkspacePaths.WorkspacePaths, {
   normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot.replace(/\/$/, "")),
+  normalizeWorkspaceRootIfExists: (workspaceRoot) =>
+    Effect.succeedSome(workspaceRoot.replace(/\/$/, "")),
   resolveRelativePathWithinRoot: ({ workspaceRoot, relativePath }) =>
     Effect.succeed({ absolutePath: `${workspaceRoot}/${relativePath}`, relativePath }),
 });
@@ -58,7 +60,8 @@ const layerMetadata = Layer.merge(
   }),
   Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
     invalidate: () => Effect.void,
-    resolvePath: (workspaceRoot) => Effect.succeed(`${workspaceRoot}/favicon.svg`),
+    resolvePath: (workspaceRoot) =>
+      Effect.succeed({ _tag: "Found" as const, path: `${workspaceRoot}/favicon.svg` }),
   }),
 );
 
@@ -132,7 +135,8 @@ it.effect("resolves only the requested active project page in creation order", (
       }),
       Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
         invalidate: () => Effect.void,
-        resolvePath: (workspaceRoot) => note(workspaceRoot).pipe(Effect.as(null)),
+        resolvePath: (workspaceRoot) =>
+          note(workspaceRoot).pipe(Effect.as({ _tag: "NotFound" as const })),
       }),
     );
     yield* Effect.gen(function* () {
@@ -683,7 +687,10 @@ it.effect("invalidates workspace-derived metadata when a project moves", () =>
         invalidate: () => Effect.void,
         resolvePath: (workspaceRoot) =>
           Ref.get(metadataVersion).pipe(
-            Effect.map((version) => `${workspaceRoot}/favicon-v${version}.svg`),
+            Effect.map((version) => ({
+              _tag: "Found" as const,
+              path: `${workspaceRoot}/favicon-v${version}.svg`,
+            })),
           ),
       }),
     );

@@ -2,11 +2,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it, describe, expect } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import { TestClock } from "effect/testing";
 
+import * as RecordingTracer from "../observability/testing/RecordingTracer.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as HoustonProjectFileLoader from "./HoustonProjectFileLoader.ts";
@@ -42,11 +45,19 @@ const writeTextFile = Effect.fn("writeTextFile")(function* (
   yield* fileSystem.writeFileString(absolutePath, contents).pipe(Effect.orDie);
 });
 
-const makeResolverWithFileSystem = (fileSystem: FileSystem.FileSystem) =>
-  ProjectFaviconResolver.make.pipe(
-    Effect.provide([WorkspacePaths.layer, HoustonProjectFileLoader.layer]),
+const makeResolverWithFileSystem = (fileSystem: FileSystem.FileSystem) => {
+  const layerFileSystem = Layer.succeed(FileSystem.FileSystem, fileSystem);
+  return ProjectFaviconResolver.make.pipe(
+    Effect.provide([
+      WorkspacePaths.layer.pipe(Layer.provide(layerFileSystem)),
+      HoustonProjectFileLoader.layer.pipe(Layer.provide(layerFileSystem)),
+    ]),
     Effect.provideService(FileSystem.FileSystem, fileSystem),
   );
+};
+
+const resolvedPath = (resolution: ProjectFaviconResolver.ProjectFaviconResolution) =>
+  resolution._tag === "Found" ? resolution.path : null;
 
 it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
   describe("resolvePath", () => {
@@ -57,12 +68,12 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         const cwd = yield* makeTempDir;
 
         // A clone's project exists while its folder is still empty.
-        expect(yield* resolver.resolvePath(cwd)).toBeNull();
+        expect(resolvedPath(yield* resolver.resolvePath(cwd))).toBeNull();
         yield* writeTextFile(cwd, "favicon.ico", "icon");
-        expect(yield* resolver.resolvePath(cwd)).toBeNull();
+        expect(resolvedPath(yield* resolver.resolvePath(cwd))).toBeNull();
 
         yield* resolver.invalidate(cwd);
-        expect(yield* resolver.resolvePath(cwd)).toBe(path.join(cwd, "favicon.ico"));
+        expect(resolvedPath(yield* resolver.resolvePath(cwd))).toBe(path.join(cwd, "favicon.ico"));
       }),
     );
 
@@ -74,11 +85,11 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         const cwd = yield* makeTempDir;
         yield* writeTextFile(cwd, "favicon.svg", "<svg>favicon</svg>");
 
-        expect(yield* resolver.resolvePath(cwd)).not.toBeNull();
+        expect(resolvedPath(yield* resolver.resolvePath(cwd))).not.toBeNull();
 
         yield* fileSystem.remove(path.join(cwd, "favicon.svg")).pipe(Effect.orDie);
 
-        expect(yield* resolver.resolvePath(cwd)).toBeNull();
+        expect(resolvedPath(yield* resolver.resolvePath(cwd))).toBeNull();
       }).pipe(Effect.provide(TestClock.layer())),
     );
 
@@ -91,7 +102,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         yield* writeTextFile(cwd, "brand/mark.svg", "<svg>mark</svg>");
         yield* writeTextFile(cwd, "favicon.svg", "<svg>favicon</svg>");
 
-        const resolved = yield* resolver.resolvePath(cwd);
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd));
 
         expect(resolved).not.toBeNull();
         expect(resolved).toBe(path.join(cwd, "brand", "mark.svg"));
@@ -106,7 +117,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         yield* writeTextFile(cwd, "brand/custom.svg", "<svg>custom</svg>");
         yield* writeTextFile(cwd, "favicon.svg", "<svg>automatic</svg>");
 
-        const resolved = yield* resolver.resolvePath(cwd, "brand/custom.svg");
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd, "brand/custom.svg"));
 
         expect(resolved).not.toBeNull();
         expect(resolved).toBe(path.join(cwd, "brand", "custom.svg"));
@@ -122,7 +133,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         yield* writeTextFile(pictures, "custom.png", "image");
         const externalPath = path.join(pictures, "custom.png");
 
-        const resolved = yield* resolver.resolvePath(cwd, externalPath);
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd, externalPath));
 
         expect(resolved).toBe(externalPath);
       }),
@@ -134,7 +145,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         const cwd = yield* makeTempDir;
         yield* writeTextFile(cwd, "favicon.svg", "<svg>automatic</svg>");
 
-        const resolved = yield* resolver.resolvePath(cwd, "brand/missing.svg");
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd, "brand/missing.svg"));
 
         expect(resolved).not.toBeNull();
         expect(resolved).toContain("favicon.svg");
@@ -148,7 +159,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         yield* writeTextFile(cwd, "houston.json", "{ not json");
         yield* writeTextFile(cwd, "favicon.svg", "<svg>favicon</svg>");
 
-        const resolved = yield* resolver.resolvePath(cwd);
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd));
 
         expect(resolved).not.toBeNull();
         expect(resolved).toContain("favicon.svg");
@@ -163,7 +174,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         yield* writeTextFile(parent, "secret.svg", "<svg>secret</svg>");
         yield* writeTextFile(cwd, "houston.json", '{ "iconPath": "../secret.svg" }');
 
-        const resolved = yield* resolver.resolvePath(cwd);
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd));
 
         expect(resolved).toBeNull();
       }),
@@ -176,7 +187,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         yield* writeTextFile(cwd, "index.html", '<link rel="icon" href="/brand/logo.svg">');
         yield* writeTextFile(cwd, "public/brand/logo.svg", "<svg>brand</svg>");
 
-        const resolved = yield* resolver.resolvePath(cwd);
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd));
 
         expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
@@ -201,7 +212,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         );
         yield* writeTextFile(cwd, "public/brand/logo.svg", "<svg>brand</svg>");
 
-        const resolved = yield* resolver.resolvePath(cwd);
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd));
 
         expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
@@ -220,7 +231,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         );
         yield* writeTextFile(cwd, "public/brand/logo.svg", "<svg>brand</svg>");
 
-        const resolved = yield* resolver.resolvePath(cwd);
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd));
 
         expect(resolved).not.toBeNull();
         expect(resolved).toBe((yield* Path.Path).join(cwd, "public", "brand", "logo.svg"));
@@ -241,8 +252,83 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
           }),
         );
 
-        expect(yield* resolver.resolvePath(cwd)).toBe(path.join(cwd, "favicon.svg"));
+        expect(resolvedPath(yield* resolver.resolvePath(cwd))).toBe(path.join(cwd, "favicon.svg"));
       }),
+    );
+
+    it.effect(
+      "treats a missing workspace root as no favicon without failed spans or re-probing",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const parent = yield* makeTempDir;
+          const missing = path.join(parent, "removed-worktree");
+          const normalizeCalls = yield* Ref.make(0);
+          const realWorkspacePaths = yield* Effect.service(WorkspacePaths.WorkspacePaths).pipe(
+            Effect.provide(WorkspacePaths.layer),
+          );
+          const countingWorkspacePaths = WorkspacePaths.WorkspacePaths.of({
+            normalizeWorkspaceRoot: (workspaceRoot, options) =>
+              Ref.update(normalizeCalls, (count) => count + 1).pipe(
+                Effect.andThen(realWorkspacePaths.normalizeWorkspaceRoot(workspaceRoot, options)),
+              ),
+            normalizeWorkspaceRootIfExists: (workspaceRoot) =>
+              Ref.update(normalizeCalls, (count) => count + 1).pipe(
+                Effect.andThen(realWorkspacePaths.normalizeWorkspaceRootIfExists(workspaceRoot)),
+              ),
+            resolveRelativePathWithinRoot: realWorkspacePaths.resolveRelativePathWithinRoot,
+          });
+          const resolver = yield* ProjectFaviconResolver.make.pipe(
+            Effect.provide(HoustonProjectFileLoader.layer),
+            Effect.provideService(WorkspacePaths.WorkspacePaths, countingWorkspacePaths),
+          );
+          const recording = RecordingTracer.make();
+
+          yield* Effect.gen(function* () {
+            for (let attempt = 0; attempt < 4; attempt += 1) {
+              expect(yield* resolver.resolvePath(missing)).toEqual({
+                _tag: "WorkspaceRootMissing",
+              });
+            }
+          }).pipe(Effect.withTracer(recording.tracer));
+
+          expect(yield* Ref.get(normalizeCalls)).toBe(1);
+          expect(
+            recording.ended.filter(
+              (span) => span.status._tag === "Ended" && Exit.isFailure(span.status.exit),
+            ),
+          ).toEqual([]);
+        }),
+    );
+
+    it.effect("rechecks a missing root after the short negative TTL or invalidation", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const resolver = yield* ProjectFaviconResolver.ProjectFaviconResolver;
+        const parent = yield* makeTempDir;
+
+        const expiredRoot = path.join(parent, "remounted-worktree");
+        expect(yield* resolver.resolvePath(expiredRoot)).toEqual({
+          _tag: "WorkspaceRootMissing",
+        });
+        yield* writeTextFile(expiredRoot, "favicon.svg", "<svg>restored</svg>");
+        yield* TestClock.adjust("61 seconds");
+        expect(yield* resolver.resolvePath(expiredRoot)).toEqual({
+          _tag: "Found",
+          path: path.join(expiredRoot, "favicon.svg"),
+        });
+
+        const invalidatedRoot = path.join(parent, "restored-worktree");
+        expect(yield* resolver.resolvePath(invalidatedRoot)).toEqual({
+          _tag: "WorkspaceRootMissing",
+        });
+        yield* writeTextFile(invalidatedRoot, "favicon.svg", "<svg>restored</svg>");
+        yield* resolver.invalidate(invalidatedRoot);
+        expect(yield* resolver.resolvePath(invalidatedRoot)).toEqual({
+          _tag: "Found",
+          path: path.join(invalidatedRoot, "favicon.svg"),
+        });
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect("skips icon metadata paths outside the workspace", () =>
@@ -251,7 +337,7 @@ it.layer(layerTest)("ProjectFaviconResolverLive", (it) => {
         const cwd = yield* makeTempDir;
         yield* writeTextFile(cwd, "index.html", '<link rel="icon" href="../../secret.svg">');
 
-        const resolved = yield* resolver.resolvePath(cwd);
+        const resolved = resolvedPath(yield* resolver.resolvePath(cwd));
 
         expect(resolved).toBeNull();
       }),

@@ -1,7 +1,8 @@
-import type {
-  HoustonLayoutWorkspacePutInput,
-  HoustonLayoutWorkspacePutResult,
-  HoustonLayoutWorkspaceRecord,
+import {
+  findLayoutViolation,
+  type HoustonLayoutWorkspacePutInput,
+  type HoustonLayoutWorkspacePutResult,
+  type HoustonLayoutWorkspaceRecord,
 } from "@houston-app/contracts/houston/layoutWorkspaces";
 
 import type { LayoutState } from "./layoutModel";
@@ -46,6 +47,12 @@ export interface LayoutSyncDeps {
 
 const errorText = (error: unknown): string =>
   error instanceof Error && error.message.length > 0 ? error.message : String(error);
+
+/** Why a workspace was refused: the bound it passes when it passes one, else the server's words. */
+const refusalText = (record: HoustonLayoutWorkspaceRecord, error: unknown): string => {
+  const violation = findLayoutViolation(record);
+  return violation?.kind === "limit" ? violation.message : errorText(error);
+};
 
 const isDuplicateContent = (error: unknown): boolean =>
   typeof error === "object" &&
@@ -228,7 +235,7 @@ export function startLayoutSync(deps: LayoutSyncDeps): LayoutSyncHandle {
               refused.push(record);
             } else {
               report(
-                `Workspace '${record.name}' (${record.id}) was not saved to the server: ${errorText(error)}`,
+                `Workspace '${record.name}' (${record.id}) was not saved to the server: ${refusalText(record, error)}`,
               );
               failedPutIds.add(record.id);
               adopt = true;

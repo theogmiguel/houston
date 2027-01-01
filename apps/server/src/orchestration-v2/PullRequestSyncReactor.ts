@@ -33,6 +33,7 @@ import * as Stream from "effect/Stream";
 import * as GitManager from "../git/GitManager.ts";
 import { PullRequestProviderError } from "@houston-app/source-control-core/server/PullRequestProvider";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -354,7 +355,10 @@ export const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const git = yield* GitManager.GitManager;
   const random = yield* SecureRandom.SecureRandom;
+  const settings = yield* ServerSettings.ServerSettingsService;
 
+  // Set when a source control account is saved; the next sweep drops the failure backoffs.
+  let accountsChanged = false;
   const lastSyncedAt = new Map<string, number>();
   // Reader requests bypass a link's failure backoff; event requests never do. A request is
   // consumed by the read it causes, success or failure alike, unless the failure is a rate limit.
@@ -418,6 +422,13 @@ export const make = Effect.gen(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const nowIso = DateTime.formatIso(now);
+    // Here rather than on the change, so a read still in flight cannot record its backoff again.
+    if (accountsChanged) {
+      accountsChanged = false;
+      failedAttempts.clear();
+      nextAttemptAt.clear();
+      hardFailed.clear();
+    }
 
     const groups = new Map<string, Array<LinkEntry>>();
     for (const thread of threads) {
@@ -805,6 +816,19 @@ export const make = Effect.gen(function* () {
             return Effect.void;
         }
       }).pipe(Effect.catchCause(logSkipped("pull request sync event stream failed", {}))),
+    );
+    // A saved credential can change what a failed read answers, so none waits out its backoff.
+    yield* forkParked(
+      Stream.concat(Stream.fromEffect(settings.getSettings), settings.streamChanges).pipe(
+        Stream.map((next) => JSON.stringify(next.sourceControlHosts)),
+        Stream.changes,
+        Stream.drop(1),
+        Stream.runForEach(() => {
+          accountsChanged = true;
+          return worker.enqueue("all");
+        }),
+        Effect.catchCause(logSkipped("pull request sync settings stream failed", {})),
+      ),
     );
     yield* forkParked(
       Effect.gen(function* () {
