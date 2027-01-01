@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -93,6 +94,13 @@ export class WorkspacePaths extends Context.Service<
       | WorkspaceRootStatFailedError
       | WorkspaceRootNotDirectoryError
     >;
+    /** Normalizes an existing workspace root, returning none when it is missing. */
+    readonly normalizeWorkspaceRootIfExists: (
+      workspaceRoot: string,
+    ) => Effect.Effect<
+      Option.Option<string>,
+      WorkspaceRootStatFailedError | WorkspaceRootNotDirectoryError
+    >;
     readonly resolveRelativePathWithinRoot: (input: {
       workspaceRoot: string;
       relativePath: string;
@@ -130,17 +138,24 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const normalizeWorkspaceRoot: WorkspacePaths["Service"]["normalizeWorkspaceRoot"] = Effect.fn(
-    "WorkspacePaths.normalizeWorkspaceRoot",
-  )(function* (workspaceRoot, options) {
+  const statNormalizedWorkspaceRoot = Effect.fnUntraced(function* (workspaceRoot: string) {
     const normalizedWorkspaceRoot = path.resolve(
       expandHomePath(workspaceRoot.trim(), yield* HostProcess.HomeDirectory),
     );
-    let workspaceStat = yield* statWorkspaceRoot(
+    const workspaceStat = yield* statWorkspaceRoot(
       workspaceRoot,
       normalizedWorkspaceRoot,
       "validate-existing",
     );
+    return { normalizedWorkspaceRoot, workspaceStat };
+  });
+
+  const normalizeWorkspaceRoot: WorkspacePaths["Service"]["normalizeWorkspaceRoot"] = Effect.fn(
+    "WorkspacePaths.normalizeWorkspaceRoot",
+  )(function* (workspaceRoot, options) {
+    const { normalizedWorkspaceRoot, workspaceStat: initialStat } =
+      yield* statNormalizedWorkspaceRoot(workspaceRoot);
+    let workspaceStat = initialStat;
     if (!workspaceStat && options?.createIfMissing) {
       yield* fileSystem.makeDirectory(normalizedWorkspaceRoot, { recursive: true }).pipe(
         Effect.mapError(
@@ -172,6 +187,22 @@ const make = Effect.gen(function* () {
     }
     return normalizedWorkspaceRoot;
   });
+
+  const normalizeWorkspaceRootIfExists: WorkspacePaths["Service"]["normalizeWorkspaceRootIfExists"] =
+    Effect.fn("WorkspacePaths.normalizeWorkspaceRootIfExists")(function* (workspaceRoot) {
+      const { normalizedWorkspaceRoot, workspaceStat } =
+        yield* statNormalizedWorkspaceRoot(workspaceRoot);
+      if (!workspaceStat) {
+        return Option.none<string>();
+      }
+      if (workspaceStat.type !== "Directory") {
+        return yield* new WorkspaceRootNotDirectoryError({
+          workspaceRoot,
+          normalizedWorkspaceRoot,
+        });
+      }
+      return Option.some(normalizedWorkspaceRoot);
+    });
 
   const resolveRelativePathWithinRoot: WorkspacePaths["Service"]["resolveRelativePathWithinRoot"] =
     Effect.fn("WorkspacePaths.resolveRelativePathWithinRoot")(function* (input) {
@@ -207,7 +238,11 @@ const make = Effect.gen(function* () {
       };
     });
 
-  return WorkspacePaths.of({ normalizeWorkspaceRoot, resolveRelativePathWithinRoot });
+  return WorkspacePaths.of({
+    normalizeWorkspaceRoot,
+    normalizeWorkspaceRootIfExists,
+    resolveRelativePathWithinRoot,
+  });
 });
 
 export const layer = Layer.effect(WorkspacePaths, make);
