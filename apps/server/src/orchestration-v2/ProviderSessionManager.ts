@@ -82,6 +82,11 @@ import * as ProviderAdapter from "@houston-app/provider-core/server/ProviderAdap
 import { makeProviderFailure } from "@houston-app/provider-core/server/failure";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import {
+  latestExecutedRun,
+  latestRootProviderFailure,
+} from "@houston-app/shared/orchestrationV2ThreadError";
+import { failedRunLimitWait } from "./usageLimitRecovery.ts";
 import { HoustonReadOnlyThreads, mayHoldHoustonTools } from "../houston/sideThreads.ts";
 
 /** A session whose provider cannot restore its conversation after a restart stays alive this long. */
@@ -1255,12 +1260,9 @@ export const layerWithOptions = (
         ReturnType<typeof readReleasedBackgroundTasks>
       >[number];
 
-      /**
-       * Running work a process-bound release would kill with the process: a non-empty
-       * provider-thread roster for the session, or a running provider-native subagent turn
-       * item on one of its provider threads. Claude background subagents are projected as
-       * turn items and never reach the roster.
-       */
+      /** Running roster work for the session: a non-empty roster, or a running
+       * provider-native subagent turn item. Command turn items are not counted:
+       * a capped release records them instead of exempting the cap. */
       const readRunningBackgroundWork = Effect.fn(
         "ProviderSessionManager.readRunningBackgroundWork",
       )(function* (entry: LiveSessionEntry) {
@@ -1373,6 +1375,44 @@ export const layerWithOptions = (
           },
         );
 
+      /**
+       * `waiting`: a delegated child waits out a reported reset and resumes on this thread.
+       * `limited`: nothing will resume it. Undefined: every other thread, recorded as before.
+       */
+      const usageLimitIdleReleaseDisposition = Effect.fn(
+        "ProviderSessionManager.usageLimitIdleReleaseDisposition",
+      )(function* (input: {
+        readonly threadId: ThreadId;
+        readonly providerThreadId: ProviderThreadId;
+      }) {
+        const shell = yield* projectionStore.getThreadShell(input.threadId);
+        if (shell === null || shell.lineage.relationshipToParent !== "subagent") return undefined;
+        const records = yield* projectionStore.getThreadRecords(
+          input.threadId,
+          ["runs", "turnItems"],
+          { turnItemTypes: ["error", "run_interrupt_request"] },
+        );
+        const latest = latestExecutedRun(
+          records.runs.filter((run) => run.providerThreadId === input.providerThreadId),
+        );
+        if (latest === null || latest.status !== "failed") return undefined;
+        if (latestRootProviderFailure(latest, records.turnItems)?.class !== "usage_limit") {
+          return undefined;
+        }
+        const autoResumeLimitedThreads = Option.isNone(serverSettings)
+          ? false
+          : ((yield* serverSettings.value.getSettings.pipe(Effect.orElseSucceed(() => null)))
+              ?.autoResumeLimitedThreads ?? false);
+        const waiting = failedRunLimitWait(
+          shell,
+          latest,
+          records.turnItems,
+          autoResumeLimitedThreads,
+          yield* Clock.currentTimeMillis,
+        );
+        return waiting === null ? "limited" : "waiting";
+      });
+
       const writeReleaseRecords = (input: {
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
@@ -1398,28 +1438,52 @@ export const layerWithOptions = (
                   Effect.forEach(
                     input.releasedBackgroundTasks,
                     (released) =>
-                      writeLostBackgroundWork(
-                        {
-                          readRuns: (threadId) =>
-                            projectionStore
-                              .getThreadRecords(threadId, ["runs"])
-                              .pipe(Effect.map(({ runs }) => runs)),
-                          eventSink,
-                          allocateEventId: idAllocator.allocate.event({
-                            threadId: released.threadId,
-                            providerSessionId: released.providerSessionId,
-                          }),
-                        },
-                        {
+                      Effect.gen(function* () {
+                        // A child waiting out a reported reset resumes on this provider thread:
+                        // its idle release is not lost work, so it records nothing and wakes no
+                        // one. The roster clear below still runs for its dead process.
+                        const disposition = yield* usageLimitIdleReleaseDisposition({
                           threadId: released.threadId,
                           providerThreadId: released.providerThreadId,
-                          tasks: released.tasks,
-                          cause: "idle_release",
-                          // A run the user started while the release was being written is not the run
-                          // that lost this work.
-                          notAfter: input.releasedAt,
-                        },
-                      ),
+                        }).pipe(
+                          Effect.catchCause((cause) =>
+                            Effect.logWarning(
+                              "orchestration-v2.provider-session-release-limit-read-failed",
+                              {
+                                threadId: released.threadId,
+                                providerThreadId: released.providerThreadId,
+                                cause,
+                              },
+                            ).pipe(Effect.as(undefined)),
+                          ),
+                        );
+                        if (disposition === "waiting") return;
+                        yield* writeLostBackgroundWork(
+                          {
+                            readRuns: (threadId) =>
+                              projectionStore
+                                .getThreadRecords(threadId, ["runs"])
+                                .pipe(Effect.map(({ runs }) => runs)),
+                            eventSink,
+                            allocateEventId: idAllocator.allocate.event({
+                              threadId: released.threadId,
+                              providerSessionId: released.providerSessionId,
+                            }),
+                          },
+                          {
+                            threadId: released.threadId,
+                            providerThreadId: released.providerThreadId,
+                            tasks: released.tasks,
+                            cause: "idle_release",
+                            // A run the user started while the release was being written is not the run
+                            // that lost this work.
+                            notAfter: input.releasedAt,
+                            // Nothing resumes a child whose provider reported no reset: record
+                            // the loss, but queue no wake for the wait.
+                            ...(disposition === "limited" ? { queueWake: false } : {}),
+                          },
+                        );
+                      }),
                     { discard: true },
                   ),
                 )
@@ -1756,14 +1820,12 @@ export const layerWithOptions = (
                 );
               }
             }
-            // Only running work that dies with the process is exempt from the cap. A failed
-            // exemption read stays capped: a stale roster is cheaper to lose than a pinned process.
+            // Running roster work exempts the cap whether it dies with the process
+            // or outlives it: released early, no live session receives the outliving
+            // work's completion. A failed probe never exempts. A failed
+            // exemption read stays capped rather than pinning on a stale roster.
             let exempt = false;
-            if (
-              hasPendingWork &&
-              !probeFailed &&
-              probedRuntime.backgroundTasksEndWithProcess === true
-            ) {
+            if (hasPendingWork && !probeFailed) {
               exempt = yield* readRunningBackgroundWork(entry).pipe(
                 Effect.catchCause((cause) =>
                   Effect.logWarning(
