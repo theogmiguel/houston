@@ -315,7 +315,11 @@ const make = Effect.gen(function* () {
       baseRef: facts.baseRef,
       dependsOn,
       ownerThreadId: ownerThreadId ?? null,
-      facts,
+      // Queueing again does not forget a merge of this commit that got no answer.
+      facts:
+        queued?.facts?.sentMerge?.sha === facts.headSha
+          ? { ...facts, sentMerge: queued.facts.sentMerge }
+          : facts,
     });
     failedHeads.delete(failedKey(target.projectId, number));
     yield* store.wake;
