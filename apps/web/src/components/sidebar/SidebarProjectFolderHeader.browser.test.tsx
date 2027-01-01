@@ -1,9 +1,13 @@
-import { EnvironmentId, ProjectId } from "@houston-app/contracts";
-import { expect, it } from "vite-plus/test";
+import { scopedThreadKey, scopeThreadRef } from "@houston-app/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@houston-app/client-runtime/state/models";
+import { EnvironmentId, ProjectId, ThreadId } from "@houston-app/contracts";
+import { Profiler } from "react";
+import { expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+import { useUiStateStore } from "../../uiStateStore";
 import { SidebarProjectFolderHeader } from "./SidebarProjectFolderHeader";
 
 const environmentId = EnvironmentId.make("env-1");
@@ -58,4 +62,60 @@ it("turns the chevron and reveals its action on their motion roles", async () =>
   expect(revealStyle.transitionProperty).toBe("opacity");
   expect(revealStyle.transitionDuration).toBe("0.1s");
   expect(revealStyle.transitionTimingFunction).toBe("cubic-bezier(0.2, 0, 0, 1)");
+});
+
+it("only re-renders when a visited thread belongs to the folder", async () => {
+  const initial = useUiStateStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useUiStateStore.setState(initial, true),
+  };
+  useUiStateStore.setState({ threadLastVisitedAtById: {} });
+  const threadId = ThreadId.make("folder-thread");
+  const hiddenThreads = [
+    {
+      id: threadId,
+      environmentId,
+      lastVisitedAt: null,
+      runtime: null,
+      latestRun: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      pendingSubagentRequest: null,
+      blockedOnThreadWait: false,
+    } as EnvironmentThreadShell,
+  ];
+  const onRender = vi.fn();
+  await using _screen = await render(
+    <Profiler id="folder-header" onRender={onRender}>
+      <ul>
+        <SidebarProjectFolderHeader
+          group={group}
+          collapsed
+          hiddenThreads={hiddenThreads}
+          onToggle={() => {}}
+          onNewThread={() => {}}
+          onContextMenu={() => {}}
+        />
+      </ul>
+    </Profiler>,
+    { router: false },
+  );
+  const before = onRender.mock.calls.length;
+
+  await act(() => {
+    useUiStateStore
+      .getState()
+      .markThreadVisited("other-environment:other-thread", "2026-12-15T12:00:00.000Z");
+  });
+  expect(onRender).toHaveBeenCalledTimes(before);
+
+  await act(() => {
+    useUiStateStore
+      .getState()
+      .markThreadVisited(
+        scopedThreadKey(scopeThreadRef(environmentId, threadId)),
+        "2026-12-15T12:00:01.000Z",
+      );
+  });
+  expect(onRender.mock.calls.length).toBeGreaterThan(before);
 });
