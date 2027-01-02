@@ -104,6 +104,36 @@ const stash = () => page.getByRole("list", { name: "Stashed prompts" });
 const press = (keys: string) => userEvent.keyboard(keys);
 const focus = (element: Element) => act(async () => (element as HTMLElement).focus());
 
+function StopVoiceComposer() {
+  const composerFormRef = useRef<HTMLFormElement>(null);
+  const [open, setOpen] = useState(true);
+  return (
+    <>
+      <form ref={composerFormRef}>
+        <textarea aria-label="Message" defaultValue="Unsent draft" />
+        <button type="button">Finish voice input</button>
+      </form>
+      {open && (
+        <ComposerStashMenu
+          composerFormRef={composerFormRef}
+          entries={[entry("first")]}
+          stashShortcutLabel="Ctrl+S"
+          onRestore={() => {}}
+          onDelete={() => {}}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+it("closes on Escape from the Stop voice button in the composer form", async () => {
+  await using _screen = await render(<StopVoiceComposer />);
+  await focus(page.getByRole("button", { name: "Finish voice input" }).element());
+  await press("{Escape}");
+  await expect.element(stash()).not.toBeInTheDocument();
+});
+
 it("leaves dialog, unrelated input and question button shortcuts alone while the stash is open", async () => {
   await using _screen = await render(<Composer dialog />);
   const input = page.getByRole("textbox", { name: "Search commands" }).element();
